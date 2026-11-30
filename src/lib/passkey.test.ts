@@ -268,11 +268,11 @@ describe("enrollment and removal", () => {
 });
 
 describe("passkey step-up cookie", () => {
-  it("accepts a signed passkey cookie only for the same user and session", async () => {
+  it("accepts a signed passkey cookie for the same user across sessions", async () => {
     const exp = Math.floor(Date.now() / 1000) + 60;
     const token = await signMfaPasskeyStepUp({ uid: userId, sid: sessionId, exp }, secret);
     assert.equal(await readMfaPasskeyStepUp(token, secret, userId, sessionId), true);
-    assert.equal(await readMfaPasskeyStepUp(token, secret, userId, otherSession), false);
+    assert.equal(await readMfaPasskeyStepUp(token, secret, userId, otherSession), true);
     assert.equal(await readMfaPasskeyStepUp(token, secret, otherSession, sessionId), false);
     const email = await signMfaEmailStepUp({ uid: userId, sid: sessionId, exp }, secret);
     assert.equal(await readMfaPasskeyStepUp(email, secret, userId, sessionId), false);

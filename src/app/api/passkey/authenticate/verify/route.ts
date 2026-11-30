@@ -8,9 +8,9 @@ export async function POST(request: Request) {
   if (raw.length > 20_000) {
     return Response.json({ ok: false, error: "That passkey didn't work. Try again." }, { status: 400, headers: { "cache-control": "no-store" } });
   }
-  let body: { ceremony?: unknown; response?: unknown };
+  let body: { ceremony?: unknown; response?: unknown; rememberDevice?: unknown };
   try {
-    body = JSON.parse(raw) as { ceremony?: unknown; response?: unknown };
+    body = JSON.parse(raw) as { ceremony?: unknown; response?: unknown; rememberDevice?: unknown };
   } catch {
     return Response.json({ ok: false, error: "That passkey didn't work. Try again." }, { status: 400, headers: { "cache-control": "no-store" } });
   }
@@ -18,7 +18,7 @@ export async function POST(request: Request) {
   if (!ceremony) {
     return Response.json({ ok: false, error: "That passkey didn't work. Try again." }, { status: 400, headers: { "cache-control": "no-store" } });
   }
-  const result = await passkeyAuthenticationVerify(request, ceremony, body.response);
+  const result = await passkeyAuthenticationVerify(request, ceremony, body.response, body.rememberDevice === true);
   return Response.json(result, {
     status: result.ok ? 200 : result.error.includes("signed in") ? 401 : 400,
     headers: { "cache-control": "no-store" },

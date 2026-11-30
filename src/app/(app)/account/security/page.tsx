@@ -1,12 +1,14 @@
 import PasskeyManager from "@/components/PasskeyManager";
 import TwoFactorSetup from "@/components/TwoFactorSetup";
 import ChangePasswordSection from "@/components/ChangePasswordSection";
+import TrustedDevicesManager from "@/components/TrustedDevicesManager";
 import { preferredMfaPhone } from "@/lib/mfaMethods";
 import { listPasskeysForCurrentUser } from "@/lib/passkeyServer";
 import { TWO_FA_REQUIRED_ROLES, type Role } from "@/lib/permissions";
 import { toE164 } from "@/lib/phone";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
+import { listTrustedDevicesForCurrentUser } from "@/lib/trustedDeviceServer";
 import AccountNav from "../AccountNav";
 
 export const dynamic = "force-dynamic";
@@ -34,6 +36,7 @@ export default async function AccountSecurityPage() {
   const preferred = preferredMfaPhone(user?.phone, profilePhone, toE164);
   const emailState = await loadEmailFactor(user?.id, user?.app_metadata?.email_mfa === true);
   const passkeys = await listPasskeysForCurrentUser();
+  const trusted = await listTrustedDevicesForCurrentUser();
 
   return (
     <div className="max-w-2xl space-y-5">
@@ -41,6 +44,10 @@ export default async function AccountSecurityPage() {
       <div className="card p-6">
         <h2 className="card-title mb-1">Passkeys</h2>
         <PasskeyManager ready={passkeys.ready} passkeys={passkeys.passkeys} />
+      </div>
+      <div className="card p-6">
+        <h2 className="card-title mb-1">Remembered devices</h2>
+        <TrustedDevicesManager ready={trusted.ready} devices={trusted.devices} />
       </div>
       <div className="card p-6">
         <h2 className="card-title mb-1">Two-Factor Authentication</h2>

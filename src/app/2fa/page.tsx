@@ -5,11 +5,13 @@ import { useRouter } from "next/navigation";
 import AuthenticatorCodeField from "@/components/AuthenticatorCodeField";
 import MfaMethodSwitch from "@/components/MfaMethodSwitch";
 import { emailMfaAvailability, sendEmailMfaCode, verifyEmailMfaCode } from "@/app/(app)/account/mfaActions";
+import { rememberThisDevice } from "@/app/(app)/account/trustedDeviceActions";
 import { stepUpWithPasskey } from "@/lib/passkeyBrowser";
 import { createClient } from "@/lib/supabase/client";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { elevateSessionWithTotp } from "@/lib/mfaStepUp";
 import { friendlySupabaseMfaError, maskPhone, pickMfaMethod, sixDigitCode, type MfaMethod } from "@/lib/mfaMethods";
+import { TRUSTED_DEVICE_TTL_SEC } from "@/lib/trustedDevice";
 
 type PhoneFactor = { id: string; phone: string | null };
 
@@ -35,7 +37,9 @@ export default function TwoFactorChallengePage() {
   const [busy, setBusy] = useState(false);
   const [ready, setReady] = useState(false);
   const [sentAt, setSentAt] = useState(0);
+  const [rememberDevice, setRememberDevice] = useState(true);
   const started = useRef(false);
+  const rememberDays = Math.round(TRUSTED_DEVICE_TTL_SEC / (24 * 60 * 60));
 
   useEffect(() => {
     if (started.current) return;
@@ -50,7 +54,7 @@ export default function TwoFactorChallengePage() {
       ([factors, aal, email, user]) => {
         if (!active) return;
         if (aal.data?.currentLevel === "aal2") {
-          finish();
+          void finish();
           return;
         }
         const totp = factors.data?.totp?.find((factor) => factor.status === "verified") ?? null;
@@ -87,7 +91,14 @@ export default function TwoFactorChallengePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [code]);
 
-  function finish() {
+  async function finish() {
+    if (rememberDevice) {
+      const remembered = await rememberThisDevice();
+      if (!remembered.ok) {
+        // Verification already succeeded; do not block entry on remember failure.
+        console.warn("remember device:", remembered.error);
+      }
+    }
     const next = new URLSearchParams(window.location.search).get("next");
     if (next && next.startsWith("/sso/")) {
       window.location.assign(next);
@@ -165,7 +176,7 @@ export default function TwoFactorChallengePage() {
         setError(mfaError);
         return;
       }
-      finish();
+      await finish();
       return;
     }
     if (method === "phone") {
@@ -184,7 +195,7 @@ export default function TwoFactorChallengePage() {
         setError(friendlySupabaseMfaError(verifyErr.message));
         return;
       }
-      finish();
+      await finish();
       return;
     }
     const result = await verifyEmailMfaCode("signin", code.trim());
@@ -193,7 +204,7 @@ export default function TwoFactorChallengePage() {
       setError(result.error);
       return;
     }
-    finish();
+    await finish();
   }
 
   async function usePasskey() {
@@ -205,7 +216,7 @@ export default function TwoFactorChallengePage() {
       if (!result.cancelled) setError(result.error);
       return;
     }
-    finish();
+    await finish();
   }
 
   async function signOut() {
@@ -250,6 +261,16 @@ export default function TwoFactorChallengePage() {
               1Password or iCloud Keychain will finish it.
             </p>
             {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
+            <label className="flex items-start gap-2 text-sm text-zinc-600 dark:text-zinc-300">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={rememberDevice}
+                onChange={(e) => setRememberDevice(e.target.checked)}
+                disabled={busy}
+              />
+              <span>Remember this device for {rememberDays} days. You can revoke it anytime under My Account → Security.</span>
+            </label>
             <button type="button" onClick={usePasskey} disabled={busy} className="btn-primary w-full disabled:opacity-50">
               {busy ? "Waiting for the passkey…" : "Use a passkey"}
             </button>
@@ -271,6 +292,16 @@ export default function TwoFactorChallengePage() {
               </button>
             )}
             {error && <p className="mb-3 text-sm text-red-600 dark:text-red-400">{error}</p>}
+            <label className="mb-3 flex items-start gap-2 text-sm text-zinc-600 dark:text-zinc-300">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={rememberDevice}
+                onChange={(e) => setRememberDevice(e.target.checked)}
+                disabled={busy}
+              />
+              <span>Remember this device for {rememberDays} days. You can revoke it anytime under My Account → Security.</span>
+            </label>
             <button type="submit" disabled={busy || code.length !== 6} className="btn-primary w-full disabled:opacity-50">
               {busy ? "Verifying…" : "Verify"}
             </button>

@@ -7,6 +7,7 @@ import {
   passkeysLookSupported,
   signInWithPasskey,
 } from "@/lib/passkeyBrowser";
+import { TRUSTED_DEVICE_TTL_SEC } from "@/lib/trustedDevice";
 
 /** Passwordless staff sign-in. A successful passkey opens a Supabase session
     and counts as fully verified, so there is no second code after it.
@@ -22,7 +23,11 @@ export default function PasskeyLogin({
   const [supported, setSupported] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [rememberDevice, setRememberDevice] = useState(true);
   const signedIn = useRef(onSignedIn);
+  const rememberRef = useRef(rememberDevice);
+  rememberRef.current = rememberDevice;
+  const rememberDays = Math.round(TRUSTED_DEVICE_TTL_SEC / (24 * 60 * 60));
 
   useEffect(() => {
     let cancelled = false;
@@ -31,7 +36,7 @@ export default function PasskeyLogin({
       if (!cancelled) setSupported(ok);
       if (choice || !ok || !(await conditionalPasskeysAvailable())) return;
       if (cancelled) return;
-      const result = await signInWithPasskey(true);
+      const result = await signInWithPasskey(true, rememberRef.current);
       if (cancelled || (!result.ok && result.cancelled)) return;
       if (!result.ok) {
         if (result.error) setError(result.error);
@@ -55,7 +60,7 @@ export default function PasskeyLogin({
     }
     setBusy(true);
     cancelPasskeyCeremony();
-    const result = await signInWithPasskey(false);
+    const result = await signInWithPasskey(false, rememberDevice);
     if (!result.ok && result.cancelled) {
       setBusy(false);
       return;
@@ -73,6 +78,16 @@ export default function PasskeyLogin({
       <button type="button" onClick={click} disabled={busy} className={`${choice ? "btn-ghost" : "btn-primary"} w-full disabled:opacity-50`}>
         {busy ? "Waiting for the passkey…" : choice ? "Passkey" : "Sign in with a passkey"}
       </button>
+      <label className="mt-3 flex items-start gap-2 text-xs text-zinc-600 dark:text-zinc-400">
+        <input
+          type="checkbox"
+          className="mt-0.5"
+          checked={rememberDevice}
+          onChange={(e) => setRememberDevice(e.target.checked)}
+          disabled={busy}
+        />
+        <span>Remember this device for {rememberDays} days</span>
+      </label>
       {choice ? null : (
         <p className="mt-2 text-center text-xs text-zinc-500">
           Face ID, Touch ID, a device PIN, or a passkey in 1Password or iCloud Keychain.

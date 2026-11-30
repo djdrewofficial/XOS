@@ -139,11 +139,11 @@ describe("email step-up cookie", () => {
     assert.equal(sessionIdFromAccessToken("not-a-jwt"), null);
   });
 
-  it("accepts a signed cookie only for the same user and session", async () => {
+  it("accepts a signed cookie for the same user across sessions", async () => {
     const exp = Math.floor(Date.now() / 1000) + 60;
     const token = await signMfaEmailStepUp({ uid: userId, sid: sessionId, exp }, secret);
     assert.equal(await readMfaEmailStepUp(token, secret, userId, sessionId), true);
-    assert.equal(await readMfaEmailStepUp(token, secret, userId, otherSession), false);
+    assert.equal(await readMfaEmailStepUp(token, secret, userId, otherSession), true);
     assert.equal(await readMfaEmailStepUp(token, secret, otherSession, sessionId), false);
     assert.equal(await readMfaEmailStepUp(token, "different-server-secret-value", userId, sessionId), false);
     assert.equal(await readMfaEmailStepUp(`${token}x`, secret, userId, sessionId), false);
