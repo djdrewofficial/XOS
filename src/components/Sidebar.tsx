@@ -72,7 +72,16 @@ const SECTIONS: { heading: string; items: Entry[] }[] = [
       { href: "/vendors", label: "Vendors", icon: faHandshake, module: "vendors" },
       { href: "/packages", label: "Packages", icon: faBoxOpen, module: "packages" },
       { href: "/equipment", label: "Equipment", icon: faSliders, module: "equipment" },
-      { href: "/employees", label: "Employees", icon: faUserGroup, module: "employees" },
+    ],
+  },
+  {
+    heading: "Staff / HR",
+    items: [
+      { href: "/staff", label: "Who's Working", icon: faCalendarDays, module: "employees" },
+      { href: "/staff/employees", label: "Employees", icon: faUserGroup, module: "employees" },
+      { href: "/staff/time-off", label: "Time Off", icon: faSun, module: "employees" },
+      { href: "/staff/settings", label: "Staff Settings", icon: faIdBadge, module: "settings" },
+      { href: "/settings/time-clock", label: "Time Clock Rules", icon: faClock, module: "settings" },
     ],
   },
   {
@@ -109,7 +118,6 @@ const SECTIONS: { heading: string; items: Entry[] }[] = [
           { href: "/settings/general", label: "General", icon: faGear, module: "settings" },
           { href: "/settings/permissions", label: "Permissions", icon: faLock, module: "settings" },
           { href: "/settings/mcp", label: "Agent Access", icon: faKey, module: "settings" },
-          { href: "/settings/staff", label: "Staff Settings", icon: faIdBadge, module: "settings" },
           { href: "/settings/time-clock", label: "Time Clock", icon: faClock, module: "settings" },
           { href: "/settings/custom-fields", label: "Custom Fields", icon: faPenToSquare, module: "settings" },
           { href: "/settings/dashboard", label: "Dashboard Layout", icon: faTableColumns, module: "settings" },
@@ -182,6 +190,8 @@ export default function Sidebar({ can }: { can?: Record<string, string> }) {
     if (href === "/") return pathname === "/";
     if (href === "/events") return pathname === "/events" || /^\/events\/(?!new)/.test(pathname);
     if (href === "/payments") return pathname === "/payments"; // has /payments/* siblings (Scheduled, Income & Expense)
+    // Staff / HR hub is exact; siblings live under /staff/employees, /staff/time-off, etc.
+    if (href === "/staff") return pathname === "/staff";
     return pathname === href || pathname.startsWith(`${href}/`);
   }
 

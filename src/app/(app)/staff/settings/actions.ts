@@ -29,7 +29,7 @@ async function save(patch: Record<string, unknown>) {
     .update({ ...patch, updated_at: new Date().toISOString() })
     .eq("id", true);
   if (error) throw new Error(error.message);
-  revalidatePath("/settings/staff");
+  revalidatePath("/staff/settings");
 }
 
 export async function saveFeatures(formData: FormData) {
@@ -154,6 +154,6 @@ export async function saveEmployeeRow(id: string, formData: FormData) {
     })
     .eq("id", id);
   if (error) throw new Error(error.message);
-  revalidatePath("/settings/staff");
-  revalidatePath(`/employees/${id}`);
+  revalidatePath("/staff/settings");
+  revalidatePath(`/staff/employees/${id}`);
 }

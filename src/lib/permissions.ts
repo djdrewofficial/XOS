@@ -40,12 +40,13 @@ export const MODULES: ModuleDef[] = [
   { key: "vendors", label: "Vendors", routes: ["/vendors"] },
   { key: "packages", label: "Packages", routes: ["/packages"] },
   { key: "equipment", label: "Equipment", routes: ["/equipment"] },
-  { key: "employees", label: "Employees", routes: ["/employees"] },
+  { key: "employees", label: "Employees", routes: ["/employees", "/staff"] },
   { key: "payments", label: "Payments & Money", routes: ["/payments"] },
   { key: "commissions", label: "Sales & Commissions", routes: ["/commissions"] },
   { key: "payroll", label: "Payroll", routes: ["/payroll"] },
   { key: "reports", label: "Reports", routes: ["/reports"] },
-  { key: "settings", label: "Settings", routes: ["/settings"] },
+  // /staff/settings is longer than /staff, so moduleForPath maps it here (settings edit).
+  { key: "settings", label: "Settings", routes: ["/settings", "/staff/settings"] },
   // The photo gallery (photobooth.xpressdjs.com) is its own app; this row decides who
   // XOS signs in there (/sso/gallery): Edit = gallery admin, View = gallery editor.
   { key: "gallery", label: "Photo Gallery", routes: [] },

@@ -4,11 +4,11 @@ import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { requireModule } from "@/lib/auth";
 import { sendAccountInvite, sendPasswordReset } from "@/lib/accounts";
-import { dispatchNotification } from "@/lib/notify";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { syncStaffToHighLevel } from "@/lib/highlevel";
 import { syncEmployeeLoginPhone } from "@/lib/loginPhoneAdmin";
 import { flashPhoneNotice } from "@/lib/phoneNotice";
+import { adminAddTimeOff, adminSetTimeOffStatus, deleteTimeOffRow } from "@/lib/timeOffService";
 
 /** Keep the staff member's HighLevel contact in step (best-effort, never blocks a save). */
 async function syncStaffContact(id: string) {
@@ -42,8 +42,8 @@ export async function inviteEmployee(id: string): Promise<{ ok: boolean; error?:
     phone: e.phone,
   });
   if (res.ok) {
-    revalidatePath(`/employees/${id}`);
-    revalidatePath("/employees");
+    revalidatePath(`/staff/employees/${id}`);
+    revalidatePath("/staff/employees");
   }
   return res;
 }
@@ -55,7 +55,7 @@ export async function resetEmployeePassword(id: string): Promise<{ ok: boolean; 
   const { data: e } = await supabase.from("employees").select("email").eq("id", id).maybeSingle();
   if (!e?.email) return { ok: false, error: "No email on file." };
   const res = await sendPasswordReset(e.email, { type: "staff", employeeId: id });
-  if (res.ok) revalidatePath(`/employees/${id}`);
+  if (res.ok) revalidatePath(`/staff/employees/${id}`);
   return res;
 }
 
@@ -75,7 +75,7 @@ export async function createEmployee(formData: FormData) {
   }).select("id").single();
   if (error) throw new Error(error.message);
   if (created?.id) await syncStaffContact(created.id as string);
-  revalidatePath("/employees");
+  revalidatePath("/staff/employees");
 }
 
 export async function updateEmployeeGeneral(id: string, formData: FormData) {
@@ -101,8 +101,8 @@ export async function updateEmployeeGeneral(id: string, formData: FormData) {
     })
     .eq("id", id);
   if (error) throw new Error(error.message);
-  revalidatePath(`/employees/${id}`);
-  revalidatePath("/employees");
+  revalidatePath(`/staff/employees/${id}`);
+  revalidatePath("/staff/employees");
 }
 
 export async function updateEmployeeContact(id: string, formData: FormData) {
@@ -129,7 +129,7 @@ export async function updateEmployeeContact(id: string, formData: FormData) {
   const sync = await syncEmployeeLoginPhone(id, phone, before?.phone ?? null);
   if (sync.notice) await flashPhoneNotice(sync.notice);
   await syncStaffContact(id);
-  revalidatePath(`/employees/${id}`);
+  revalidatePath(`/staff/employees/${id}`);
 }
 
 export async function updateEmployeeWages(id: string, formData: FormData) {
@@ -149,7 +149,7 @@ export async function updateEmployeeWages(id: string, formData: FormData) {
     })
     .eq("id", id);
   if (error) throw new Error(error.message);
-  revalidatePath(`/employees/${id}`);
+  revalidatePath(`/staff/employees/${id}`);
 }
 
 export async function uploadEmployeePhoto(id: string, formData: FormData) {
@@ -165,8 +165,8 @@ export async function uploadEmployeePhoto(id: string, formData: FormData) {
   if (uploadError) throw new Error(uploadError.message);
   const { error } = await supabase.from("employees").update({ photo_path: path }).eq("id", id);
   if (error) throw new Error(error.message);
-  revalidatePath(`/employees/${id}`);
-  revalidatePath("/employees");
+  revalidatePath(`/staff/employees/${id}`);
+  revalidatePath("/staff/employees");
 }
 
 export async function addTimeOff(employeeId: string, formData: FormData) {
@@ -174,39 +174,36 @@ export async function addTimeOff(employeeId: string, formData: FormData) {
   const supabase = await createClient();
   const start = clean(formData.get("start_date"));
   if (!start) return;
-  const status = clean(formData.get("status")) ?? "approved";
-  const { error } = await supabase.from("employee_time_off").insert({
-    employee_id: employeeId,
-    start_date: start,
-    end_date: clean(formData.get("end_date")) ?? start,
-    status,
+  const res = await adminAddTimeOff(supabase, {
+    employeeId,
+    startDate: start,
+    endDate: clean(formData.get("end_date")),
     notes: clean(formData.get("notes")),
+    status: clean(formData.get("status")) ?? "approved",
   });
-  if (error) throw new Error(error.message);
-  // Only a pending submission is a "request" that needs admin attention.
-  if (status === "pending") await dispatchNotification(supabase, "time_off_request", {});
-  revalidatePath(`/employees/${employeeId}`);
+  if (!res.ok) throw new Error(res.error);
+  revalidatePath(`/staff/employees/${employeeId}`);
+  revalidatePath("/staff/time-off");
   revalidatePath("/");
 }
 
 export async function setTimeOffStatus(employeeId: string, timeOffId: string, status: string) {
   await requireModule("employees", "edit", { mode: "throw" });
   const supabase = await createClient();
-  const { error } = await supabase
-    .from("employee_time_off")
-    .update({ status })
-    .eq("id", timeOffId);
-  if (error) throw new Error(error.message);
-  revalidatePath(`/employees/${employeeId}`);
+  const res = await adminSetTimeOffStatus(supabase, timeOffId, status);
+  if (!res.ok) throw new Error(res.error);
+  revalidatePath(`/staff/employees/${employeeId}`);
+  revalidatePath("/staff/time-off");
   revalidatePath("/");
 }
 
 export async function deleteTimeOff(employeeId: string, timeOffId: string) {
   await requireModule("employees", "edit", { mode: "throw" });
   const supabase = await createClient();
-  const { error } = await supabase.from("employee_time_off").delete().eq("id", timeOffId);
-  if (error) throw new Error(error.message);
-  revalidatePath(`/employees/${employeeId}`);
+  const res = await deleteTimeOffRow(supabase, { timeOffId, employeeId, isAdmin: true });
+  if (!res.ok) throw new Error(res.error);
+  revalidatePath(`/staff/employees/${employeeId}`);
+  revalidatePath("/staff/time-off");
   revalidatePath("/");
 }
 
@@ -215,5 +212,5 @@ export async function toggleEmployee(id: string, isActive: boolean) {
   const supabase = await createClient();
   const { error } = await supabase.from("employees").update({ is_active: isActive }).eq("id", id);
   if (error) throw new Error(error.message);
-  revalidatePath("/employees");
+  revalidatePath("/staff/employees");
 }
