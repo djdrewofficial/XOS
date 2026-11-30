@@ -169,7 +169,7 @@ export async function sendStaffSchedules(
   if (emailIds.length) await processOutbox(supabase, { onlyIds: emailIds });
   if (smsIds.length) await processSmsOutbox(supabase, { onlyIds: smsIds });
 
-  // Best-effort audit row (table from migration 00243). Ignore if not applied yet.
+  // Best-effort audit row (table from migration 00244). Ignore if not applied yet.
   try {
     await supabase.from("staff_schedule_sends").insert({
       sent_by: opts.sentByEmployeeId,
