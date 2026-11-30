@@ -40,14 +40,23 @@ exception when duplicate_object then null;
 end $$;
 
 -- ============ Time-off notification href → Staff / HR employees path ============
-create or replace function public.notify_time_off() returns trigger
-language plpgsql security definer set search_path = public as $$
+-- Keep the live notify_time_off() title/body/employee-name lookup exactly as in
+-- production (00032 + later edits). Change ONLY the href to the new profile path.
+-- Trigger time_off_notify (after insert on employee_time_off) is unchanged.
+create or replace function public.notify_time_off()
+returns trigger
+language plpgsql
+security definer
+set search_path to 'public'
+as $$
+declare emp_name text;
 begin
   if new.status = 'pending' then
-    perform public.create_notification(
+    select first_name || ' ' || last_name into emp_name from employees where id = new.employee_id;
+    perform create_notification(
       'time_off_requests',
-      'Time off requested',
-      'A staff member submitted a time off request.',
+      format('Time off request — %s', coalesce(emp_name, 'employee')),
+      format('%s → %s', new.start_date, new.end_date),
       '/staff/employees/' || new.employee_id::text
     );
   end if;
