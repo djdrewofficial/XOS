@@ -33,6 +33,14 @@ const nextConfig: NextConfig = {
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];
   },
+  async redirects() {
+    // Staff / HR move — keep bookmarks and old in-app links working.
+    return [
+      { source: "/employees", destination: "/staff/employees", permanent: true },
+      { source: "/employees/:id", destination: "/staff/employees/:id", permanent: true },
+      { source: "/settings/staff", destination: "/staff/settings", permanent: true },
+    ];
+  },
 };
 
 export default nextConfig;
