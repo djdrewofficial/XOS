@@ -21,7 +21,17 @@ import { passwordMeetsPolicy, validatePasswordChange } from "@/lib/passwordPolic
 import { deliverPasswordReset } from "@/lib/sendPasswordReset";
 import { syncEmployeeLoginPhone } from "@/lib/loginPhoneAdmin";
 import { flashPhoneNotice } from "@/lib/phoneNotice";
+import { revokeAllTrustedDevicesForUser } from "@/lib/trustedDeviceServer";
 import type { PasswordChangeResult } from "./passwordChangeResult";
+
+async function revokeTrustAfterPasswordChange(userId: string): Promise<void> {
+  try {
+    const admin = createAdminClient();
+    await revokeAllTrustedDevicesForUser(admin, userId);
+  } catch {
+    // Password already changed. Trust revoke is best-effort.
+  }
+}
 
 /* Self-service profile edits. Every write is scoped to the CALLER'S OWN employee
    row (resolved from the session, never client-supplied) and limited to a safe
@@ -177,6 +187,7 @@ export async function changeMyPassword(input: {
     // The current password was checked above and the email code was single-use.
     const fallback = await setPasswordAfterVerifiedEmail(user.id, input.next);
     if (!fallback.ok) return fallback;
+    await revokeTrustAfterPasswordChange(user.id);
     await supabase.auth.signOut({ scope: "others" });
     return { ok: true };
   }
@@ -195,6 +206,7 @@ export async function changeMyPassword(input: {
     return { ok: false, error: step.error };
   }
 
+  await revokeTrustAfterPasswordChange(user.id);
   await supabase.auth.signOut({ scope: "others" });
   return { ok: true };
 }
@@ -243,6 +255,7 @@ export async function setPasswordWithEmailCode(input: {
     return { ok: false, error: step.error };
   }
 
+  await revokeTrustAfterPasswordChange(user.id);
   await supabase.auth.signOut({ scope: "others" });
   return { ok: true };
 }

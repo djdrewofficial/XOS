@@ -409,6 +409,7 @@ export async function passkeyAuthenticationVerify(
   request: Request,
   ceremony: "login" | "stepup",
   response: unknown,
+  rememberDevice = false,
 ): Promise<PasskeyResult> {
   if (!isAuthenticationResponse(response)) return fail("unverified");
   const fields = clientDataFields(response.response.clientDataJSON);
@@ -513,6 +514,10 @@ export async function passkeyAuthenticationVerify(
   if (stepUp) {
     const stamped = await stampPasskeyCookie(stepUp.userId, stepUp.sessionId);
     if (!stamped) return { ok: false, error: "Couldn't finish passkey sign-in. Try again." };
+    if (rememberDevice) {
+      const { rememberTrustedDeviceForRequest } = await import("@/lib/trustedDeviceServer");
+      await rememberTrustedDeviceForRequest(request);
+    }
     return { ok: true };
   }
 
@@ -524,6 +529,10 @@ export async function passkeyAuthenticationVerify(
     const supabase = await createClient();
     await signOutLocalSession(supabase);
     return { ok: false, error: "Couldn't finish passkey sign-in. Try again." };
+  }
+  if (rememberDevice) {
+    const { rememberTrustedDeviceForRequest } = await import("@/lib/trustedDeviceServer");
+    await rememberTrustedDeviceForRequest(request);
   }
   return { ok: true };
 }

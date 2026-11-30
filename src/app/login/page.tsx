@@ -109,7 +109,7 @@ export default function LoginPage() {
           <ChoiceButton label="Google" icon={faGoogle} disabled={loading} onClick={() => void startSso("google")} />
           <ChoiceButton label="Apple" icon={faApple} disabled={loading} onClick={() => void startSso("apple")} />
           {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
-          <p className="text-center text-xs text-zinc-500">Staff sign-in. A passkey finishes on its own. Google and Apple still ask for your passkey or verification code.</p>
+          <p className="text-center text-xs text-zinc-500">Staff sign-in. A passkey finishes on its own. Google and Apple ask for your passkey or code unless this device is remembered.</p>
         </div>
       ) : (
         <form onSubmit={handleSubmit}>

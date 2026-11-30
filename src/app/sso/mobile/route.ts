@@ -8,6 +8,8 @@ import { decideMfaGate } from "@/lib/mfaGate";
 import { MFA_EMAIL_COOKIE, readMfaEmailStepUp, sessionIdFromAccessToken } from "@/lib/mfaStepUpCookie";
 import { MFA_PASSKEY_COOKIE, readMfaPasskeyStepUp } from "@/lib/passkeyStepUpCookie";
 import { permCacheSecret } from "@/lib/permSnapshot";
+import { TRUSTED_DEVICE_COOKIE } from "@/lib/trustedDevice";
+import { verifyTrustedDeviceCookie } from "@/lib/trustedDeviceVerify";
 import {
   MOBILE_SSO_CODE_TTL_SEC,
   expoHostsFromEnv,
@@ -76,14 +78,21 @@ async function gate(url: URL, p: Params, here: string): Promise<{ userId: string
   } = await supabase.auth.getSession();
   const sessionId = sessionIdFromAccessToken(session?.access_token);
   const jar = await cookies();
+  const emailStepUp = await readMfaEmailStepUp(jar.get(MFA_EMAIL_COOKIE)?.value, secret, me.userId, sessionId);
+  const passkeyStepUp = await readMfaPasskeyStepUp(jar.get(MFA_PASSKEY_COOKIE)?.value, secret, me.userId, sessionId);
+  const trustedDevice =
+    passkeyStepUp || emailStepUp || aal.currentLevel === "aal2"
+      ? false
+      : await verifyTrustedDeviceCookie(jar.get(TRUSTED_DEVICE_COOKIE)?.value, me.userId, secret);
   const decision = decideMfaGate({
     aalKnown: true,
     currentLevel: aal.currentLevel,
     nextLevel: aal.nextLevel,
     emailEnrolled: authUser.user?.app_metadata?.email_mfa === true,
-    emailStepUp: await readMfaEmailStepUp(jar.get(MFA_EMAIL_COOKIE)?.value, secret, me.userId, sessionId),
+    emailStepUp,
     passkeyEnrolled: authUser.user?.app_metadata?.passkey_mfa === true,
-    passkeyStepUp: await readMfaPasskeyStepUp(jar.get(MFA_PASSKEY_COOKIE)?.value, secret, me.userId, sessionId),
+    passkeyStepUp,
+    trustedDevice,
     roleRequiresMfa: TWO_FA_REQUIRED_ROLES.has(me.role),
   });
   if (decision === "challenge") return back("/2fa");

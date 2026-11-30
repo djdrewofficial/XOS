@@ -4,13 +4,17 @@
  * Authenticator and text codes are Supabase factors. Verifying one raises the
  * session to aal2, and `currentLevel === "aal2"` is enough on its own.
  *
- * Email is not a Supabase factor. A signed, session-bound cookie set only after
+ * Email is not a Supabase factor. A signed, user-bound cookie set only after
  * a single-use email code is the email proof.
  *
  * A passkey is not a Supabase factor either. Signing in with one (or confirming
  * one for the current session) sets the same kind of cookie. That proof is
- * enough by itself, even when an authenticator or text code is also enrolled.
+ * enough by itself, even when an authenticator or a text code is also enrolled.
  * Password plus a code still has to reach aal2 or the email proof.
+ *
+ * A remembered (trusted) device is a database-backed opt-in. When the cookie
+ * matches an active row for this user, the gate allows the same way a passkey
+ * proof would. Unknown browsers still challenge.
  *
  * A staff account with none of these is sent to enroll one before using XOS.
  */
@@ -23,16 +27,18 @@ export function decideMfaGate(input: {
   currentLevel: string | null | undefined;
   nextLevel: string | null | undefined;
   emailEnrolled: boolean;
-  /** Cookie signature, user, and session id all matched. */
+  /** Cookie signature and user matched (and session, for legacy v1 cookies). */
   emailStepUp: boolean;
   passkeyEnrolled: boolean;
-  /** Cookie signature, user, and session id all matched for a passkey ceremony. */
+  /** Cookie signature and user matched for a passkey ceremony. */
   passkeyStepUp: boolean;
+  /** Active trusted-device row matched the HttpOnly cookie for this user. */
+  trustedDevice?: boolean;
   roleRequiresMfa: boolean;
 }): MfaGateDecision {
   const emailOk = input.emailEnrolled && input.emailStepUp;
-  // A passkey ceremony already verified this person. No second code.
-  if (input.passkeyStepUp) return "allow";
+  // A passkey ceremony or a remembered device already verified this person.
+  if (input.passkeyStepUp || input.trustedDevice) return "allow";
   if (!input.aalKnown) {
     if (input.emailEnrolled && !emailOk) return "challenge";
     if (input.passkeyEnrolled) return "challenge";

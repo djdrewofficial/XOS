@@ -49,7 +49,7 @@ async function post(url: string, body: unknown): Promise<PasskeyCall & { options
 }
 
 /** Discoverable passkey sign-in. Opens a Supabase session when the passkey checks out. */
-export async function signInWithPasskey(autofill: boolean): Promise<PasskeyCall> {
+export async function signInWithPasskey(autofill: boolean, rememberDevice = false): Promise<PasskeyCall> {
   try {
     const started = await post("/api/passkey/authenticate/options", { ceremony: "login" });
     if (!started.ok || !started.options) return { ok: false, error: started.ok ? "That passkey didn't work. Try again." : started.error };
@@ -57,21 +57,21 @@ export async function signInWithPasskey(autofill: boolean): Promise<PasskeyCall>
       optionsJSON: started.options as Parameters<typeof startAuthentication>[0]["optionsJSON"],
       useBrowserAutofill: autofill,
     });
-    return post("/api/passkey/authenticate/verify", { ceremony: "login", response: assertion });
+    return post("/api/passkey/authenticate/verify", { ceremony: "login", response: assertion, rememberDevice });
   } catch (error) {
     return ceremonyFailure(error);
   }
 }
 
 /** Prove a passkey for the session that's already signed in. Does not open a second session. */
-export async function stepUpWithPasskey(): Promise<PasskeyCall> {
+export async function stepUpWithPasskey(rememberDevice = false): Promise<PasskeyCall> {
   try {
     const started = await post("/api/passkey/authenticate/options", { ceremony: "stepup" });
     if (!started.ok || !started.options) return { ok: false, error: started.ok ? "That passkey didn't work. Try again." : started.error };
     const assertion = await startAuthentication({
       optionsJSON: started.options as Parameters<typeof startAuthentication>[0]["optionsJSON"],
     });
-    return post("/api/passkey/authenticate/verify", { ceremony: "stepup", response: assertion });
+    return post("/api/passkey/authenticate/verify", { ceremony: "stepup", response: assertion, rememberDevice });
   } catch (error) {
     return ceremonyFailure(error);
   }

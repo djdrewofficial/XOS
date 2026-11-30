@@ -7,6 +7,7 @@ import AuthShell from "@/components/AuthShell";
 import MfaPasswordStep, { type MfaPasswordSelection } from "@/components/MfaPasswordStep";
 import PasswordChecklist from "@/components/PasswordChecklist";
 import { setPasswordWithEmailCode } from "@/app/(app)/account/actions";
+import { revokeAllTrustedDevices } from "@/app/(app)/account/trustedDeviceActions";
 import { createClient } from "@/lib/supabase/client";
 import { elevateSessionWithPhone, elevateSessionWithTotp, passwordChangeNeedsTotp } from "@/lib/mfaStepUp";
 import {
@@ -300,7 +301,8 @@ export default function SetPasswordPage() {
       setSaving(false);
       return;
     }
-    // Drop every other device. The recovery session we just used stays.
+    // Drop every other device and every remembered browser. The recovery session we just used stays.
+    await revokeAllTrustedDevices().catch(() => {});
     await supabase.auth.signOut({ scope: "others" });
     clearRecovery();
     setDone(true);

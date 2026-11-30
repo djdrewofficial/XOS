@@ -21,6 +21,8 @@ import {
 import { decideMfaGate } from "@/lib/mfaGate";
 import { MFA_EMAIL_COOKIE, readMfaEmailStepUp, sessionIdFromAccessToken } from "@/lib/mfaStepUpCookie";
 import { MFA_PASSKEY_COOKIE, readMfaPasskeyStepUp } from "@/lib/passkeyStepUpCookie";
+import { TRUSTED_DEVICE_COOKIE } from "@/lib/trustedDevice";
+import { verifyTrustedDeviceCookie } from "@/lib/trustedDeviceVerify";
 import { mobileResetResponseHeaders, sameHostRecoveryRedirect } from "@/lib/passwordResetPath";
 
 /** Supabase Auth "Send SMS" hook. Supabase's servers POST the phone OTP here
@@ -371,8 +373,10 @@ export async function middleware(request: NextRequest) {
       // Sign-in gate. Authenticator and text codes are Supabase factors: a
       // verified one makes nextLevel aal2, and the session has to reach aal2.
       // Email codes and passkeys are not Supabase factors. A signed cookie
-      // bound to this session is the proof, and a passkey proof is enough on
-      // its own. Every staff role has to enroll a passkey or a second factor.
+      // bound to this user is the short proof; a passkey proof is enough on
+      // its own. A remembered trusted device (DB-backed cookie) also satisfies
+      // the gate so Email / Google / Apple on that browser skips the passkey
+      // prompt. Every staff role has to enroll a passkey or a second factor.
       // An assurance-lookup failure still fails open, except an email factor
       // or a passkey already on the user is still required.
       const aal = await aalPromise;
@@ -392,6 +396,15 @@ export async function middleware(request: NextRequest) {
         user.id,
         sessionId,
       );
+      // Only hit the trusted-device table when short proofs did not already allow.
+      let trustedDevice = false;
+      if (!passkeyStepUp && !(emailEnrolled && emailStepUp) && aal?.currentLevel !== "aal2") {
+        trustedDevice = await verifyTrustedDeviceCookie(
+          request.cookies.get(TRUSTED_DEVICE_COOKIE)?.value,
+          user.id,
+          stepUpSecret,
+        );
+      }
       const decision = decideMfaGate({
         aalKnown: Boolean(aal),
         currentLevel: aal?.currentLevel,
@@ -400,6 +413,7 @@ export async function middleware(request: NextRequest) {
         emailStepUp,
         passkeyEnrolled,
         passkeyStepUp,
+        trustedDevice,
         roleRequiresMfa: TWO_FA_REQUIRED_ROLES.has(gate.role),
       });
       // Passkey register/step-up routes enforce their own session checks.

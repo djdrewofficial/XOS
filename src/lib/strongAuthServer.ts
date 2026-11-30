@@ -12,7 +12,9 @@ import {
 import { MFA_PASSKEY_COOKIE, readMfaPasskeyStepUp } from "@/lib/passkeyStepUpCookie";
 import { permCacheSecret } from "@/lib/permSnapshot";
 
-/** A session that already finished a passkey or a second factor. */
+/** A session that already finished a passkey or a second factor.
+    A remembered trusted device unlocks the sign-in gate, but does not count
+    here: changing passkeys or factors still needs a fresh ceremony. */
 export async function sessionIsStrong(input: {
   supabase: SupabaseClient;
   userId: string;
