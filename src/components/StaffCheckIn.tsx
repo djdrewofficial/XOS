@@ -59,6 +59,7 @@ export default function StaffCheckIn({
 
   const needsOut = openPunch || (!!checkedInAt && !checkedOutAt);
   const label = !checkedInAt && !openPunch ? "Clock In" : needsOut ? "Clock Out" : "Clock In again";
+  const pendingLabel = needsOut ? "Clocking out…" : "Clocking in…";
 
   function onPunch() {
     setErr(null);
@@ -108,7 +109,7 @@ export default function StaffCheckIn({
             needsOut ? "bg-zinc-700 hover:bg-zinc-800" : "bg-emerald-600 hover:bg-emerald-700"
           }`}
         >
-          {pending ? "Locating…" : label}
+          {pending ? pendingLabel : label}
         </button>
         <button
           type="button"

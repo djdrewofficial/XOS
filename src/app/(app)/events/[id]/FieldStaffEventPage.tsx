@@ -11,10 +11,18 @@ import type { Me } from "@/lib/auth";
 import { money } from "@/lib/types";
 import UrlTabs from "@/components/UrlTabs";
 import BookingHelperBar from "@/components/BookingHelperBar";
-import StaffCheckIn from "@/components/StaffCheckIn";
+import StaffShiftClock from "@/components/StaffShiftClock";
 import { DoNotPlayPanel, EventPlaylistsPanel, EventSectionNotes } from "@/components/planner/SectionMomentNotes";
 import { DemoModeBanner } from "@/components/EventDemoMode";
 import { addEventNote } from "../actions";
+import {
+  findOpenPunchEventStaffId,
+  nyToday,
+  openPunchInAt,
+  pickClockInAssignment,
+  type PunchRowLite,
+  type StaffHomeAssignment,
+} from "@/lib/staffHome";
 import { FIELD_STAFF_TABS, loadFieldStaffEvent, type FieldStaffTab } from "./fieldStaffLoader";
 
 const fmtTime = (t: string | null) => {
@@ -159,55 +167,113 @@ export default async function FieldStaffEventPage({
     </div>
   );
 
-  const [{ data: staffFeat }, { data: clockSettings }, { data: myPunches }] = await Promise.all([
-    supabase.from("staff_settings").select("feat_check_in_out").eq("id", true).maybeSingle(),
-    supabase.from("time_clock_settings").select("enabled").eq("id", true).maybeSingle(),
-    mine.length
-      ? supabase
-          .from("time_punches")
-          .select("event_staff_id, punch_type, punched_at")
-          .in("event_staff_id", mine.map((s) => s.id))
-          .is("deleted_at", null)
-          .order("punched_at")
-      : Promise.resolve({ data: [] as { event_staff_id: string; punch_type: string; punched_at: string }[] }),
-  ]);
+  const [{ data: staffFeat }, { data: clockSettings }, { data: myPunches }, { data: todayAssignRows }] =
+    await Promise.all([
+      supabase.from("staff_settings").select("feat_check_in_out").eq("id", true).maybeSingle(),
+      supabase.from("time_clock_settings").select("enabled").eq("id", true).maybeSingle(),
+      me.employeeId
+        ? supabase
+            .from("time_punches")
+            .select("event_staff_id, punch_type, punched_at, deleted_at")
+            .eq("employee_id", me.employeeId)
+            .is("deleted_at", null)
+            .order("punched_at")
+        : Promise.resolve({ data: [] as PunchRowLite[] }),
+      me.employeeId
+        ? supabase
+            .from("xos_fs_event_staff")
+            .select(
+              "id, role, start_time, end_time, event:xos_fs_events(id, name, event_date, setup_time, start_time, end_time, archived_at)",
+            )
+            .eq("employee_id", me.employeeId)
+        : Promise.resolve({ data: [] as unknown[] }),
+    ]);
   const clockEnabled = staffFeat?.feat_check_in_out !== false && clockSettings?.enabled !== false;
-  const openByStaff = new Map<string, boolean>();
-  for (const p of myPunches ?? []) {
-    const sid = p.event_staff_id as string;
-    if (p.punch_type === "in") openByStaff.set(sid, true);
-    else if (p.punch_type === "out") openByStaff.set(sid, false);
+  const punches = (myPunches ?? []) as PunchRowLite[];
+  const openStaffId = findOpenPunchEventStaffId(punches);
+  const openInAt = openStaffId ? openPunchInAt(punches, openStaffId) : null;
+
+  const today = nyToday();
+  type TodayRow = {
+    id: string;
+    role: string | null;
+    start_time: string | null;
+    end_time: string | null;
+    event: {
+      id: string;
+      name: string | null;
+      event_date: string | null;
+      setup_time: string | null;
+      start_time: string | null;
+      end_time: string | null;
+      archived_at: string | null;
+    } | null;
+  };
+  const todayAssignments: StaffHomeAssignment[] = ((todayAssignRows ?? []) as unknown as TodayRow[])
+    .filter((r) => r.event && r.event.event_date === today && !r.event.archived_at)
+    .map((r) => ({
+      eventStaffId: r.id,
+      eventId: r.event!.id,
+      eventDate: r.event!.event_date!,
+      role: r.role,
+      assignStart: r.start_time,
+      assignEnd: r.end_time,
+      eventSetup: r.event!.setup_time,
+      eventStart: r.event!.start_time,
+      eventEnd: r.event!.end_time,
+      eventName: r.event!.name,
+    }));
+  const clockInTarget = pickClockInAssignment(todayAssignments);
+  const thisEventIsToday = event.event_date === today;
+  const openAssignRow = openStaffId
+    ? ((todayAssignRows ?? []) as unknown as TodayRow[]).find((r) => r.id === openStaffId)
+    : null;
+  const coveredNames: string[] = [];
+  if (openStaffId) {
+    const openName = openAssignRow?.event?.name || (mine.some((s) => s.id === openStaffId) ? event.name : null) || "Event";
+    coveredNames.push(openName || "Event");
+    for (const a of todayAssignments) {
+      const n = a.eventName || "Event";
+      if (!coveredNames.includes(n)) coveredNames.push(n);
+    }
   }
+
+  // Clock in only on today's event pages. Clock out still shows while any punch is open.
+  const shiftMode: "in" | "out" | "none" = openStaffId
+    ? "out"
+    : thisEventIsToday && clockInTarget
+      ? "in"
+      : "none";
+  const shiftTargetId = openStaffId ?? (thisEventIsToday ? clockInTarget?.eventStaffId ?? null : null);
 
   const staffTab = (
     <div className="space-y-5">
       {mine.length > 0 && (
         <div className="card p-5">
           <h2 className="card-title">My Assignment</h2>
-          <ul className="space-y-3 text-sm">
+          <ul className="mb-4 space-y-3 text-sm">
             {mine.map((s) => (
-              <li key={s.id} className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <div className="font-semibold">{s.role ?? "Staff"}</div>
-                  <div className="text-xs text-zinc-500">
-                    {fmtTime(s.start_time ?? event.start_time)} – {fmtTime(s.end_time ?? event.end_time)}
-                    {s.flat_wage != null && Number(s.flat_wage) > 0 && <> · Wage {money(Number(s.flat_wage))}</>}
-                    {s.pay_type === "hourly" && s.hourly_rate_override != null && (
-                      <> · ${Number(s.hourly_rate_override).toFixed(2)}/hr</>
-                    )}
-                  </div>
-                  {s.notes && <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">{s.notes}</p>}
+              <li key={s.id}>
+                <div className="font-semibold">{s.role ?? "Staff"}</div>
+                <div className="text-xs text-zinc-500">
+                  {fmtTime(s.start_time ?? event.start_time)} – {fmtTime(s.end_time ?? event.end_time)}
+                  {s.flat_wage != null && Number(s.flat_wage) > 0 && <> · Wage {money(Number(s.flat_wage))}</>}
+                  {s.pay_type === "hourly" && s.hourly_rate_override != null && (
+                    <> · ${Number(s.hourly_rate_override).toFixed(2)}/hr</>
+                  )}
                 </div>
-                <StaffCheckIn
-                  eventStaffId={s.id}
-                  checkedInAt={s.checked_in_at}
-                  checkedOutAt={s.checked_out_at}
-                  enabled={clockEnabled}
-                  openPunch={openByStaff.get(s.id) === true}
-                />
+                {s.notes && <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">{s.notes}</p>}
               </li>
             ))}
           </ul>
+          <StaffShiftClock
+            eventStaffId={shiftTargetId}
+            mode={shiftMode}
+            enabled={clockEnabled}
+            clockedInAt={openInAt}
+            coveredEventNames={openStaffId ? coveredNames : []}
+            showFixLink
+          />
         </div>
       )}
       <div className="card overflow-hidden">

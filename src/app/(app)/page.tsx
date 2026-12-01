@@ -16,6 +16,8 @@ import {
   QuickActions,
   MyUpcomingEvents,
 } from "@/components/dashboard/widgets";
+import StaffHomeView from "@/components/StaffHomeView";
+import { loadStaffHome } from "@/lib/staffHomeLoader";
 
 export const dynamic = "force-dynamic";
 
@@ -31,6 +33,13 @@ export default async function Dashboard({
   // owner layout only when there is no staff row at all, matching the previous
   // page behavior so a lookup miss doesn't swap Drew onto the employee widgets.
   const me = await getMe(supabase);
+
+  // Field staff get a phone-first staff home instead of the office widget dashboard.
+  if (me?.fieldStaff) {
+    const data = await loadStaffHome(supabase, me);
+    return <StaffHomeView data={data} />;
+  }
+
   const role = (me?.role ?? "master_admin") as Role;
 
   const { data: layoutRow } = await supabase
@@ -67,11 +76,9 @@ export default async function Dashboard({
     <div>
       <div className="mb-5 flex items-center justify-between">
         <h1 className="page-title mb-0">Dashboard</h1>
-        {!me?.fieldStaff && (
-          <Link href="/settings/dashboard" className="text-xs font-semibold text-zinc-400 hover:text-brand dark:hover:text-brand-lighter">
-            ✦ Edit Layout
-          </Link>
-        )}
+        <Link href="/settings/dashboard" className="text-xs font-semibold text-zinc-400 hover:text-brand dark:hover:text-brand-lighter">
+          ✦ Edit Layout
+        </Link>
       </div>
 
       <div className="grid gap-6 xl:grid-cols-2">
