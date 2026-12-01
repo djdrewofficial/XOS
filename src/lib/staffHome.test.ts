@@ -132,7 +132,7 @@ describe("one-shift day and multi-event handoff", () => {
     const { handoffs, finalOutAssignment } = buildDayShiftHandoffPunches({
       employeeId: "emp",
       openAssignment: a,
-      todayAssignments: [a],
+      chainCandidates: [a],
       realInAt: realIn,
       realOutAt: realOut,
     });
@@ -164,7 +164,7 @@ describe("one-shift day and multi-event handoff", () => {
     const { handoffs, finalOutAssignment } = buildDayShiftHandoffPunches({
       employeeId: "emp",
       openAssignment: a,
-      todayAssignments: [a, b],
+      chainCandidates: [a, b],
       realInAt: realIn,
       realOutAt: realOut,
     });
@@ -208,7 +208,7 @@ describe("one-shift day and multi-event handoff", () => {
     const { handoffs, finalOutAssignment } = buildDayShiftHandoffPunches({
       employeeId: "emp",
       openAssignment: a,
-      todayAssignments: [c, a, b], // unsorted on purpose
+      chainCandidates: [c, a, b], // unsorted on purpose
       realInAt: realIn,
       realOutAt: realOut,
     });
@@ -249,7 +249,7 @@ describe("one-shift day and multi-event handoff", () => {
     const { handoffs, finalOutAssignment } = buildDayShiftHandoffPunches({
       employeeId: "emp",
       openAssignment: a,
-      todayAssignments: [a, b],
+      chainCandidates: [a, b],
       realInAt: realIn,
       realOutAt: realOut,
     });
@@ -279,23 +279,110 @@ describe("one-shift day and multi-event handoff", () => {
     const { handoffs } = buildDayShiftHandoffPunches({
       employeeId: "emp",
       openAssignment: a,
-      todayAssignments: [a, b],
+      chainCandidates: [a, b],
       realInAt: realIn,
       realOutAt: realOut,
     });
     assert.equal(handoffs.length, 2);
     assert.equal(handoffs[0]!.punchedAt, nyDateTimeToIso("2026-07-01", "14:00:00"));
   });
+
+  it("overnight open, clock out before today's first setup: Out stays on last night", () => {
+    const night = asg({
+      eventStaffId: "night",
+      eventId: "en",
+      eventDate: "2026-06-30",
+      eventSetup: "18:00:00",
+      eventStart: "19:00:00",
+      eventEnd: "23:30:00",
+      eventName: "Late wedding",
+    });
+    const today = asg({
+      eventStaffId: "today",
+      eventId: "et",
+      eventDate: "2026-07-01",
+      eventSetup: "14:00:00",
+      eventStart: "15:00:00",
+      eventEnd: "20:00:00",
+      eventName: "Afternoon",
+    });
+    const realIn = nyDateTimeToIso("2026-06-30", "17:45:00")!;
+    const realOut = nyDateTimeToIso("2026-07-01", "10:00:00")!; // before today's setup
+    const { handoffs, finalOutAssignment } = buildDayShiftHandoffPunches({
+      employeeId: "emp",
+      openAssignment: night,
+      chainCandidates: [night, today],
+      realInAt: realIn,
+      realOutAt: realOut,
+    });
+    assert.equal(handoffs.length, 0);
+    assert.equal(finalOutAssignment.eventStaffId, "night");
+  });
+
+  it("overnight open, clock out after today's first setup: handoff then Out on today", () => {
+    const night = asg({
+      eventStaffId: "night",
+      eventId: "en",
+      eventDate: "2026-06-30",
+      eventSetup: "18:00:00",
+      eventStart: "19:00:00",
+      eventEnd: "23:30:00",
+      eventName: "Late wedding",
+    });
+    const today = asg({
+      eventStaffId: "today",
+      eventId: "et",
+      eventDate: "2026-07-01",
+      eventSetup: "14:00:00",
+      eventStart: "15:00:00",
+      eventEnd: "20:00:00",
+      eventName: "Afternoon",
+    });
+    const realIn = nyDateTimeToIso("2026-06-30", "17:45:00")!;
+    const realOut = nyDateTimeToIso("2026-07-01", "20:30:00")!;
+    const { handoffs, finalOutAssignment } = buildDayShiftHandoffPunches({
+      employeeId: "emp",
+      openAssignment: night,
+      chainCandidates: [today, night],
+      realInAt: realIn,
+      realOutAt: realOut,
+    });
+    assert.equal(handoffs.length, 2);
+    assert.equal(handoffs[0]!.eventStaffId, "night");
+    assert.equal(handoffs[0]!.punchType, "out");
+    assert.equal(handoffs[1]!.eventStaffId, "today");
+    assert.equal(handoffs[1]!.punchType, "in");
+    assert.equal(handoffs[0]!.punchedAt, nyDateTimeToIso("2026-07-01", "14:00:00"));
+    assert.equal(finalOutAssignment.eventStaffId, "today");
+  });
 });
 
 describe("staff home wiring", () => {
-  it("selfPunch refuses double open and uses service-role handoff", () => {
+  it("selfPunch refuses double open, uses service-role handoff, and undoes on Out failure", () => {
     const src = readFileSync(join(process.cwd(), "src/app/(app)/time-clock/actions.ts"), "utf8");
     assert.match(src, /refuseSecondOpenClockIn|You're already on the clock/);
     assert.match(src, /buildDayShiftHandoffPunches/);
     assert.match(src, /createAdminClient/);
     assert.match(src, /source:\s*["']backfill["']/);
     assert.match(src, /assertNotImpersonating/);
+    assert.match(src, /loadAssignmentById|undoHandoffInserts/);
+    assert.match(src, /deleted_at/);
+  });
+
+  it("event page only offers Clock in when the event is today", () => {
+    const page = readFileSync(
+      join(process.cwd(), "src/app/(app)/events/[id]/FieldStaffEventPage.tsx"),
+      "utf8",
+    );
+    assert.match(page, /thisEventIsToday/);
+    assert.match(page, /thisEventIsToday && clockInTarget/);
+  });
+
+  it("on-the-clock card is rendered before today's event cards", () => {
+    const view = readFileSync(join(process.cwd(), "src/components/StaffHomeView.tsx"), "utf8");
+    const outIdx = view.indexOf('mode="out"');
+    const cardsIdx = view.indexOf("data.todayCards.map");
+    assert.ok(outIdx > 0 && cardsIdx > 0 && outIdx < cardsIdx);
   });
 
   it("formats duration as hours and minutes only", () => {

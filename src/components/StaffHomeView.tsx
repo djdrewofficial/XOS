@@ -217,6 +217,18 @@ export default function StaffHomeView({ data }: { data: StaffHomeData }) {
         <h1 className="text-2xl font-bold text-zinc-900 dark:text-white">{formatNyDateLong(data.today)}</h1>
       </header>
 
+      {/* On the clock card at the top (covered events, Clocked in at, running time, Clock out). */}
+      {onClock && (
+        <StaffShiftClock
+          eventStaffId={punchId}
+          mode="out"
+          enabled={data.clockEnabled}
+          clockedInAt={data.openPunch!.punchedAt}
+          coveredEventNames={data.openPunch!.coveredEventNames}
+          showFixLink
+        />
+      )}
+
       {/* Clock in once at the top when not yet punched. */}
       {!onClock && data.todayCards.length > 0 && (
         <StaffShiftClock
@@ -242,18 +254,6 @@ export default function StaffHomeView({ data }: { data: StaffHomeData }) {
           <h2 className="text-sm font-bold uppercase tracking-wide text-zinc-500">Next up</h2>
           <EventCard card={data.nextUp} showDate />
         </div>
-      )}
-
-      {/* On the clock: status + one Clock out after today's cards (or alone if overnight). */}
-      {onClock && (
-        <StaffShiftClock
-          eventStaffId={punchId}
-          mode="out"
-          enabled={data.clockEnabled}
-          clockedInAt={data.openPunch!.punchedAt}
-          coveredEventNames={data.openPunch!.coveredEventNames}
-          showFixLink
-        />
       )}
 
       {!onClock && (

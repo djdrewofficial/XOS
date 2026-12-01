@@ -96,12 +96,45 @@ type SelfPunchResult = {
   durationMs?: number;
 };
 
-/** Load today's assignments for an employee (for day-shift attach + handoff). */
-async function loadTodayAssignmentsForEmployee(
+type AssignmentRow = {
+  id: string;
+  role: string | null;
+  start_time: string | null;
+  end_time: string | null;
+  timesheet_status: string | null;
+  event_id: string;
+  event: {
+    id: string;
+    name: string | null;
+    event_date: string | null;
+    setup_time: string | null;
+    start_time: string | null;
+    end_time: string | null;
+    archived_at: string | null;
+  } | null;
+};
+
+function rowToAssignment(r: AssignmentRow): StaffHomeAssignment | null {
+  if (!r.event?.event_date || r.event.archived_at) return null;
+  return {
+    eventStaffId: r.id,
+    eventId: r.event.id,
+    eventDate: r.event.event_date,
+    role: r.role,
+    assignStart: r.start_time,
+    assignEnd: r.end_time,
+    eventSetup: r.event.setup_time,
+    eventStart: r.event.start_time,
+    eventEnd: r.event.end_time,
+    eventName: r.event.name,
+    timesheetStatus: r.timesheet_status,
+  };
+}
+
+async function loadEmployeeAssignments(
   supabase: Awaited<ReturnType<typeof createClient>>,
   empId: string,
   fieldStaff: boolean,
-  today: string,
 ): Promise<StaffHomeAssignment[]> {
   const src = eventSource(fieldStaff);
   const { data } = await supabase
@@ -111,38 +144,50 @@ async function loadTodayAssignmentsForEmployee(
        event:${src.events}(id, name, event_date, setup_time, start_time, end_time, archived_at)`,
     )
     .eq("employee_id", empId);
-  type Row = {
-    id: string;
-    role: string | null;
-    start_time: string | null;
-    end_time: string | null;
-    timesheet_status: string | null;
-    event_id: string;
-    event: {
-      id: string;
-      name: string | null;
-      event_date: string | null;
-      setup_time: string | null;
-      start_time: string | null;
-      end_time: string | null;
-      archived_at: string | null;
-    } | null;
-  };
-  return ((data ?? []) as unknown as Row[])
-    .filter((r) => r.event && r.event.event_date === today && !r.event.archived_at)
-    .map((r) => ({
-      eventStaffId: r.id,
-      eventId: r.event!.id,
-      eventDate: r.event!.event_date!,
-      role: r.role,
-      assignStart: r.start_time,
-      assignEnd: r.end_time,
-      eventSetup: r.event!.setup_time,
-      eventStart: r.event!.start_time,
-      eventEnd: r.event!.end_time,
-      eventName: r.event!.name,
-      timesheetStatus: r.timesheet_status,
-    }));
+  return ((data ?? []) as unknown as AssignmentRow[])
+    .map(rowToAssignment)
+    .filter((a): a is StaffHomeAssignment => a != null);
+}
+
+/** Today's assignments for clock-in attach. */
+async function loadTodayAssignmentsForEmployee(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  empId: string,
+  fieldStaff: boolean,
+  today: string,
+): Promise<StaffHomeAssignment[]> {
+  return (await loadEmployeeAssignments(supabase, empId, fieldStaff)).filter((a) => a.eventDate === today);
+}
+
+/** One assignment by id (any date) — used so overnight open punches keep real event times. */
+async function loadAssignmentById(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  empId: string,
+  fieldStaff: boolean,
+  eventStaffId: string,
+): Promise<StaffHomeAssignment | null> {
+  const src = eventSource(fieldStaff);
+  const { data } = await supabase
+    .from(src.eventStaff)
+    .select(
+      `id, role, start_time, end_time, timesheet_status, event_id, employee_id,
+       event:${src.events}(id, name, event_date, setup_time, start_time, end_time, archived_at)`,
+    )
+    .eq("id", eventStaffId)
+    .maybeSingle();
+  if (!data || (data as { employee_id?: string }).employee_id !== empId) return null;
+  return rowToAssignment(data as unknown as AssignmentRow);
+}
+
+/** Soft-delete punches written in a failed clock-out attempt (service role; no migration). */
+async function undoHandoffInserts(ids: string[]) {
+  if (ids.length === 0) return;
+  const admin = createAdminClient();
+  await admin
+    .from("time_punches")
+    .update({ deleted_at: new Date().toISOString() })
+    .in("id", ids)
+    .is("deleted_at", null);
 }
 
 /**
@@ -237,14 +282,9 @@ export async function selfPunch(eventStaffId: string, formData: FormData): Promi
   // ── Clock out with multi-event handoff ──
   if (punchType === "out") {
     const realInAt = openPunchInAt(punches, targetId) ?? realPunchAt;
-    const todayAssignments = await loadTodayAssignmentsForEmployee(
-      supabase,
-      empId,
-      !!me?.fieldStaff,
-      today,
-    );
+    const fieldStaff = !!me?.fieldStaff;
     const openAssignment =
-      todayAssignments.find((a) => a.eventStaffId === targetId) ??
+      (await loadAssignmentById(supabase, empId, fieldStaff, targetId)) ??
       ({
         eventStaffId: targetId,
         eventId: row.event_id as string,
@@ -256,12 +296,22 @@ export async function selfPunch(eventStaffId: string, formData: FormData): Promi
         eventStart: null,
         eventEnd: null,
         eventName: null,
+        timesheetStatus: row.timesheet_status as string | null,
       } satisfies StaffHomeAssignment);
+
+    // Candidates: open assignment's same-day peers + today's assignments (overnight → today).
+    const allMine = await loadEmployeeAssignments(supabase, empId, fieldStaff);
+    const chainCandidates = allMine.filter(
+      (a) =>
+        a.eventStaffId === openAssignment.eventStaffId ||
+        a.eventDate === openAssignment.eventDate ||
+        a.eventDate === today,
+    );
 
     const { handoffs, finalOutAssignment } = buildDayShiftHandoffPunches({
       employeeId: empId,
       openAssignment,
-      todayAssignments,
+      chainCandidates,
       realInAt,
       realOutAt: realPunchAt,
     });
@@ -269,74 +319,90 @@ export async function selfPunch(eventStaffId: string, formData: FormData): Promi
     // Lock check on every assignment we will touch.
     const touchIds = new Set<string>([finalOutAssignment.eventStaffId, ...handoffs.map((h) => h.eventStaffId)]);
     for (const id of touchIds) {
-      const a = todayAssignments.find((x) => x.eventStaffId === id);
-      const status = a?.timesheetStatus;
+      const a = chainCandidates.find((x) => x.eventStaffId === id);
+      const status = a?.timesheetStatus ?? (id === targetId ? row.timesheet_status : null);
       if (status === "approved" || status === "locked" || status === "paid") {
         throw new Error("This timesheet is locked. Ask an admin to unlock it.");
       }
     }
 
-    if (handoffs.length > 0) {
-      // Service role: auth.uid() is null, so before-write does NOT force punched_at := now().
-      const admin = createAdminClient();
-      for (const h of handoffs) {
-        const { error: hErr } = await admin.from("time_punches").insert({
-          event_staff_id: h.eventStaffId,
-          employee_id: empId,
-          event_id: h.eventId,
-          punch_type: h.punchType,
-          punched_at: h.punchedAt,
-          lat: null,
-          lng: null,
-          accuracy_m: null,
-          venue_lat: null,
-          venue_lng: null,
-          distance_m: null,
-          location_missing: true,
-          source: "backfill",
-          note: h.note,
-          created_by: empId,
-        });
-        if (hErr) throw new Error(hErr.message);
-        revalidateStaff(h.eventId);
+    // Handoffs need service role (backdated punched_at). If the staff-session Out
+    // fails afterward, soft-delete those inserts so a retry is safe. No shared
+    // transaction exists across clients without a new RPC/migration.
+    const handoffIds: string[] = [];
+    try {
+      if (handoffs.length > 0) {
+        const admin = createAdminClient();
+        for (const h of handoffs) {
+          const { data: inserted, error: hErr } = await admin
+            .from("time_punches")
+            .insert({
+              event_staff_id: h.eventStaffId,
+              employee_id: empId,
+              event_id: h.eventId,
+              punch_type: h.punchType,
+              punched_at: h.punchedAt,
+              lat: null,
+              lng: null,
+              accuracy_m: null,
+              venue_lat: null,
+              venue_lng: null,
+              distance_m: null,
+              location_missing: true,
+              source: "backfill",
+              note: h.note,
+              created_by: empId,
+            })
+            .select("id")
+            .maybeSingle();
+          if (hErr) throw new Error(hErr.message);
+          if (inserted?.id) handoffIds.push(inserted.id as string);
+        }
       }
+
+      // Real Clock out on the last assignment in the chain (staff session → source self, stamped now).
+      const finalId = finalOutAssignment.eventStaffId;
+      const finalEventId = finalOutAssignment.eventId;
+      const finalVenue =
+        finalId === targetId ? venue : await venueCoords(supabase, finalEventId);
+      const finalDistance =
+        capture && !loc.location_missing
+          ? distanceMeters(loc.lat, loc.lng, finalVenue.lat, finalVenue.lng)
+          : null;
+
+      const { error } = await supabase.from("time_punches").insert({
+        event_staff_id: finalId,
+        employee_id: empId,
+        event_id: finalEventId,
+        punch_type: "out",
+        punched_at: clientPunchedAt,
+        lat: loc.lat,
+        lng: loc.lng,
+        accuracy_m: loc.accuracy_m,
+        venue_lat: finalVenue.lat,
+        venue_lng: finalVenue.lng,
+        distance_m: finalDistance != null ? Math.round(finalDistance * 100) / 100 : null,
+        location_missing: loc.location_missing,
+        source: "self",
+        created_by: empId,
+      });
+      if (error) throw new Error(error.message);
+
+      for (const eid of new Set([finalEventId, row.event_id as string, ...handoffs.map((h) => h.eventId)])) {
+        revalidateStaff(eid);
+      }
+
+      return {
+        punchType: "out",
+        clockedOutAt: realPunchAt,
+        durationMs: Math.max(0, new Date(realPunchAt).getTime() - new Date(realInAt).getTime()),
+      };
+    } catch (err) {
+      await undoHandoffInserts(handoffIds).catch(() => {
+        /* best-effort undo; surface the original punch error */
+      });
+      throw err;
     }
-
-    // Real Clock out on the last assignment in the chain (staff session → source self, stamped now).
-    const finalId = finalOutAssignment.eventStaffId;
-    const finalEventId = finalOutAssignment.eventId;
-    const finalVenue =
-      finalId === targetId ? venue : await venueCoords(supabase, finalEventId);
-    const finalDistance =
-      capture && !loc.location_missing
-        ? distanceMeters(loc.lat, loc.lng, finalVenue.lat, finalVenue.lng)
-        : null;
-
-    const { error } = await supabase.from("time_punches").insert({
-      event_staff_id: finalId,
-      employee_id: empId,
-      event_id: finalEventId,
-      punch_type: "out",
-      punched_at: clientPunchedAt,
-      lat: loc.lat,
-      lng: loc.lng,
-      accuracy_m: loc.accuracy_m,
-      venue_lat: finalVenue.lat,
-      venue_lng: finalVenue.lng,
-      distance_m: finalDistance != null ? Math.round(finalDistance * 100) / 100 : null,
-      location_missing: loc.location_missing,
-      source: "self",
-      created_by: empId,
-    });
-    if (error) throw new Error(error.message);
-    revalidateStaff(finalEventId);
-    if (finalEventId !== row.event_id) revalidateStaff(row.event_id as string);
-
-    return {
-      punchType: "out",
-      clockedOutAt: realPunchAt,
-      durationMs: Math.max(0, new Date(realPunchAt).getTime() - new Date(realInAt).getTime()),
-    };
   }
 
   // ── Clock in ──

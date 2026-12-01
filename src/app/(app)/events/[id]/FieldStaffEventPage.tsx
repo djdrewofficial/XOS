@@ -224,17 +224,27 @@ export default async function FieldStaffEventPage({
       eventName: r.event!.name,
     }));
   const clockInTarget = pickClockInAssignment(todayAssignments);
-  const coveredNames =
-    openStaffId && todayAssignments.length > 0
-      ? todayAssignments.map((a) => a.eventName || "Event")
-      : mine.map((s) => event.name || "Event");
+  const thisEventIsToday = event.event_date === today;
+  const openAssignRow = openStaffId
+    ? ((todayAssignRows ?? []) as unknown as TodayRow[]).find((r) => r.id === openStaffId)
+    : null;
+  const coveredNames: string[] = [];
+  if (openStaffId) {
+    const openName = openAssignRow?.event?.name || (mine.some((s) => s.id === openStaffId) ? event.name : null) || "Event";
+    coveredNames.push(openName || "Event");
+    for (const a of todayAssignments) {
+      const n = a.eventName || "Event";
+      if (!coveredNames.includes(n)) coveredNames.push(n);
+    }
+  }
 
+  // Clock in only on today's event pages. Clock out still shows while any punch is open.
   const shiftMode: "in" | "out" | "none" = openStaffId
     ? "out"
-    : clockInTarget || mine[0]
+    : thisEventIsToday && clockInTarget
       ? "in"
       : "none";
-  const shiftTargetId = openStaffId ?? clockInTarget?.eventStaffId ?? mine[0]?.id ?? null;
+  const shiftTargetId = openStaffId ?? (thisEventIsToday ? clockInTarget?.eventStaffId ?? null : null);
 
   const staffTab = (
     <div className="space-y-5">

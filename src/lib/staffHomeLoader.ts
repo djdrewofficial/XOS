@@ -308,15 +308,17 @@ export async function loadStaffHome(supabase: SupabaseClient, me: Me): Promise<S
   if (openStaffId) {
     const punchedAt = openPunchInAt(punches, openStaffId);
     const openRow = live.find((a) => a.id === openStaffId);
-    const covered =
-      todayCards.length > 0
-        ? todayCards.map((c) => ({
-            id: c.assignment.eventId,
-            name: c.assignment.eventName || "Event",
-          }))
-        : openRow?.event
-          ? [{ id: openRow.event.id, name: openRow.event.name || "Event" }]
-          : [];
+    // Always include the event they are actually clocked into (may be overnight),
+    // then today's cards — without duplicating.
+    const covered: { id: string; name: string }[] = [];
+    if (openRow?.event) {
+      covered.push({ id: openRow.event.id, name: openRow.event.name || "Event" });
+    }
+    for (const c of todayCards) {
+      if (!covered.some((x) => x.id === c.assignment.eventId)) {
+        covered.push({ id: c.assignment.eventId, name: c.assignment.eventName || "Event" });
+      }
+    }
     openPunch = {
       eventStaffId: openStaffId,
       eventId: openRow?.event?.id ?? covered[0]?.id ?? "",

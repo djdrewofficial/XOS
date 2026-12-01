@@ -203,10 +203,12 @@ export type HandoffPunch = {
 };
 
 /**
- * Multi-event day handoff: for each later assignment today whose setup (or start)
- * falls strictly between real clock-in and real clock-out, write Out on the earlier
- * assignment and In on the next at that boundary. Clock out before the next setup
- * leaves later events with no punches.
+ * Multi-event handoff: always starts at the actual open assignment (any date,
+ * including overnight). For each later candidate whose setup (or start if no
+ * setup) falls strictly between real clock-in and real clock-out, write Out on
+ * the earlier assignment and In on the next at that boundary. Clock out before
+ * the next boundary leaves later events with no punches; the real Out stays on
+ * the open assignment.
  *
  * Returns only the synthetic handoff punches (not the real final Out). The caller
  * writes the real Out on the last assignment in the chain (or the open one if none).
@@ -214,22 +216,28 @@ export type HandoffPunch = {
 export function buildDayShiftHandoffPunches(input: {
   employeeId: string;
   openAssignment: StaffHomeAssignment;
-  todayAssignments: StaffHomeAssignment[];
+  /** Later peers (same day as open and/or today's assignments). Open may be a prior date. */
+  chainCandidates: StaffHomeAssignment[];
   realInAt: string;
   realOutAt: string;
 }): { handoffs: HandoffPunch[]; finalOutAssignment: StaffHomeAssignment } {
-  const sorted = sortAssignmentsForDay(
-    input.todayAssignments.filter((a) => a.eventDate === input.openAssignment.eventDate),
-  );
-  const openIdx = sorted.findIndex((a) => a.eventStaffId === input.openAssignment.eventStaffId);
-  const chainStart = openIdx >= 0 ? openIdx : 0;
+  const byId = new Map<string, StaffHomeAssignment>();
+  byId.set(input.openAssignment.eventStaffId, input.openAssignment);
+  for (const a of input.chainCandidates) byId.set(a.eventStaffId, a);
+  const sorted = sortAssignmentsForDay([...byId.values()]);
+  let openIdx = sorted.findIndex((a) => a.eventStaffId === input.openAssignment.eventStaffId);
+  if (openIdx < 0) {
+    // Open must anchor the chain even if it somehow was missing from the sort set.
+    sorted.unshift(input.openAssignment);
+    openIdx = 0;
+  }
   const inMs = new Date(input.realInAt).getTime();
   const outMs = new Date(input.realOutAt).getTime();
 
   const handoffs: HandoffPunch[] = [];
-  let current = sorted[chainStart] ?? input.openAssignment;
+  let current = sorted[openIdx]!;
 
-  for (let i = chainStart + 1; i < sorted.length; i++) {
+  for (let i = openIdx + 1; i < sorted.length; i++) {
     const next = sorted[i]!;
     const boundaryT = handoffBoundaryTime(next);
     if (!boundaryT) continue;
