@@ -201,6 +201,9 @@ export async function sendAccountInvite(args: {
   appendHtml?: string;
   loggedAppendHtml?: string;
 }): Promise<{ ok: boolean; error?: string; message?: string; notice?: string }> {
+  const { impersonationBlockResult } = await import("@/lib/impersonationServer");
+  const blocked = await impersonationBlockResult();
+  if (blocked) return blocked;
   const email = (args.email ?? "").trim().toLowerCase();
   if (!email) return { ok: false, error: "No email on file — add one first." };
 
@@ -355,6 +358,9 @@ export async function sendPasswordReset(
   subject?: Subject,
   approved?: { to: string; body: string } | null,
 ): Promise<{ ok: boolean; error?: string; notice?: string }> {
+  const { impersonationBlockResult } = await import("@/lib/impersonationServer");
+  const blocked = await impersonationBlockResult();
+  if (blocked) return blocked;
   const addr = (email ?? "").trim().toLowerCase();
   if (!addr) return { ok: false, error: "No email on file." };
   const admin = createAdminClient();

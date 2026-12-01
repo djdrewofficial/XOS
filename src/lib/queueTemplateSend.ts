@@ -90,6 +90,8 @@ export async function sendTemplateEmail(
   admin: SupabaseClient,
   input: { eventId: string; templateId: string; to: "primary_client" | "custom"; address?: string | null; from?: string | null; expectedHash?: string | null },
 ) {
+  const { assertNotImpersonating } = await import("@/lib/impersonationServer");
+  await assertNotImpersonating();
   const frozen = await freezeTemplateEmail(admin, input);
   if (input.expectedHash && sha256Text(canonicalJson(frozen)) !== input.expectedHash) {
     throw new Error("The rendered email changed. Nothing was sent.");
@@ -152,6 +154,8 @@ export async function sendSms(
   admin: SupabaseClient,
   input: { eventId: string; body?: string | null; templateId?: string | null; to: "primary_client" | "custom"; number?: string | null },
 ) {
+  const { assertNotImpersonating } = await import("@/lib/impersonationServer");
+  await assertNotImpersonating();
   const to = await resolveSmsTo(admin, input);
   if (!to) throw new Error("No mobile number to text.");
   if (await isPhoneOptedOut(admin, to)) throw new Error("This number is opted out (STOP). Nothing was sent.");

@@ -101,6 +101,11 @@ export async function uploadMyPhoto(formData: FormData) {
    reauthenticate() and the emailed nonce. Signing in again on the real
    session does not satisfy that check, and for an account with 2FA it would
    replace the aal2 cookie with an aal1 session and lock the password update. */
+async function blockIfImpersonating(): Promise<{ ok: false; error: string } | null> {
+  const { impersonationBlockResult } = await import("@/lib/impersonationServer");
+  return impersonationBlockResult();
+}
+
 export async function changeMyPassword(input: {
   current: string;
   next: string;
@@ -112,6 +117,8 @@ export async function changeMyPassword(input: {
   phoneChallengeId?: string;
   emailCode?: string;
 }): Promise<PasswordChangeResult> {
+  const blocked = await blockIfImpersonating();
+  if (blocked) return blocked;
   const validated = validatePasswordChange(input);
   if (!validated.ok) return validated;
 
@@ -223,6 +230,8 @@ export async function setPasswordWithEmailCode(input: {
   confirm: string;
   code: string;
 }): Promise<PasswordChangeResult> {
+  const blocked = await blockIfImpersonating();
+  if (blocked) return blocked;
   if (!passwordMeetsPolicy(input.next)) return { ok: false, error: "Your password doesn't meet all the requirements." };
   if (input.next !== input.confirm) return { ok: false, error: "Passwords don't match." };
   if (input.next.length > 256) return { ok: false, error: "That password is too long." };
@@ -262,6 +271,8 @@ export async function setPasswordWithEmailCode(input: {
 
 /** Email a fresh secure-password-change code without trying the password update again. */
 export async function sendPasswordChangeCode(): Promise<{ ok: true } | { ok: false; error: string }> {
+  const blocked = await blockIfImpersonating();
+  if (blocked) return blocked;
   const supabase = await createClient();
   const {
     data: { user },
@@ -274,6 +285,8 @@ export async function sendPasswordChangeCode(): Promise<{ ok: true } | { ok: fal
 
 /** Reset link to the signed-in account's own email. Reuses the forgot-password sender. */
 export async function emailMyPasswordReset(): Promise<{ ok: true } | { ok: false; error: string }> {
+  const blocked = await blockIfImpersonating();
+  if (blocked) return blocked;
   const supabase = await createClient();
   const {
     data: { user },

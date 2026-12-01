@@ -81,8 +81,16 @@ async function actorName(supabase: Awaited<ReturnType<typeof createClient>>): Pr
     .select("first_name, last_name")
     .eq("auth_user_id", user.id)
     .maybeSingle();
-  if (emp) return `${emp.first_name} ${emp.last_name}`.trim();
-  return user.email ?? "user";
+  const base = emp ? `${emp.first_name} ${emp.last_name}`.trim() : (user.email ?? "user");
+  // Label notes so a Log-in-as session cannot look like the employee themselves.
+  try {
+    const { getActiveImpersonation } = await import("@/lib/impersonationServer");
+    const active = await getActiveImpersonation();
+    if (active) return `${base} ${active.auditTag}`;
+  } catch {
+    // ignore
+  }
+  return base;
 }
 
 type Tier = "master_admin" | "admin" | "salesperson" | "employee";
@@ -476,6 +484,8 @@ export async function runBookingHelper(
   recipientOverrides?: Record<string, HelperRecipientOverride>,
 ) {
   await requireModule("events", "edit", { mode: "throw" });
+  const { assertNotImpersonating } = await import("@/lib/impersonationServer");
+  await assertNotImpersonating();
   await assignedOrOffice(eventId);
   // Service-role client: run_booking_helper is not executable by a signed-in
   // client (migration 00166). Staff access is gated by requireModule above.

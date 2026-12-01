@@ -231,6 +231,8 @@ export async function previewSendForSignature(documentId: string, clientIds?: st
     whoever opens /sign/[token] and signs. */
 export async function sendForSignature(id: string, clientIds?: string[]) {
   await requireModule("documents", "edit", { mode: "throw" });
+  const { assertNotImpersonating } = await import("@/lib/impersonationServer");
+  await assertNotImpersonating();
   const supabase = await createClient();
   const input: DocumentSendRecipientInput | undefined =
     clientIds && clientIds.length > 0 ? { clientIds } : undefined;

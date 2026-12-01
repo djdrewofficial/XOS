@@ -394,6 +394,8 @@ export async function executeBookingHelper(
     enforceRole: boolean;
   },
 ): Promise<{ title: string; warnings: string[] }> {
+  const { assertNotImpersonating } = await import("@/lib/impersonationServer");
+  await assertNotImpersonating();
   const [{ data: scope }, { data: ev }] = await Promise.all([
     admin
       .from("booking_helpers")

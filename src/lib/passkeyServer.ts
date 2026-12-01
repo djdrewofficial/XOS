@@ -199,6 +199,9 @@ function dbError(error: { message: string; code?: string } | null, fallback: str
 export async function passkeyRegistrationOptions(request: Request): Promise<
   { ok: true; options: PublicKeyCredentialCreationOptionsJSON } | PasskeyResult
 > {
+  const { impersonationBlockResult } = await import("@/lib/impersonationServer");
+  const blocked = await impersonationBlockResult();
+  if (blocked) return blocked;
   const session = await staffContext();
   if (!session.ok) return session;
   const { ctx } = session;
@@ -260,6 +263,9 @@ export async function passkeyRegistrationVerify(
   response: unknown,
   name: unknown,
 ): Promise<PasskeyResult> {
+  const { impersonationBlockResult } = await import("@/lib/impersonationServer");
+  const blocked = await impersonationBlockResult();
+  if (blocked) return blocked;
   const session = await staffContext();
   if (!session.ok) return session;
   const { ctx } = session;
@@ -681,6 +687,9 @@ export async function listPasskeysForCurrentUser(): Promise<{ ready: boolean; pa
 
 export async function renamePasskeyForSession(id: string, name: unknown): Promise<PasskeyResult> {
   if (!/^[0-9a-f-]{36}$/i.test(id)) return { ok: false, error: "That passkey isn't on this account." };
+  const { impersonationBlockResult } = await import("@/lib/impersonationServer");
+  const blocked = await impersonationBlockResult();
+  if (blocked) return blocked;
   const session = await staffContext();
   if (!session.ok) return session;
   const { ctx } = session;
@@ -699,6 +708,9 @@ export async function renamePasskeyForSession(id: string, name: unknown): Promis
 
 export async function removePasskeyForSession(id: string): Promise<PasskeyResult> {
   if (!/^[0-9a-f-]{36}$/i.test(id)) return { ok: false, error: "That passkey isn't on this account." };
+  const { impersonationBlockResult } = await import("@/lib/impersonationServer");
+  const blocked = await impersonationBlockResult();
+  if (blocked) return blocked;
   const session = await staffContext();
   if (!session.ok) return session;
   const { ctx } = session;

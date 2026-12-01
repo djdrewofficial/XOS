@@ -126,6 +126,8 @@ export async function sendDocumentForSignature(
   id: string,
   recipientInput?: DocumentSendRecipientInput | null,
 ): Promise<{ eventId: string | null; to: string; recipients: { clientId: string; email: string }[]; warnings: string[] }> {
+  const { assertNotImpersonating } = await import("@/lib/impersonationServer");
+  await assertNotImpersonating();
   const [{ data: doc }, { data: cs }] = await Promise.all([
     supabase
       .from("documents")

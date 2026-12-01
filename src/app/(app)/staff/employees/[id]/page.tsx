@@ -5,9 +5,12 @@ import { money } from "@/lib/types";
 import Tabs from "@/components/Tabs";
 import SaveButton from "@/components/SaveButton";
 import LoginAccess from "@/components/LoginAccess";
+import LoginAsButton from "@/components/LoginAsButton";
 import EventComms, { type EventThread, type StartableClient } from "@/components/EventComms";
 import type { ConvRow } from "@/components/InboxShell";
-import { moduleAccess } from "@/lib/auth";
+import { getMe, moduleAccess } from "@/lib/auth";
+import { accessAtLeast } from "@/lib/permissions";
+import { loginAsUnavailableReason } from "@/lib/impersonation";
 import PhoneSyncNote from "@/components/PhoneSyncNote";
 import {
   updateEmployeeGeneral,
@@ -49,6 +52,20 @@ export default async function EmployeeProfilePage({
   ]);
 
   if (!emp) notFound();
+
+  const me = await getMe(supabase);
+  const canManageEmployees =
+    Boolean(me) &&
+    me!.accountType === "staff" &&
+    !me!.fieldStaff &&
+    (me!.role === "master_admin" || accessAtLeast(me!.can["employees"] ?? "none", "edit"));
+  const loginAsReason = canManageEmployees
+    ? loginAsUnavailableReason({
+        authUserId: emp.auth_user_id as string | null,
+        isActive: emp.is_active as boolean | null,
+        isSelf: Boolean(me?.employeeId && me.employeeId === id),
+      })
+    : null;
 
   // Comms tab: this staff member's HighLevel thread(s), matched by phone/email
   // (same matching as the event Comms tab). Needs inbox access to show.
@@ -341,6 +358,16 @@ export default async function EmployeeProfilePage({
         </>
       }
     />
+    {canManageEmployees && (
+      <div className="card max-w-2xl p-5">
+        <h2 className="card-title">Log in as</h2>
+        <LoginAsButton
+          employeeId={id}
+          unavailableReason={loginAsReason}
+          landing={(emp.landing_page as string | null) || "/"}
+        />
+      </div>
+    )}
     </div>
   );
 

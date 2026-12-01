@@ -67,6 +67,9 @@ function pepper(): string | undefined {
 
 /** Create a trusted-device row and set the cookie. Caller must already be strongly verified. */
 export async function rememberTrustedDeviceForRequest(request: Request): Promise<TrustedDeviceResult> {
+  const { impersonationBlockResult } = await import("@/lib/impersonationServer");
+  const blocked = await impersonationBlockResult();
+  if (blocked) return blocked;
   const session = await staffContext();
   if (!session.ok) return session;
   const { ctx } = session;
@@ -186,6 +189,9 @@ export async function listTrustedDevicesForCurrentUser(): Promise<{ ready: boole
 
 export async function revokeTrustedDeviceForSession(id: string): Promise<TrustedDeviceResult> {
   if (!/^[0-9a-f-]{36}$/i.test(id)) return { ok: false, error: "That device isn't on this account." };
+  const { impersonationBlockResult } = await import("@/lib/impersonationServer");
+  const blocked = await impersonationBlockResult();
+  if (blocked) return blocked;
   const session = await staffContext();
   if (!session.ok) return session;
   const { ctx } = session;
