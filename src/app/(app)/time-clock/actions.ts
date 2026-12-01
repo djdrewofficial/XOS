@@ -796,8 +796,8 @@ export async function adminUpsertPunch(formData: FormData) {
 
 /**
  * Office path: apply a timesheet change request to a general staff_shift by
- * rewriting punches (pay is punch-derived). Unlocks approved/locked shifts first
- * so sync can recompute hours. Field staff cannot call this.
+ * replacing only the requested punch side(s). Unlocks approved/locked first so
+ * sync recomputes hours. Field staff cannot call this.
  */
 export async function applyStaffShiftTimesheetFix(input: {
   staffShiftId: string;
@@ -820,68 +820,15 @@ export async function applyStaffShiftTimesheetFix(input: {
     throw new Error("No times to apply.");
   }
 
-  const { data: shift } = await supabase
-    .from("staff_shifts")
-    .select("id, employee_id, status")
-    .eq("id", staffShiftId)
-    .maybeSingle();
-  if (!shift) throw new Error("Shift not found.");
-  if (shift.status === "paid") throw new Error("This shift was already paid.");
-
-  // Unlock so punch sync can recompute hours (locked/approved freeze hours).
-  await unlockStaffShiftOnPunchEdit(supabase, staffShiftId);
-
-  const { data: existing } = await supabase
-    .from("time_punches")
-    .select("id")
-    .eq("staff_shift_id", staffShiftId)
-    .is("deleted_at", null);
-  for (const p of existing ?? []) {
-    const { error } = await supabase.rpc("xos_time_punch_admin_soft_delete", {
-      p_id: p.id,
-      p_reason: reason,
-    });
-    if (error) throw new Error(error.message);
-  }
-
-  const insertPunch = async (punch_type: "in" | "out", punched_at: string) => {
-    const { data: after, error } = await supabase
-      .from("time_punches")
-      .insert({
-        staff_shift_id: staffShiftId,
-        event_staff_id: null,
-        event_id: null,
-        employee_id: shift.employee_id,
-        punch_type,
-        punched_at,
-        lat: null,
-        lng: null,
-        accuracy_m: null,
-        venue_lat: null,
-        venue_lng: null,
-        distance_m: null,
-        location_missing: true,
-        source: "admin",
-        note: null,
-        created_by: editorId,
-      })
-      .select("*")
-      .maybeSingle();
-    if (error) throw new Error(error.message);
-    await supabase.from("time_punch_edits").insert({
-      punch_id: after?.id ?? null,
-      event_staff_id: null,
-      staff_shift_id: staffShiftId,
-      action: "insert",
-      before_row: null,
-      after_row: after,
-      reason,
-      edited_by: editorId,
-    });
-  };
-
-  if (requestedCheckIn) await insertPunch("in", requestedCheckIn);
-  if (requestedCheckOut) await insertPunch("out", requestedCheckOut);
+  // One transaction: replace only requested side(s); keep the other live punches.
+  const { error } = await supabase.rpc("xos_apply_staff_shift_timesheet_fix", {
+    p_staff_shift_id: staffShiftId,
+    p_requested_check_in: requestedCheckIn,
+    p_requested_check_out: requestedCheckOut,
+    p_reason: reason,
+    p_editor_id: editorId,
+  });
+  if (error) throw new Error(error.message);
 
   revalidateShiftPaths();
 }

@@ -141,7 +141,7 @@ begin
     if new.employee_id is distinct from public.xos_current_employee_id() then
       raise exception 'field staff can only open their own shifts' using errcode = '42501';
     end if;
-    -- Staff must not write their own pay. Snapshot rate; null everything else.
+    -- Staff must not write their own pay or stamps. Punches + sync own the clock.
     new.status := 'open';
     select e.hourly_rate into emp_rate
     from public.employees e
@@ -149,6 +149,9 @@ begin
     new.timesheet_rate := emp_rate;
     new.timesheet_amount := null;
     new.timesheet_hours := null;
+    new.checked_in_at := null;
+    new.checked_out_at := null;
+    new.location_missing := false;
     new.approved_by := null;
     new.approved_at := null;
     new.locked_at := null;
@@ -329,8 +332,10 @@ begin
   return open_found;
 end;
 $$;
-revoke all on function public.xos_employee_has_open_punch(uuid) from public, anon;
-grant execute on function public.xos_employee_has_open_punch(uuid) to authenticated, service_role;
+-- SECURITY DEFINER: do not let clients/guests probe who is on the clock.
+-- before-write trigger is also security definer and can still call this.
+revoke all on function public.xos_employee_has_open_punch(uuid) from public, anon, authenticated;
+grant execute on function public.xos_employee_has_open_punch(uuid) to service_role;
 
 -- ───────────────────── 6. before-write: event OR shift self punches ─────────────────────
 create or replace function public.xos_time_punches_before_write()
@@ -392,9 +397,16 @@ begin
 
       -- One open Clock in per person across events and general shifts.
       -- service_role / office paths are not gated here (handoff backfill stays).
-      if new.punch_type = 'in' and public.xos_employee_has_open_punch(new.employee_id) then
-        raise exception 'already on the clock — clock out first'
-          using errcode = '23514';
+      -- Advisory lock serializes two simultaneous Clock-in taps for the same employee.
+      if new.punch_type = 'in' then
+        perform pg_advisory_xact_lock(
+          87201447,
+          hashtext(new.employee_id::text)
+        );
+        if public.xos_employee_has_open_punch(new.employee_id) then
+          raise exception 'already on the clock — clock out first'
+            using errcode = '23514';
+        end if;
       end if;
     end if;
     return new;
@@ -623,6 +635,177 @@ create trigger tcr_field_guard
   before insert or update or delete on public.timesheet_change_requests
   for each row execute function public.xos_tcr_field_guard();
 
+-- ───────────────────── 10. office TCR apply: replace only requested punch side ─────────────────────
+-- Approving only a new check-out must keep the live Clock in (and vice versa).
+-- Prefer update of the single live punch of that type; insert when missing.
+-- Multiple punches of one type: match the current shift stamp, else raise.
+create or replace function public.xos_apply_staff_shift_timesheet_fix(
+  p_staff_shift_id uuid,
+  p_requested_check_in timestamptz,
+  p_requested_check_out timestamptz,
+  p_reason text,
+  p_editor_id uuid
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  shift record;
+  reason text := nullif(btrim(coalesce(p_reason, '')), '');
+  punch_ids uuid[];
+  target_id uuid;
+  stamp timestamptz;
+  after_row public.time_punches;
+begin
+  if auth.uid() is not null and not public.xos_sees_all_events() then
+    raise exception 'only office can apply timesheet fixes' using errcode = '42501';
+  end if;
+  if p_staff_shift_id is null then
+    raise exception 'missing shift' using errcode = '22023';
+  end if;
+  if p_requested_check_in is null and p_requested_check_out is null then
+    raise exception 'no times to apply' using errcode = '22023';
+  end if;
+  if reason is null then
+    raise exception 'a reason is required' using errcode = '22023';
+  end if;
+
+  select ss.id, ss.employee_id, ss.status, ss.checked_in_at, ss.checked_out_at
+    into shift
+  from public.staff_shifts ss
+  where ss.id = p_staff_shift_id
+  for update;
+  if shift.id is null then
+    raise exception 'shift not found' using errcode = 'P0002';
+  end if;
+  if shift.status = 'paid' then
+    raise exception 'this shift was already paid' using errcode = '23514';
+  end if;
+
+  -- Unlock so punch sync can recompute hours (locked/approved freeze hours).
+  if shift.status in ('approved', 'locked') then
+    update public.staff_shifts
+    set status = 'open',
+        approved_at = null,
+        approved_by = null,
+        locked_at = null,
+        timesheet_amount = null,
+        timesheet_hours = null,
+        timesheet_rate = null,
+        updated_at = now()
+    where id = p_staff_shift_id;
+  end if;
+
+  perform public.xos_set_punch_edit_reason(reason);
+
+  -- Replace only the requested side(s). Unrequested live punches stay put.
+  if p_requested_check_in is not null then
+    select coalesce(array_agg(tp.id order by tp.punched_at), '{}')
+      into punch_ids
+    from public.time_punches tp
+    where tp.staff_shift_id = p_staff_shift_id
+      and tp.deleted_at is null
+      and tp.punch_type = 'in';
+
+    if cardinality(punch_ids) = 0 then
+      insert into public.time_punches (
+        staff_shift_id, event_staff_id, event_id, employee_id,
+        punch_type, punched_at, location_missing, source, created_by
+      ) values (
+        p_staff_shift_id, null, null, shift.employee_id,
+        'in', p_requested_check_in, true, 'admin', p_editor_id
+      )
+      returning * into after_row;
+      insert into public.time_punch_edits (
+        punch_id, event_staff_id, staff_shift_id, action, before_row, after_row, reason, edited_by
+      ) values (
+        after_row.id, null, p_staff_shift_id, 'insert', null, to_jsonb(after_row), reason, p_editor_id
+      );
+    elsif cardinality(punch_ids) = 1 then
+      target_id := punch_ids[1];
+      update public.time_punches
+      set punched_at = p_requested_check_in,
+          source = 'admin'
+      where id = target_id;
+    else
+      stamp := shift.checked_in_at;
+      select tp.id into target_id
+      from public.time_punches tp
+      where tp.id = any (punch_ids)
+        and stamp is not null
+        and tp.punched_at = stamp
+      order by tp.punched_at
+      limit 1;
+      if target_id is null then
+        raise exception
+          'this shift has multiple Clock in punches — fix them on Payroll first'
+          using errcode = '23514';
+      end if;
+      update public.time_punches
+      set punched_at = p_requested_check_in,
+          source = 'admin'
+      where id = target_id;
+    end if;
+  end if;
+
+  if p_requested_check_out is not null then
+    select coalesce(array_agg(tp.id order by tp.punched_at), '{}')
+      into punch_ids
+    from public.time_punches tp
+    where tp.staff_shift_id = p_staff_shift_id
+      and tp.deleted_at is null
+      and tp.punch_type = 'out';
+
+    if cardinality(punch_ids) = 0 then
+      insert into public.time_punches (
+        staff_shift_id, event_staff_id, event_id, employee_id,
+        punch_type, punched_at, location_missing, source, created_by
+      ) values (
+        p_staff_shift_id, null, null, shift.employee_id,
+        'out', p_requested_check_out, true, 'admin', p_editor_id
+      )
+      returning * into after_row;
+      insert into public.time_punch_edits (
+        punch_id, event_staff_id, staff_shift_id, action, before_row, after_row, reason, edited_by
+      ) values (
+        after_row.id, null, p_staff_shift_id, 'insert', null, to_jsonb(after_row), reason, p_editor_id
+      );
+    elsif cardinality(punch_ids) = 1 then
+      target_id := punch_ids[1];
+      update public.time_punches
+      set punched_at = p_requested_check_out,
+          source = 'admin'
+      where id = target_id;
+    else
+      stamp := shift.checked_out_at;
+      select tp.id into target_id
+      from public.time_punches tp
+      where tp.id = any (punch_ids)
+        and stamp is not null
+        and tp.punched_at = stamp
+      order by tp.punched_at
+      limit 1;
+      if target_id is null then
+        raise exception
+          'this shift has multiple Clock out punches — fix them on Payroll first'
+          using errcode = '23514';
+      end if;
+      update public.time_punches
+      set punched_at = p_requested_check_out,
+          source = 'admin'
+      where id = target_id;
+    end if;
+  end if;
+end;
+$$;
+
+revoke all on function public.xos_apply_staff_shift_timesheet_fix(uuid, timestamptz, timestamptz, text, uuid)
+  from public, anon;
+grant execute on function public.xos_apply_staff_shift_timesheet_fix(uuid, timestamptz, timestamptz, text, uuid)
+  to authenticated, service_role;
+
 comment on table public.work_types is
   'Settings-managed labels for non-event staff shifts (Warehouse, Errands, …).';
 comment on table public.staff_shifts is
@@ -630,6 +813,8 @@ comment on table public.staff_shifts is
 comment on column public.time_punches.staff_shift_id is
   'When set, this punch belongs to a general shift (event_staff_id/event_id must be null).';
 comment on function public.xos_employee_has_open_punch(uuid) is
-  'True when employee has an unmatched live Clock in (event or general shift).';
+  'True when employee has an unmatched live Clock in (event or general shift). Not executable by authenticated clients.';
 comment on function public.xos_tcr_field_guard() is
   'Field staff TCR inserts are forced to status=pending with no reviewer.';
+comment on function public.xos_apply_staff_shift_timesheet_fix(uuid, timestamptz, timestamptz, text, uuid) is
+  'Office TCR apply for general shifts: replace only requested punch side(s) in one transaction.';

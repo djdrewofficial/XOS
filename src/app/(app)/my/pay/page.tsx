@@ -45,9 +45,7 @@ export default async function MyPayPage() {
         <div className="card p-5 text-sm text-zinc-600 dark:text-zinc-400">
           <p className="mb-2 font-semibold text-zinc-800 dark:text-zinc-200">Pay not available yet</p>
           <p>
-            Own-pay read access needs migration{" "}
-            <code className="rounded bg-black/5 px-1.5 py-0.5 dark:bg-white/10">00248_staff_own_pay_read.sql</code>
-            . Ask the office if this looks wrong.
+            Your pay history is not available yet. Ask the office if this looks wrong.
           </p>
         </div>
       </div>

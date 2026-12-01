@@ -167,6 +167,16 @@ describe("migrations shape (not applied)", () => {
     // (6) one open Clock in at DB layer for field staff
     assert.match(s47, /xos_employee_has_open_punch/);
     assert.match(s47, /already on the clock/);
+    assert.match(s47, /pg_advisory_xact_lock/);
+    // Clients must not execute the open-punch probe
+    assert.match(s47, /revoke all on function public\.xos_employee_has_open_punch\(uuid\) from public, anon, authenticated/);
+    assert.match(s47, /grant execute on function public\.xos_employee_has_open_punch\(uuid\) to service_role/);
+    // Field-staff INSERT nulls stamps (punches/sync own them)
+    assert.match(s47, /new\.checked_in_at := null/);
+    assert.match(s47, /new\.checked_out_at := null/);
+    assert.match(s47, /new\.location_missing := false/);
+    // TCR apply replaces only requested punch side
+    assert.match(s47, /xos_apply_staff_shift_timesheet_fix/);
 
     const s48 = readFileSync(join(process.cwd(), "supabase/migrations/00248_staff_own_pay_read.sql"), "utf8");
     assert.match(s48, /payroll_payables/);
@@ -201,11 +211,27 @@ describe("migrations shape (not applied)", () => {
 
     const clock = readFileSync(join(process.cwd(), "src/app/(app)/time-clock/actions.ts"), "utf8");
     assert.match(clock, /applyStaffShiftTimesheetFix/);
+    assert.match(clock, /xos_apply_staff_shift_timesheet_fix/);
     assert.match(clock, /staff_shift_id/);
     assert.match(clock, /Only open or submitted shifts can be approved/);
     assert.match(clock, /You can't approve your own shift/);
     assert.match(clock, /Number\(emp\?\.hourly_rate\)/);
     assert.match(clock, /findOpenPunch/);
     assert.match(clock, /unlockStaffShift/);
+    // Must not wipe all punches then insert only one side
+    assert.doesNotMatch(clock, /soft-deletes every live punch|for \(const p of existing/);
+  });
+
+  it("staff-facing setup notes never cite migration filenames", () => {
+    const receipts = readFileSync(join(process.cwd(), "src/app/(app)/my/receipts/page.tsx"), "utf8");
+    const pay = readFileSync(join(process.cwd(), "src/app/(app)/my/pay/page.tsx"), "utf8");
+    const general = readFileSync(join(process.cwd(), "src/components/GeneralShiftClockIn.tsx"), "utf8");
+    for (const src of [receipts, pay, general]) {
+      assert.doesNotMatch(src, /00248|00249|00247/);
+      assert.doesNotMatch(src, /\.sql/);
+    }
+    assert.doesNotMatch(receipts, /Apply migration/i);
+    assert.doesNotMatch(pay, /needs migration/i);
+    assert.doesNotMatch(general, /work types migration/i);
   });
 });

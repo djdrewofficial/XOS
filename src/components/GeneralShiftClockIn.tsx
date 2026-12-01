@@ -58,8 +58,8 @@ export default function GeneralShiftClockIn({
   if (!workTypesAvailable) {
     return (
       <div className="rounded-xl border border-dashed border-zinc-300 p-4 text-sm text-zinc-600 dark:border-white/15 dark:text-zinc-300">
-        General shifts need a one-time setup (work types migration). Ask the office to apply it, then
-        you can clock in for warehouse or errands here.
+        Warehouse and errands clock-in is not set up yet. Ask the office if you need it — you can still
+        clock in for events from Home.
         {onCancel && (
           <button type="button" onClick={onCancel} className="mt-2 block text-xs underline">
             Back to event clock-in

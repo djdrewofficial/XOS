@@ -53,9 +53,8 @@ export default async function MyReceiptsPage() {
         <div className="card p-5 text-sm text-zinc-600 dark:text-zinc-400">
           <p className="mb-2 font-semibold text-zinc-800 dark:text-zinc-200">One-time setup needed</p>
           <p>
-            Apply migration{" "}
-            <code className="rounded bg-black/5 px-1.5 py-0.5 dark:bg-white/10">00249_staff_reimbursements.sql</code>{" "}
-            then refresh this page.
+            Receipt uploads are not available yet. Ask the office if this looks wrong, then refresh this
+            page.
           </p>
         </div>
       </div>
