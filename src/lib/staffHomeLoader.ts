@@ -1,18 +1,19 @@
-/* Loads the field-staff home: today's assignments (money-free), open punch,
-   and next-up when the day is empty. Reads go through eventSource(true). */
+/* Loads the field-staff home: today's assignments (money-free), open punch
+   (event or general shift), work types, and upcoming list. */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Me } from "@/lib/auth";
 import { eventSource } from "@/lib/eventSource";
+import { loadOwnPunches } from "@/lib/loadOwnPunches";
 import {
-  findOpenPunchEventStaffId,
+  findOpenPunch,
   mapsSearchUrl,
   nyToday,
   openPunchInAt,
   pickClockInAssignment,
   plainText,
   sortAssignmentsForDay,
-  type PunchRowLite,
+  type OpenPunchRef,
   type StaffHomeAssignment,
 } from "@/lib/staffHome";
 
@@ -49,12 +50,22 @@ export type StaffHomeEventCard = {
   hasPlanning: boolean;
 };
 
+export type StaffHomeWorkType = {
+  id: string;
+  name: string;
+  slug: string;
+};
+
 export type StaffHomeOpenPunch = {
-  eventStaffId: string;
-  eventId: string;
+  ref: OpenPunchRef;
   punchedAt: string;
+  label: string;
   coveredEventNames: string[];
   coveredEventIds: string[];
+  /** @deprecated use ref — kept for StaffShiftClock event path */
+  eventStaffId: string | null;
+  staffShiftId: string | null;
+  eventId: string | null;
 };
 
 export type StaffHomeData = {
@@ -62,9 +73,14 @@ export type StaffHomeData = {
   clockEnabled: boolean;
   openPunch: StaffHomeOpenPunch | null;
   todayCards: StaffHomeEventCard[];
+  upcomingCards: StaffHomeEventCard[];
   clockInTargetId: string | null;
+  /** @deprecated prefer upcomingCards — single next card when today empty */
   nextUp: StaffHomeEventCard | null;
   fixRequestEventStaffId: string | null;
+  fixRequestStaffShiftId: string | null;
+  workTypes: StaffHomeWorkType[];
+  workTypesAvailable: boolean;
 };
 
 type VenueLite = {
@@ -224,41 +240,55 @@ export async function loadStaffHome(supabase: SupabaseClient, me: Me): Promise<S
     clockEnabled: true,
     openPunch: null,
     todayCards: [],
+    upcomingCards: [],
     clockInTargetId: null,
     nextUp: null,
     fixRequestEventStaffId: null,
+    fixRequestStaffShiftId: null,
+    workTypes: [],
+    workTypesAvailable: false,
   };
   if (!me.employeeId) return empty;
 
   const src = eventSource(true);
-  const [{ data: staffFeat }, { data: clockSettings }, { data: myAssignments }, { data: myPunches }] =
-    await Promise.all([
-      supabase.from("staff_settings").select("feat_check_in_out").eq("id", true).maybeSingle(),
-      supabase.from("time_clock_settings").select("enabled").eq("id", true).maybeSingle(),
-      supabase
-        .from(src.eventStaff)
-        .select(
-          `id, role, notes, start_time, end_time, timesheet_status, employee_id,
-           event:${src.events}(
-             id, name, event_date, setup_time, start_time, end_time, archived_at,
-             package_description_override, planning_seeded,
-             event_type:event_types(name),
-             package:${src.packages}(name, description, included_hours),
-             venue:${src.venues}(name, address, city, state, zip, load_in_details, driving_notes)
-           )`,
-        )
-        .eq("employee_id", me.employeeId),
-      supabase
-        .from("time_punches")
-        .select("event_staff_id, punch_type, punched_at, deleted_at")
-        .eq("employee_id", me.employeeId)
-        .is("deleted_at", null)
-        .order("punched_at"),
-    ]);
+  const [
+    { data: staffFeat },
+    { data: clockSettings },
+    { data: myAssignments },
+    punches,
+    workTypesRes,
+  ] = await Promise.all([
+    supabase.from("staff_settings").select("feat_check_in_out").eq("id", true).maybeSingle(),
+    supabase.from("time_clock_settings").select("enabled").eq("id", true).maybeSingle(),
+    supabase
+      .from(src.eventStaff)
+      .select(
+        `id, role, notes, start_time, end_time, timesheet_status, employee_id,
+         event:${src.events}(
+           id, name, event_date, setup_time, start_time, end_time, archived_at,
+           package_description_override, planning_seeded,
+           event_type:event_types(name),
+           package:${src.packages}(name, description, included_hours),
+           venue:${src.venues}(name, address, city, state, zip, load_in_details, driving_notes)
+         )`,
+      )
+      .eq("employee_id", me.employeeId),
+    loadOwnPunches(supabase, me.employeeId),
+    supabase
+      .from("work_types")
+      .select("id, name, slug")
+      .eq("active", true)
+      .order("sort_order"),
+  ]);
+
+  const workTypesMissing =
+    !!workTypesRes.error && /relation|does not exist|schema cache/i.test(workTypesRes.error.message);
+  const workTypes: StaffHomeWorkType[] = workTypesMissing
+    ? []
+    : ((workTypesRes.data ?? []) as StaffHomeWorkType[]);
 
   const clockEnabled = staffFeat?.feat_check_in_out !== false && clockSettings?.enabled !== false;
-  const punches = (myPunches ?? []) as PunchRowLite[];
-  const openStaffId = findOpenPunchEventStaffId(punches);
+  const openRef = findOpenPunch(punches);
 
   type RawAssign = {
     id: string;
@@ -305,11 +335,9 @@ export async function loadStaffHome(supabase: SupabaseClient, me: Me): Promise<S
   const clockInTargetId = clockInTarget?.eventStaffId ?? null;
 
   let openPunch: StaffHomeOpenPunch | null = null;
-  if (openStaffId) {
-    const punchedAt = openPunchInAt(punches, openStaffId);
-    const openRow = live.find((a) => a.id === openStaffId);
-    // Always include the event they are actually clocked into (may be overnight),
-    // then today's cards — without duplicating.
+  if (openRef?.kind === "event") {
+    const punchedAt = openPunchInAt(punches, openRef);
+    const openRow = live.find((a) => a.id === openRef.eventStaffId);
     const covered: { id: string; name: string }[] = [];
     if (openRow?.event) {
       covered.push({ id: openRow.event.id, name: openRow.event.name || "Event" });
@@ -320,44 +348,82 @@ export async function loadStaffHome(supabase: SupabaseClient, me: Me): Promise<S
       }
     }
     openPunch = {
-      eventStaffId: openStaffId,
-      eventId: openRow?.event?.id ?? covered[0]?.id ?? "",
+      ref: openRef,
       punchedAt: punchedAt ?? new Date().toISOString(),
+      label: covered.map((c) => c.name).join(" · ") || "On the clock",
       coveredEventNames: covered.map((c) => c.name),
       coveredEventIds: covered.map((c) => c.id),
+      eventStaffId: openRef.eventStaffId,
+      staffShiftId: null,
+      eventId: openRow?.event?.id ?? covered[0]?.id ?? null,
+    };
+  } else if (openRef?.kind === "shift") {
+    const punchedAt = openPunchInAt(punches, openRef);
+    let label = "General shift";
+    const { data: shift } = await supabase
+      .from("staff_shifts")
+      .select("id, note, work_type:work_types(name)")
+      .eq("id", openRef.staffShiftId)
+      .maybeSingle();
+    if (shift) {
+      const wt = shift.work_type as { name?: string } | null;
+      label = wt?.name ?? "General shift";
+      if (shift.note) label = `${label} · ${shift.note}`;
+    }
+    openPunch = {
+      ref: openRef,
+      punchedAt: punchedAt ?? new Date().toISOString(),
+      label,
+      coveredEventNames: [label],
+      coveredEventIds: [],
+      eventStaffId: null,
+      staffShiftId: openRef.staffShiftId,
+      eventId: null,
     };
   }
 
-  let nextUp: StaffHomeEventCard | null = null;
-  if (todayCards.length === 0) {
-    const future = live
-      .filter((a) => a.event!.event_date! > today)
-      .sort((a, b) => {
-        const da = a.event!.event_date!;
-        const db = b.event!.event_date!;
-        if (da !== db) return da < db ? -1 : 1;
-        return (a.event!.start_time ?? "").localeCompare(b.event!.start_time ?? "");
-      });
-    if (future[0]) {
-      nextUp = await buildCard(
+  const futureRaw = live
+    .filter((a) => a.event!.event_date! > today)
+    .sort((a, b) => {
+      const da = a.event!.event_date!;
+      const db = b.event!.event_date!;
+      if (da !== db) return da < db ? -1 : 1;
+      return (a.event!.start_time ?? "").localeCompare(b.event!.start_time ?? "");
+    })
+    .slice(0, 5);
+
+  const upcomingCards = await Promise.all(
+    futureRaw.map((a) =>
+      buildCard(
         supabase,
         src,
-        { ...future[0], event: { ...future[0].event!, event_date: future[0].event!.event_date! } },
-        me.employeeId,
-      );
-    }
-  }
+        { ...a, event: { ...a.event!, event_date: a.event!.event_date! } },
+        me.employeeId!,
+      ),
+    ),
+  );
+
+  const nextUp = todayCards.length === 0 ? upcomingCards[0] ?? null : null;
 
   const fixRequestEventStaffId =
-    openPunch?.eventStaffId ?? clockInTargetId ?? todayCards[0]?.assignment.eventStaffId ?? nextUp?.assignment.eventStaffId ?? null;
+    openPunch?.eventStaffId ??
+    clockInTargetId ??
+    todayCards[0]?.assignment.eventStaffId ??
+    upcomingCards[0]?.assignment.eventStaffId ??
+    null;
+  const fixRequestStaffShiftId = openPunch?.staffShiftId ?? null;
 
   return {
     today,
     clockEnabled,
     openPunch,
     todayCards,
+    upcomingCards,
     clockInTargetId,
     nextUp,
     fixRequestEventStaffId,
+    fixRequestStaffShiftId,
+    workTypes,
+    workTypesAvailable: !workTypesMissing,
   };
 }

@@ -16,13 +16,13 @@ import { DoNotPlayPanel, EventPlaylistsPanel, EventSectionNotes } from "@/compon
 import { DemoModeBanner } from "@/components/EventDemoMode";
 import { addEventNote } from "../actions";
 import {
-  findOpenPunchEventStaffId,
+  findOpenPunch,
   nyToday,
   openPunchInAt,
   pickClockInAssignment,
-  type PunchRowLite,
   type StaffHomeAssignment,
 } from "@/lib/staffHome";
+import { loadOwnPunches } from "@/lib/loadOwnPunches";
 import { FIELD_STAFF_TABS, loadFieldStaffEvent, type FieldStaffTab } from "./fieldStaffLoader";
 
 const fmtTime = (t: string | null) => {
@@ -167,18 +167,11 @@ export default async function FieldStaffEventPage({
     </div>
   );
 
-  const [{ data: staffFeat }, { data: clockSettings }, { data: myPunches }, { data: todayAssignRows }] =
+  const [{ data: staffFeat }, { data: clockSettings }, punches, { data: todayAssignRows }] =
     await Promise.all([
       supabase.from("staff_settings").select("feat_check_in_out").eq("id", true).maybeSingle(),
       supabase.from("time_clock_settings").select("enabled").eq("id", true).maybeSingle(),
-      me.employeeId
-        ? supabase
-            .from("time_punches")
-            .select("event_staff_id, punch_type, punched_at, deleted_at")
-            .eq("employee_id", me.employeeId)
-            .is("deleted_at", null)
-            .order("punched_at")
-        : Promise.resolve({ data: [] as PunchRowLite[] }),
+      me.employeeId ? loadOwnPunches(supabase, me.employeeId) : Promise.resolve([]),
       me.employeeId
         ? supabase
             .from("xos_fs_event_staff")
@@ -189,9 +182,10 @@ export default async function FieldStaffEventPage({
         : Promise.resolve({ data: [] as unknown[] }),
     ]);
   const clockEnabled = staffFeat?.feat_check_in_out !== false && clockSettings?.enabled !== false;
-  const punches = (myPunches ?? []) as PunchRowLite[];
-  const openStaffId = findOpenPunchEventStaffId(punches);
-  const openInAt = openStaffId ? openPunchInAt(punches, openStaffId) : null;
+  const openRef = findOpenPunch(punches);
+  const openStaffId = openRef?.kind === "event" ? openRef.eventStaffId : null;
+  const openShiftId = openRef?.kind === "shift" ? openRef.staffShiftId : null;
+  const openInAt = openRef ? openPunchInAt(punches, openRef) : null;
 
   const today = nyToday();
   type TodayRow = {
@@ -236,15 +230,18 @@ export default async function FieldStaffEventPage({
       const n = a.eventName || "Event";
       if (!coveredNames.includes(n)) coveredNames.push(n);
     }
+  } else if (openShiftId) {
+    coveredNames.push("General shift");
   }
 
-  // Clock in only on today's event pages. Clock out still shows while any punch is open.
-  const shiftMode: "in" | "out" | "none" = openStaffId
+  // Clock in only on today's event pages when nothing else is open.
+  // Clock out while any punch is open (event or general shift).
+  const shiftMode: "in" | "out" | "none" = openRef
     ? "out"
     : thisEventIsToday && clockInTarget
       ? "in"
       : "none";
-  const shiftTargetId = openStaffId ?? (thisEventIsToday ? clockInTarget?.eventStaffId ?? null : null);
+  const shiftTargetId = openStaffId ?? (thisEventIsToday && !openShiftId ? clockInTarget?.eventStaffId ?? null : null);
 
   const staffTab = (
     <div className="space-y-5">
@@ -268,10 +265,11 @@ export default async function FieldStaffEventPage({
           </ul>
           <StaffShiftClock
             eventStaffId={shiftTargetId}
+            staffShiftId={openShiftId}
             mode={shiftMode}
             enabled={clockEnabled}
             clockedInAt={openInAt}
-            coveredEventNames={openStaffId ? coveredNames : []}
+            coveredEventNames={openRef ? coveredNames : []}
             showFixLink
           />
         </div>

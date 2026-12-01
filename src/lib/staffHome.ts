@@ -22,11 +22,17 @@ export type StaffHomeAssignment = {
 };
 
 export type PunchRowLite = {
-  event_staff_id: string;
+  event_staff_id: string | null;
+  staff_shift_id?: string | null;
   punch_type: string;
   punched_at: string;
   deleted_at?: string | null;
 };
+
+/** Open Clock in is either an event assignment or a general staff shift. */
+export type OpenPunchRef =
+  | { kind: "event"; eventStaffId: string }
+  | { kind: "shift"; staffShiftId: string };
 
 /** Strip catalog HTML to plain text (same idea as the field-staff event page). */
 export function plainText(html: string | null | undefined): string {
@@ -166,23 +172,42 @@ export function pickClockInAssignment(
   return sorted[sorted.length - 1] ?? null;
 }
 
-/** Walk punches (any assignments) and return the open In's event_staff_id, if any. */
-export function findOpenPunchEventStaffId(punches: PunchRowLite[]): string | null {
+/** Walk punches across events and general shifts; return the open In, if any. */
+export function findOpenPunch(punches: PunchRowLite[]): OpenPunchRef | null {
   const live = punches
     .filter((p) => !p.deleted_at)
     .slice()
     .sort((a, b) => a.punched_at.localeCompare(b.punched_at));
-  let openId: string | null = null;
+  let open: OpenPunchRef | null = null;
   for (const p of live) {
-    if (p.punch_type === "in") openId = p.event_staff_id;
-    else if (p.punch_type === "out") openId = null;
+    if (p.punch_type === "in") {
+      if (p.staff_shift_id) open = { kind: "shift", staffShiftId: p.staff_shift_id };
+      else if (p.event_staff_id) open = { kind: "event", eventStaffId: p.event_staff_id };
+      else open = null;
+    } else if (p.punch_type === "out") {
+      open = null;
+    }
   }
-  return openId;
+  return open;
 }
 
-export function openPunchInAt(punches: PunchRowLite[], eventStaffId: string): string | null {
+/** @deprecated Prefer findOpenPunch — kept for event-only call sites. */
+export function findOpenPunchEventStaffId(punches: PunchRowLite[]): string | null {
+  const open = findOpenPunch(punches);
+  return open?.kind === "event" ? open.eventStaffId : null;
+}
+
+export function openPunchInAt(
+  punches: PunchRowLite[],
+  ref: string | OpenPunchRef,
+): string | null {
   const live = punches
-    .filter((p) => !p.deleted_at && p.event_staff_id === eventStaffId)
+    .filter((p) => {
+      if (p.deleted_at) return false;
+      if (typeof ref === "string") return p.event_staff_id === ref;
+      if (ref.kind === "event") return p.event_staff_id === ref.eventStaffId;
+      return p.staff_shift_id === ref.staffShiftId;
+    })
     .slice()
     .sort((a, b) => a.punched_at.localeCompare(b.punched_at));
   let open: string | null = null;
@@ -269,9 +294,10 @@ export function buildDayShiftHandoffPunches(input: {
   return { handoffs, finalOutAssignment: current };
 }
 
-/** Whether a second Clock in should be refused given any open unmatched punch. */
+/** Whether a second Clock in should be refused given any open unmatched punch
+    (event assignment or general shift — only one open Clock in per person). */
 export function refuseSecondOpenClockIn(punches: PunchRowLite[]): string | null {
-  const openId = findOpenPunchEventStaffId(punches);
-  if (!openId) return null;
+  const open = findOpenPunch(punches);
+  if (!open) return null;
   return "You're already on the clock. Clock out first.";
 }

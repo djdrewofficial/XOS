@@ -1,0 +1,152 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  formatStatusLabel,
+  hoursFromPunchPairs,
+  monthKeyFromInstant,
+  groupHoursByMonth,
+  type HoursRow,
+} from "./myHours.ts";
+
+describe("formatStatusLabel", () => {
+  it("maps denied and declined to Declined; keeps Pending/Approved/Paid", () => {
+    assert.equal(formatStatusLabel("denied"), "Declined");
+    assert.equal(formatStatusLabel("declined"), "Declined");
+    assert.equal(formatStatusLabel("pending"), "Pending");
+    assert.equal(formatStatusLabel("submitted"), "Submitted");
+    assert.equal(formatStatusLabel("approved"), "Approved");
+    assert.equal(formatStatusLabel("paid"), "Paid");
+  });
+});
+
+describe("hoursFromPunchPairs", () => {
+  it("sums in→out pairs without OT or rounding tricks", () => {
+    const hours = hoursFromPunchPairs([
+      { punch_type: "in", punched_at: "2026-07-01T14:00:00Z" },
+      { punch_type: "out", punched_at: "2026-07-01T16:30:00Z" },
+      { punch_type: "in", punched_at: "2026-07-01T18:00:00Z" },
+      { punch_type: "out", punched_at: "2026-07-01T19:00:00Z" },
+    ]);
+    assert.equal(hours, 3.5);
+  });
+
+  it("ignores soft-deleted punches", () => {
+    const hours = hoursFromPunchPairs([
+      { punch_type: "in", punched_at: "2026-07-01T14:00:00Z", deleted_at: "2026-07-01T14:01:00Z" },
+      { punch_type: "in", punched_at: "2026-07-01T15:00:00Z" },
+      { punch_type: "out", punched_at: "2026-07-01T16:00:00Z" },
+    ]);
+    assert.equal(hours, 1);
+  });
+});
+
+describe("month grouping", () => {
+  it("keys Eastern calendar months", () => {
+    // 2026-07-01 03:30 UTC is still June 30 Eastern.
+    assert.equal(monthKeyFromInstant("2026-07-01T03:30:00Z"), "2026-06");
+    assert.equal(monthKeyFromInstant("2026-07-01T16:00:00Z"), "2026-07");
+  });
+
+  it("groups items and totals hours", () => {
+    const rows: HoursRow[] = [
+      {
+        id: "a",
+        kind: "event",
+        label: "A",
+        dateKey: "2026-07-01T16:00:00Z",
+        hours: 2,
+        checkedInAt: null,
+        checkedOutAt: null,
+        status: "open",
+        eventStaffId: "a",
+        staffShiftId: null,
+      },
+      {
+        id: "b",
+        kind: "shift",
+        label: "B",
+        dateKey: "2026-07-15T16:00:00Z",
+        hours: 3,
+        checkedInAt: null,
+        checkedOutAt: null,
+        status: "open",
+        eventStaffId: null,
+        staffShiftId: "s",
+      },
+      {
+        id: "c",
+        kind: "event",
+        label: "C",
+        dateKey: "2026-08-01T16:00:00Z",
+        hours: 1,
+        checkedInAt: null,
+        checkedOutAt: null,
+        status: "open",
+        eventStaffId: "c",
+        staffShiftId: null,
+      },
+    ];
+    const buckets = groupHoursByMonth(rows);
+    assert.equal(buckets.length, 2);
+    assert.equal(buckets[0]!.key, "2026-08");
+    assert.equal(buckets[1]!.key, "2026-07");
+    assert.equal(buckets[1]!.totalHours, 5);
+  });
+});
+
+describe("own-only pay and receipts wiring", () => {
+  it("My Pay page loads own payables only", () => {
+    const page = readFileSync(join(process.cwd(), "src/app/(app)/my/pay/page.tsx"), "utf8");
+    assert.match(page, /payroll_payables/);
+    assert.match(page, /employee_id/);
+    assert.match(page, /me\.employeeId/);
+    assert.doesNotMatch(page, /generatePayables|Add Payable/);
+  });
+
+  it("receipts staff submit; office approve creates payable; staff cannot self-approve", () => {
+    const staff = readFileSync(join(process.cwd(), "src/app/(app)/my/receipts/actions.ts"), "utf8");
+    assert.match(staff, /staff-receipts/);
+    assert.match(staff, /staff_reimbursements/);
+    assert.doesNotMatch(staff, /status:\s*['\"]approved['\"]|status:\s*['\"]paid['\"]/);
+
+    const office = readFileSync(join(process.cwd(), "src/app/(app)/payroll/receipts/actions.ts"), "utf8");
+    assert.match(office, /requireOffice/);
+    assert.match(office, /source:\s*[\"']reimbursement[\"']/);
+    assert.match(office, /You can't approve your own receipt/);
+    assert.match(office, /create_expense/);
+  });
+
+  it("hour change request covers general shifts and shows status labels", () => {
+    const actions = readFileSync(join(process.cwd(), "src/app/(app)/my/hours/actions.ts"), "utf8");
+    assert.match(actions, /staff_shift_id/);
+    assert.match(actions, /timesheet_change_requests/);
+    assert.doesNotMatch(actions, /dispatchNotification/);
+    const page = readFileSync(join(process.cwd(), "src/app/(app)/my/hours/page.tsx"), "utf8");
+    assert.match(page, /formatStatusLabel/);
+    assert.match(page, /requestHoursChange/);
+  });
+});
+
+describe("migrations shape (not applied)", () => {
+  it("00247–00249 define shifts, own pay read, reimbursements", () => {
+    const s47 = readFileSync(join(process.cwd(), "supabase/migrations/00247_staff_general_shifts.sql"), "utf8");
+    assert.match(s47, /create table if not exists public\.work_types/);
+    assert.match(s47, /create table if not exists public\.staff_shifts/);
+    assert.match(s47, /time_punches_parent_xor/);
+    assert.match(s47, /staff_shift_id/);
+    assert.match(s47, /xos_time_punches_before_write/);
+
+    const s48 = readFileSync(join(process.cwd(), "supabase/migrations/00248_staff_own_pay_read.sql"), "utf8");
+    assert.match(s48, /payroll_payables/);
+    assert.match(s48, /employee_id = xos_current_employee_id/);
+    assert.match(s48, /payroll_payments/);
+
+    const s49 = readFileSync(join(process.cwd(), "supabase/migrations/00249_staff_reimbursements.sql"), "utf8");
+    assert.match(s49, /staff_reimbursements/);
+    assert.match(s49, /staff-receipts/);
+    assert.match(s49, /general_shift/);
+    assert.match(s49, /reimbursement/);
+  });
+});

@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { requireModule } from "@/lib/auth";
 import { staffCost, staffCostForPayroll, staffHours } from "@/lib/payroll";
-import type { TimeClockSettingsLite } from "@/lib/timeClock";
+import { effectiveHourlyRate, hourlyAmount, type TimeClockSettingsLite } from "@/lib/timeClock";
 
 function clean(v: FormDataEntryValue | null): string | null {
   const s = (v ?? "").toString().trim();
@@ -169,6 +169,115 @@ export async function generatePayables(payday: string, periodStart: string, peri
       .in("timesheet_status", ["approved", "locked"]);
   }
 
+  // ---- general (non-event) staff_shifts in the same period (00247+) ----
+  const { data: generalShifts, error: shiftLoadErr } = await supabase
+    .from("staff_shifts")
+    .select(
+      "id, employee_id, status, timesheet_hours, timesheet_rate, timesheet_amount, checked_in_at, checked_out_at, payable_id, work_type:work_types(name), employee:employees!staff_shifts_employee_id_fkey(hourly_rate)",
+    )
+    .not("checked_in_at", "is", null)
+    .gte("checked_in_at", `${periodStart}T00:00:00`)
+    .lte("checked_in_at", `${periodEnd}T23:59:59.999`);
+
+  const shiftsMissing =
+    !!shiftLoadErr && /relation|does not exist|schema cache|column/i.test(shiftLoadErr.message);
+  if (shiftLoadErr && !shiftsMissing) throw new Error(shiftLoadErr.message);
+
+  if (!shiftsMissing) {
+    const { data: existingGeneral } = await supabase
+      .from("payroll_payables")
+      .select("id, employee_id, staff_shift_id")
+      .eq("pay_period", payday)
+      .eq("source", "general_shift");
+    const existingGeneralByShift = new Map(
+      (existingGeneral ?? [])
+        .filter((r) => r.staff_shift_id)
+        .map((r) => [r.staff_shift_id as string, r.id as string]),
+    );
+
+    const generalInserts: Record<string, unknown>[] = [];
+    const generalLinks: { shiftId: string; payableId: string }[] = [];
+
+    for (const ss of generalShifts ?? []) {
+      const status = (ss.status as string) ?? "open";
+      if (requireApproval && status !== "approved" && status !== "locked" && status !== "paid") {
+        continue;
+      }
+      if (!ss.employee_id) continue;
+
+      let amount: number;
+      if (ss.timesheet_amount != null && Number.isFinite(Number(ss.timesheet_amount))) {
+        amount = Number(ss.timesheet_amount);
+      } else {
+        const hours =
+          ss.timesheet_hours != null
+            ? Number(ss.timesheet_hours)
+            : ss.checked_in_at && ss.checked_out_at
+              ? Math.max(
+                  0,
+                  (new Date(ss.checked_out_at as string).getTime() -
+                    new Date(ss.checked_in_at as string).getTime()) /
+                    3_600_000,
+                )
+              : 0;
+        const emp = ss.employee as { hourly_rate?: number | null } | null;
+        const rate = effectiveHourlyRate(
+          { timesheet_rate: ss.timesheet_rate as number | null },
+          emp,
+        );
+        amount = hourlyAmount(hours, rate);
+      }
+
+      const wt = ss.work_type as { name?: string } | null;
+      const description = wt?.name ?? "General shift";
+      const existingId =
+        existingGeneralByShift.get(ss.id as string) ?? (ss.payable_id as string | null);
+      if (existingId) {
+        await supabase
+          .from("payroll_payables")
+          .update({ amount_owed: amount, description })
+          .eq("id", existingId);
+        generalLinks.push({ shiftId: ss.id as string, payableId: existingId });
+      } else {
+        generalInserts.push({
+          pay_period: payday,
+          payee_kind: "employee",
+          employee_id: ss.employee_id,
+          staff_shift_id: ss.id,
+          description,
+          amount_owed: amount,
+          source: "general_shift",
+        });
+      }
+    }
+
+    if (generalInserts.length) {
+      const { data: insertedGeneral, error: gErr } = await supabase
+        .from("payroll_payables")
+        .insert(generalInserts)
+        .select("id, staff_shift_id");
+      if (gErr) throw new Error(gErr.message);
+      for (const row of insertedGeneral ?? []) {
+        if (row.staff_shift_id) {
+          generalLinks.push({ shiftId: row.staff_shift_id as string, payableId: row.id as string });
+        }
+      }
+    }
+
+    for (const link of generalLinks) {
+      await supabase
+        .from("staff_shifts")
+        .update({
+          payable_id: link.payableId,
+          status: "locked",
+          locked_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", link.shiftId)
+        .in("status", ["approved", "locked"]);
+    }
+  }
+
   revalidatePath("/payroll");
 }
 
@@ -237,12 +346,19 @@ export async function approveTimesheetChange(id: string) {
   const patch: Record<string, string> = {};
   if (req.requested_check_in) patch.checked_in_at = req.requested_check_in;
   if (req.requested_check_out) patch.checked_out_at = req.requested_check_out;
-  if (Object.keys(patch).length) await supabase.from("event_staff").update(patch).eq("id", req.event_staff_id);
+  if (Object.keys(patch).length) {
+    if (req.staff_shift_id) {
+      await supabase.from("staff_shifts").update(patch).eq("id", req.staff_shift_id);
+    } else if (req.event_staff_id) {
+      await supabase.from("event_staff").update(patch).eq("id", req.event_staff_id);
+    }
+  }
   await supabase
     .from("timesheet_change_requests")
     .update({ status: "approved", reviewed_at: new Date().toISOString(), reviewed_by: reviewer })
     .eq("id", id);
   revalidatePath("/payroll");
+  revalidatePath("/my/hours");
 }
 
 export async function denyTimesheetChange(id: string) {
@@ -254,4 +370,5 @@ export async function denyTimesheetChange(id: string) {
     .update({ status: "denied", reviewed_at: new Date().toISOString(), reviewed_by: reviewer })
     .eq("id", id);
   revalidatePath("/payroll");
+  revalidatePath("/my/hours");
 }

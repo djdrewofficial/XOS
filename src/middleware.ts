@@ -10,6 +10,8 @@ import {
   type Access,
   type Role,
 } from "@/lib/permissions";
+import { fieldStaffMayAccessModule } from "@/lib/employeeHub";
+import { isFieldStaffRole } from "@/lib/fieldStaffRole";
 import {
   PERM_COOKIE,
   PERM_TTL_SEC,
@@ -470,7 +472,13 @@ export async function middleware(request: NextRequest) {
       const moduleKey = moduleForPath(pathname);
       if (moduleKey && gate.role !== "master_admin") {
         const can = gate.can ?? {};
-        if (!accessAtLeast(can[moduleKey] ?? "none", "view")) {
+        // Field staff: hub menu hides office directory tools; block those routes
+        // even when the employee role still grants view (e.g. venues). Optional
+        // modules (inbox, equipment) still work when granted.
+        const allowed = isFieldStaffRole(gate.role)
+          ? fieldStaffMayAccessModule(moduleKey, can)
+          : accessAtLeast(can[moduleKey] ?? "none", "view");
+        if (!allowed) {
           const url = request.nextUrl.clone();
           url.pathname = "/no-access";
           url.search = "";

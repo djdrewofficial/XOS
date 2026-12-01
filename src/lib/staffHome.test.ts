@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   buildDayShiftHandoffPunches,
+  findOpenPunch,
   findOpenPunchEventStaffId,
   formatDurationHoursMinutes,
   nyDateTimeToIso,
@@ -114,6 +115,29 @@ describe("refuseSecondOpenClockIn / open punch", () => {
     ];
     assert.equal(findOpenPunchEventStaffId(punches), "night");
     assert.ok(refuseSecondOpenClockIn(punches));
+  });
+
+  it("one open Clock in across event and general shift", () => {
+    const eventOpen: PunchRowLite[] = [
+      { event_staff_id: "a", staff_shift_id: null, punch_type: "in", punched_at: "2026-07-01T14:00:00Z" },
+    ];
+    assert.deepEqual(findOpenPunch(eventOpen), { kind: "event", eventStaffId: "a" });
+    assert.ok(refuseSecondOpenClockIn(eventOpen));
+
+    const shiftOpen: PunchRowLite[] = [
+      { event_staff_id: null, staff_shift_id: "s1", punch_type: "in", punched_at: "2026-07-01T14:00:00Z" },
+    ];
+    assert.deepEqual(findOpenPunch(shiftOpen), { kind: "shift", staffShiftId: "s1" });
+    assert.ok(refuseSecondOpenClockIn(shiftOpen));
+    assert.equal(findOpenPunchEventStaffId(shiftOpen), null);
+
+    const closedThenShift: PunchRowLite[] = [
+      { event_staff_id: "a", punch_type: "in", punched_at: "2026-07-01T10:00:00Z" },
+      { event_staff_id: "a", punch_type: "out", punched_at: "2026-07-01T12:00:00Z" },
+      { event_staff_id: null, staff_shift_id: "s1", punch_type: "in", punched_at: "2026-07-01T13:00:00Z" },
+    ];
+    assert.deepEqual(findOpenPunch(closedThenShift), { kind: "shift", staffShiftId: "s1" });
+    assert.ok(refuseSecondOpenClockIn(closedThenShift));
   });
 });
 

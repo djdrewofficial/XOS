@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import StaffShiftClock from "@/components/StaffShiftClock";
+import GeneralShiftClockIn from "@/components/GeneralShiftClockIn";
 import {
   formatHm,
   formatNyDateLong,
@@ -208,19 +209,21 @@ function EventCard({
 
 export default function StaffHomeView({ data }: { data: StaffHomeData }) {
   const onClock = !!data.openPunch;
-  const punchId = onClock ? data.openPunch!.eventStaffId : data.clockInTargetId;
+  const hasTodayEvents = data.todayCards.length > 0;
+  const [generalOpen, setGeneralOpen] = useState(!hasTodayEvents && !onClock);
 
   return (
     <div className="mx-auto max-w-lg space-y-4">
       <header>
-        <p className="text-xs font-bold uppercase tracking-[0.14em] text-zinc-500">Staff home</p>
+        <p className="text-xs font-bold uppercase tracking-[0.14em] text-zinc-500">Employee hub</p>
         <h1 className="text-2xl font-bold text-zinc-900 dark:text-white">{formatNyDateLong(data.today)}</h1>
       </header>
 
-      {/* On the clock card at the top (covered events, Clocked in at, running time, Clock out). */}
+      {/* On the clock — event or general shift */}
       {onClock && (
         <StaffShiftClock
-          eventStaffId={punchId}
+          eventStaffId={data.openPunch!.eventStaffId}
+          staffShiftId={data.openPunch!.staffShiftId}
           mode="out"
           enabled={data.clockEnabled}
           clockedInAt={data.openPunch!.punchedAt}
@@ -229,19 +232,44 @@ export default function StaffHomeView({ data }: { data: StaffHomeData }) {
         />
       )}
 
-      {/* Clock in once at the top when not yet punched. */}
-      {!onClock && data.todayCards.length > 0 && (
-        <StaffShiftClock
-          eventStaffId={punchId}
-          mode="in"
-          enabled={data.clockEnabled}
-          showFixLink={false}
-        />
-      )}
+      {/* Clock in always available when not on the clock */}
+      {!onClock && (
+        <div className="space-y-3">
+          {hasTodayEvents && !generalOpen && (
+            <>
+              <StaffShiftClock
+                eventStaffId={data.clockInTargetId}
+                mode="in"
+                enabled={data.clockEnabled}
+                showFixLink={false}
+              />
+              {data.workTypesAvailable && data.workTypes.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setGeneralOpen(true)}
+                  className="w-full text-center text-sm font-semibold text-zinc-600 underline hover:text-brand dark:text-zinc-300 dark:hover:text-brand-lighter"
+                >
+                  Clock in for warehouse / errands instead
+                </button>
+              )}
+            </>
+          )}
 
-      {data.todayCards.length === 0 && !onClock && (
-        <div className="rounded-2xl border border-dashed border-zinc-300 p-6 text-center dark:border-white/15">
-          <p className="text-base font-semibold text-zinc-800 dark:text-zinc-100">Nothing scheduled today</p>
+          {(!hasTodayEvents || generalOpen) && (
+            <GeneralShiftClockIn
+              enabled={data.clockEnabled}
+              workTypes={data.workTypes}
+              workTypesAvailable={data.workTypesAvailable}
+              onCancel={hasTodayEvents ? () => setGeneralOpen(false) : undefined}
+            />
+          )}
+
+          {!hasTodayEvents && (
+            <div className="rounded-2xl border border-dashed border-zinc-300 p-6 text-center dark:border-white/15">
+              <p className="text-base font-semibold text-zinc-800 dark:text-zinc-100">Nothing scheduled today</p>
+              <p className="mt-1 text-sm text-zinc-500">You can still clock in for warehouse or errands above.</p>
+            </div>
+          )}
         </div>
       )}
 
@@ -249,16 +277,19 @@ export default function StaffHomeView({ data }: { data: StaffHomeData }) {
         <EventCard key={card.assignment.eventStaffId} card={card} />
       ))}
 
-      {data.todayCards.length === 0 && data.nextUp && (
+      {data.upcomingCards.length > 0 && (
         <div className="space-y-2">
           <h2 className="text-sm font-bold uppercase tracking-wide text-zinc-500">Next up</h2>
-          <EventCard card={data.nextUp} showDate />
+          {data.upcomingCards.map((card) => (
+            <EventCard key={card.assignment.eventStaffId} card={card} showDate />
+          ))}
         </div>
       )}
 
-      {!onClock && (
+      {!onClock && (data.fixRequestEventStaffId || data.fixRequestStaffShiftId) && (
         <StaffShiftClock
           eventStaffId={data.fixRequestEventStaffId}
+          staffShiftId={data.fixRequestStaffShiftId}
           mode="none"
           enabled={data.clockEnabled}
           showFixLink

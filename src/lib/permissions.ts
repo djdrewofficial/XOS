@@ -112,7 +112,9 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<
     gallery: "none",
   },
   employee: {
-    dashboard: "view", inbox: "view", events: "view", clients: "none", documents: "none",
+    // inbox none matches production (Dec 1 2026) + migration 00246; per-person
+    // overrides can still grant Inbox when a DJ needs to text their clients.
+    dashboard: "view", inbox: "none", events: "view", clients: "none", documents: "none",
     venues: "view", vendors: "none", packages: "none", equipment: "view", employees: "none",
     payments: "none", commissions: "none", payroll: "none", reports: "none", settings: "none",
     gallery: "none",

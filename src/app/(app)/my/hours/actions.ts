@@ -1,0 +1,59 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { createClient } from "@/lib/supabase/server";
+import { getMe } from "@/lib/auth";
+
+function clean(v: FormDataEntryValue | null): string | null {
+  const s = (v ?? "").toString().trim();
+  return s === "" ? null : s;
+}
+
+/** Staff self-service: request a check-in/out correction for an event assignment
+    or a general staff_shift. No office notifications from this path. */
+export async function requestHoursChange(formData: FormData) {
+  const supabase = await createClient();
+  const me = await getMe(supabase);
+  if (!me || me.accountType !== "staff" || !me.employeeId) {
+    throw new Error("Not authorized.");
+  }
+
+  const eventStaffId = clean(formData.get("event_staff_id"));
+  const staffShiftId = clean(formData.get("staff_shift_id"));
+  if ((!eventStaffId && !staffShiftId) || (eventStaffId && staffShiftId)) {
+    throw new Error("Pick one shift to correct.");
+  }
+
+  if (eventStaffId) {
+    const { data: row } = await supabase
+      .from("event_staff")
+      .select("id, employee_id")
+      .eq("id", eventStaffId)
+      .maybeSingle();
+    if (!row || row.employee_id !== me.employeeId) throw new Error("Not authorized.");
+  } else if (staffShiftId) {
+    const { data: row } = await supabase
+      .from("staff_shifts")
+      .select("id, employee_id")
+      .eq("id", staffShiftId)
+      .maybeSingle();
+    if (!row || row.employee_id !== me.employeeId) throw new Error("Not authorized.");
+  }
+
+  const ci = clean(formData.get("check_in"));
+  const co = clean(formData.get("check_out"));
+  const reason = clean(formData.get("reason"));
+  if (!ci && !co) throw new Error("Enter a new check-in or check-out time.");
+
+  const { error } = await supabase.from("timesheet_change_requests").insert({
+    event_staff_id: eventStaffId,
+    staff_shift_id: staffShiftId,
+    requested_check_in: ci ? new Date(ci).toISOString() : null,
+    requested_check_out: co ? new Date(co).toISOString() : null,
+    reason,
+    status: "pending",
+  });
+  if (error) throw new Error(error.message);
+
+  revalidatePath("/my/hours");
+}
