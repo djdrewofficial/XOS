@@ -105,6 +105,13 @@ describe("field staff middleware module gate", () => {
     const mw = readFileSync(join(process.cwd(), "src/middleware.ts"), "utf8");
     assert.match(mw, /fieldStaffMayAccessModule/);
     assert.match(mw, /isFieldStaffRole/);
+    assert.match(mw, /\/events\/new/);
+  });
+
+  it("search API refuses field staff", () => {
+    const src = readFileSync(join(process.cwd(), "src/app/api/search/route.ts"), "utf8");
+    assert.match(src, /me\.fieldStaff/);
+    assert.match(src, /status:\s*403/);
   });
 
   it("/my/* routes are not module-gated", () => {

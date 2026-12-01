@@ -19,9 +19,13 @@ create table if not exists public.work_types (
 );
 
 alter table public.work_types enable row level security;
+-- Permissive staff-only (same pattern as payroll_payables). Clients/guests must
+-- not pass just because xos_sees_all_events() is true for non-field-staff logins.
+drop policy if exists "authenticated full access" on public.work_types;
+drop policy if exists "staff only" on public.work_types;
 do $$ begin
-  create policy "authenticated full access" on public.work_types
-    for all to authenticated using (true) with check (true);
+  create policy "staff only" on public.work_types
+    for all to authenticated using (xos_is_staff()) with check (xos_is_staff());
 exception when duplicate_object then null; end $$;
 
 -- Field staff: read active types; only office writes.
@@ -78,9 +82,11 @@ create index if not exists staff_shifts_work_type_idx
   on public.staff_shifts (work_type_id);
 
 alter table public.staff_shifts enable row level security;
+drop policy if exists "authenticated full access" on public.staff_shifts;
+drop policy if exists "staff only" on public.staff_shifts;
 do $$ begin
-  create policy "authenticated full access" on public.staff_shifts
-    for all to authenticated using (true) with check (true);
+  create policy "staff only" on public.staff_shifts
+    for all to authenticated using (xos_is_staff()) with check (xos_is_staff());
 exception when duplicate_object then null; end $$;
 
 drop policy if exists "field staff scope" on public.staff_shifts;

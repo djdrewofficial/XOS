@@ -286,7 +286,7 @@ export async function logPayment(payableId: string, formData: FormData) {
     notes: clean(formData.get("notes")),
   });
   if (error) throw new Error(error.message);
-  // Mark linked timesheets paid when fully covered
+  // Mark linked timesheets / shifts / receipts paid when fully covered
   const { data: payable } = await supabase
     .from("payroll_payables")
     .select("id, amount_owed, payments:payroll_payments(amount)")
@@ -295,10 +295,26 @@ export async function logPayment(payableId: string, formData: FormData) {
   if (payable) {
     const paid = ((payable.payments as { amount: number }[] | null) ?? []).reduce((s, x) => s + Number(x.amount), 0);
     if (paid + 0.001 >= Number(payable.amount_owed)) {
-      await supabase.from("event_staff").update({ timesheet_status: "paid", paid_at: new Date().toISOString() }).eq("timesheet_payable_id", payableId);
+      const now = new Date().toISOString();
+      await supabase
+        .from("event_staff")
+        .update({ timesheet_status: "paid", paid_at: now })
+        .eq("timesheet_payable_id", payableId);
+      // General shifts + reimbursements also need Paid so My Pay / Receipts match.
+      await supabase
+        .from("staff_shifts")
+        .update({ status: "paid", paid_at: now, updated_at: now })
+        .eq("payable_id", payableId);
+      await supabase
+        .from("staff_reimbursements")
+        .update({ status: "paid", paid_at: now, updated_at: now })
+        .eq("payable_id", payableId);
     }
   }
   revalidatePath("/payroll");
+  revalidatePath("/my/pay");
+  revalidatePath("/my/receipts");
+  revalidatePath("/payroll/receipts");
 }
 
 export async function addManualPayable(payday: string, formData: FormData) {
@@ -335,16 +351,25 @@ export async function approveTimesheetChange(id: string) {
   const reviewer = await requireAdmin(supabase);
   const { data: req } = await supabase.from("timesheet_change_requests").select("*").eq("id", id).maybeSingle();
   if (!req) return;
-  const patch: Record<string, string> = {};
-  if (req.requested_check_in) patch.checked_in_at = req.requested_check_in;
-  if (req.requested_check_out) patch.checked_out_at = req.requested_check_out;
-  if (Object.keys(patch).length) {
-    if (req.staff_shift_id) {
-      await supabase.from("staff_shifts").update(patch).eq("id", req.staff_shift_id);
-    } else if (req.event_staff_id) {
+
+  if (req.staff_shift_id) {
+    // Pay comes from punches — rewrite punches to the requested times (not just stamps).
+    const { applyStaffShiftTimesheetFix } = await import("@/app/(app)/time-clock/actions");
+    await applyStaffShiftTimesheetFix({
+      staffShiftId: req.staff_shift_id as string,
+      requestedCheckIn: (req.requested_check_in as string | null) ?? null,
+      requestedCheckOut: (req.requested_check_out as string | null) ?? null,
+      reason: (req.reason as string | null) ?? "Approved timesheet change request",
+    });
+  } else if (req.event_staff_id) {
+    const patch: Record<string, string> = {};
+    if (req.requested_check_in) patch.checked_in_at = req.requested_check_in;
+    if (req.requested_check_out) patch.checked_out_at = req.requested_check_out;
+    if (Object.keys(patch).length) {
       await supabase.from("event_staff").update(patch).eq("id", req.event_staff_id);
     }
   }
+
   await supabase
     .from("timesheet_change_requests")
     .update({ status: "approved", reviewed_at: new Date().toISOString(), reviewed_by: reviewer })

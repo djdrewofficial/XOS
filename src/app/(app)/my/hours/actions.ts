@@ -48,14 +48,18 @@ export async function requestHoursChange(formData: FormData) {
   const reason = clean(formData.get("reason"));
   if (!ci && !co) throw new Error("Enter a new check-in or check-out time.");
 
-  const { error } = await supabase.from("timesheet_change_requests").insert({
+  // Omit staff_shift_id on event-only inserts until 00247 adds the column —
+  // PostgREST rejects unknown columns even when the value is null.
+  const insert: Record<string, unknown> = {
     event_staff_id: eventStaffId,
-    staff_shift_id: staffShiftId,
     requested_check_in: ci ? new Date(ci).toISOString() : null,
     requested_check_out: co ? new Date(co).toISOString() : null,
     reason,
     status: "pending",
-  });
+  };
+  if (staffShiftId) insert.staff_shift_id = staffShiftId;
+
+  const { error } = await supabase.from("timesheet_change_requests").insert(insert);
   if (error) throw new Error(error.message);
 
   revalidatePath("/my/hours");

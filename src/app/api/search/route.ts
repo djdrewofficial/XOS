@@ -46,6 +46,10 @@ export async function GET(request: Request) {
   // clients, employees, etc. they aren't allowed to see.
   const me = await requireApiUser(supabase);
   if (me instanceof NextResponse) return me;
+  // TopBar hides search for field staff — refuse the API the same way.
+  if (me.fieldStaff) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
   const canView = (m: string | null) => !!m && accessAtLeast(me.can[m] ?? "none", "view");
 
   const { searchParams } = new URL(request.url);

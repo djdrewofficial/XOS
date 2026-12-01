@@ -4,6 +4,7 @@
 -- (source=reimbursement) and optionally an expenses row.
 -- Also extends payroll_payables.source for general_shift + reimbursement.
 -- Repo-only — do not apply from this PR.
+-- Idempotent: safe to re-run (drops the policy names it creates).
 
 -- ───────────────────── 1. payable sources ─────────────────────
 alter table public.payroll_payables
@@ -60,9 +61,12 @@ do $$ begin
 exception when duplicate_object then null; end $$;
 
 alter table public.staff_reimbursements enable row level security;
+-- Staff-only permissive (clients must not reach this table via xos_sees_all_events).
+drop policy if exists "authenticated full access" on public.staff_reimbursements;
+drop policy if exists "staff only" on public.staff_reimbursements;
 do $$ begin
-  create policy "authenticated full access" on public.staff_reimbursements
-    for all to authenticated using (true) with check (true);
+  create policy "staff only" on public.staff_reimbursements
+    for all to authenticated using (xos_is_staff()) with check (xos_is_staff());
 exception when duplicate_object then null; end $$;
 
 drop policy if exists "field staff scope sel" on public.staff_reimbursements;
@@ -129,17 +133,23 @@ values ('staff-receipts', 'staff-receipts', false)
 on conflict (id) do update set public = false;
 
 -- Paths: <employee_id>/<uuid>.<ext>
+-- Drop every name we create (and legacy aliases) so re-runs are idempotent.
 drop policy if exists "staff-receipts own read" on storage.objects;
 drop policy if exists "staff-receipts own insert" on storage.objects;
 drop policy if exists "staff-receipts own update" on storage.objects;
 drop policy if exists "staff-receipts own delete" on storage.objects;
 drop policy if exists "staff-receipts office read" on storage.objects;
 drop policy if exists "staff-receipts office write" on storage.objects;
+drop policy if exists "staff-receipts office update" on storage.objects;
+drop policy if exists "staff-receipts office delete" on storage.objects;
 
+-- Staff only. Office (non-field staff) see all; field staff only their folder.
+-- Clients must not match: require xos_is_staff() on every branch.
 create policy "staff-receipts own read" on storage.objects
   for select to authenticated
   using (
     bucket_id = 'staff-receipts'
+    and xos_is_staff()
     and (
       xos_sees_all_events()
       or (storage.foldername(name))[1] = xos_current_employee_id()::text
@@ -150,21 +160,22 @@ create policy "staff-receipts own insert" on storage.objects
   for insert to authenticated
   with check (
     bucket_id = 'staff-receipts'
+    and xos_is_staff()
     and (
       xos_sees_all_events()
       or (storage.foldername(name))[1] = xos_current_employee_id()::text
     )
   );
 
--- Staff cannot overwrite/delete after submit; office can manage.
+-- Staff cannot overwrite/delete after submit; office staff can manage.
 create policy "staff-receipts office update" on storage.objects
   for update to authenticated
-  using (bucket_id = 'staff-receipts' and xos_sees_all_events())
-  with check (bucket_id = 'staff-receipts' and xos_sees_all_events());
+  using (bucket_id = 'staff-receipts' and xos_is_staff() and xos_sees_all_events())
+  with check (bucket_id = 'staff-receipts' and xos_is_staff() and xos_sees_all_events());
 
 create policy "staff-receipts office delete" on storage.objects
   for delete to authenticated
-  using (bucket_id = 'staff-receipts' and xos_sees_all_events());
+  using (bucket_id = 'staff-receipts' and xos_is_staff() and xos_sees_all_events());
 
 comment on table public.staff_reimbursements is
   'Staff receipt submissions for reimbursement. Office approves; payable created on approval.';

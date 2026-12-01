@@ -469,6 +469,17 @@ export async function middleware(request: NextRequest) {
         return finish(NextResponse.redirect(url));
       }
 
+      // Field staff never create events — TopBar hides Add Event; block the route too.
+      if (
+        isFieldStaffRole(gate.role) &&
+        (pathname === "/events/new" || pathname.startsWith("/events/new/"))
+      ) {
+        const url = request.nextUrl.clone();
+        url.pathname = "/no-access";
+        url.search = "";
+        return finish(NextResponse.redirect(url));
+      }
+
       const moduleKey = moduleForPath(pathname);
       if (moduleKey && gate.role !== "master_admin") {
         const can = gate.can ?? {};

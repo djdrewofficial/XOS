@@ -125,6 +125,8 @@ describe("own-only pay and receipts wiring", () => {
     assert.match(actions, /staff_shift_id/);
     assert.match(actions, /timesheet_change_requests/);
     assert.match(actions, /assertNotImpersonating/);
+    // Event-only inserts must omit staff_shift_id until the column exists.
+    assert.match(actions, /if \(staffShiftId\) insert\.staff_shift_id = staffShiftId/);
     assert.doesNotMatch(actions, /dispatchNotification/);
     const page = readFileSync(join(process.cwd(), "src/app/(app)/my/hours/page.tsx"), "utf8");
     assert.match(page, /formatStatusLabel/);
@@ -176,5 +178,34 @@ describe("migrations shape (not applied)", () => {
     assert.match(s49, /staff-receipts/);
     assert.match(s49, /general_shift/);
     assert.match(s49, /reimbursement/);
+    // (A) clients cannot reach tables/storage via sees_all_events alone
+    assert.match(s47, /create policy "staff only" on public\.work_types/);
+    assert.match(s47, /create policy "staff only" on public\.staff_shifts/);
+    assert.match(s47, /using \(xos_is_staff\(\)\) with check \(xos_is_staff\(\)\)/);
+    assert.doesNotMatch(s47, /create policy "authenticated full access"/);
+    assert.match(s49, /create policy "staff only" on public\.staff_reimbursements/);
+    assert.doesNotMatch(s49, /create policy "authenticated full access"/);
+    assert.match(s49, /xos_is_staff\(\) and xos_sees_all_events\(\)/);
+    // (F) drop the policy names we create (re-runnable)
+    assert.match(s49, /drop policy if exists "staff-receipts office update"/);
+    assert.match(s49, /drop policy if exists "staff-receipts office delete"/);
+  });
+
+  it("payroll marks shifts/receipts paid and TCR applies shift punches", () => {
+    const payroll = readFileSync(join(process.cwd(), "src/app/(app)/payroll/actions.ts"), "utf8");
+    assert.match(payroll, /staff_shifts/);
+    assert.match(payroll, /staff_reimbursements/);
+    assert.match(payroll, /status:\s*["']paid["']/);
+    assert.match(payroll, /applyStaffShiftTimesheetFix/);
+    assert.match(payroll, /status:\s*["']denied["']/);
+
+    const clock = readFileSync(join(process.cwd(), "src/app/(app)/time-clock/actions.ts"), "utf8");
+    assert.match(clock, /applyStaffShiftTimesheetFix/);
+    assert.match(clock, /staff_shift_id/);
+    assert.match(clock, /Only open or submitted shifts can be approved/);
+    assert.match(clock, /You can't approve your own shift/);
+    assert.match(clock, /Number\(emp\?\.hourly_rate\)/);
+    assert.match(clock, /findOpenPunch/);
+    assert.match(clock, /unlockStaffShift/);
   });
 });
