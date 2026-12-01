@@ -23,6 +23,8 @@ import { MFA_EMAIL_COOKIE, readMfaEmailStepUp, sessionIdFromAccessToken } from "
 import { MFA_PASSKEY_COOKIE, readMfaPasskeyStepUp } from "@/lib/passkeyStepUpCookie";
 import { TRUSTED_DEVICE_COOKIE } from "@/lib/trustedDevice";
 import { verifyTrustedDeviceCookie } from "@/lib/trustedDeviceVerify";
+import { IMPERSONATION_COOKIE } from "@/lib/impersonation";
+import { readImpersonationSnap } from "@/lib/impersonation";
 import { mobileResetResponseHeaders, sameHostRecoveryRedirect } from "@/lib/passwordResetPath";
 
 /** Supabase Auth "Send SMS" hook. Supabase's servers POST the phone OTP here
@@ -379,43 +381,55 @@ export async function middleware(request: NextRequest) {
       // prompt. Every staff role has to enroll a passkey or a second factor.
       // An assurance-lookup failure still fails open, except an email factor
       // or a passkey already on the user is still required.
-      const aal = await aalPromise;
-      const emailEnrolled = user.app_metadata?.email_mfa === true;
-      const passkeyEnrolled = user.app_metadata?.passkey_mfa === true;
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      const sessionId = sessionIdFromAccessToken(session?.access_token);
+      //
+      // Office "Log in as" is different: the admin already passed MFA, then we
+      // mint a real target session without the target's password/passkey/2FA.
+      // A signed impersonation cookie bound to the target satisfies the gate
+      // for this browser only — it does not write trusted devices or passkey
+      // proofs for the employee, and does not weaken normal staff sign-in.
       const stepUpSecret = permCacheSecret();
-      const emailStepUp = emailEnrolled
-        ? await readMfaEmailStepUp(request.cookies.get(MFA_EMAIL_COOKIE)?.value, stepUpSecret, user.id, sessionId)
-        : false;
-      const passkeyStepUp = await readMfaPasskeyStepUp(
-        request.cookies.get(MFA_PASSKEY_COOKIE)?.value,
-        stepUpSecret,
-        user.id,
-        sessionId,
+      const impersonating = Boolean(
+        await readImpersonationSnap(request.cookies.get(IMPERSONATION_COOKIE)?.value, stepUpSecret, user.id),
       );
-      // Only hit the trusted-device table when short proofs did not already allow.
-      let trustedDevice = false;
-      if (!passkeyStepUp && !(emailEnrolled && emailStepUp) && aal?.currentLevel !== "aal2") {
-        trustedDevice = await verifyTrustedDeviceCookie(
-          request.cookies.get(TRUSTED_DEVICE_COOKIE)?.value,
-          user.id,
+      let decision: ReturnType<typeof decideMfaGate> = "allow";
+      if (!impersonating) {
+        const aal = await aalPromise;
+        const emailEnrolled = user.app_metadata?.email_mfa === true;
+        const passkeyEnrolled = user.app_metadata?.passkey_mfa === true;
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        const sessionId = sessionIdFromAccessToken(session?.access_token);
+        const emailStepUp = emailEnrolled
+          ? await readMfaEmailStepUp(request.cookies.get(MFA_EMAIL_COOKIE)?.value, stepUpSecret, user.id, sessionId)
+          : false;
+        const passkeyStepUp = await readMfaPasskeyStepUp(
+          request.cookies.get(MFA_PASSKEY_COOKIE)?.value,
           stepUpSecret,
+          user.id,
+          sessionId,
         );
+        // Only hit the trusted-device table when short proofs did not already allow.
+        let trustedDevice = false;
+        if (!passkeyStepUp && !(emailEnrolled && emailStepUp) && aal?.currentLevel !== "aal2") {
+          trustedDevice = await verifyTrustedDeviceCookie(
+            request.cookies.get(TRUSTED_DEVICE_COOKIE)?.value,
+            user.id,
+            stepUpSecret,
+          );
+        }
+        decision = decideMfaGate({
+          aalKnown: Boolean(aal),
+          currentLevel: aal?.currentLevel,
+          nextLevel: aal?.nextLevel,
+          emailEnrolled,
+          emailStepUp,
+          passkeyEnrolled,
+          passkeyStepUp,
+          trustedDevice,
+          roleRequiresMfa: TWO_FA_REQUIRED_ROLES.has(gate.role),
+        });
       }
-      const decision = decideMfaGate({
-        aalKnown: Boolean(aal),
-        currentLevel: aal?.currentLevel,
-        nextLevel: aal?.nextLevel,
-        emailEnrolled,
-        emailStepUp,
-        passkeyEnrolled,
-        passkeyStepUp,
-        trustedDevice,
-        roleRequiresMfa: TWO_FA_REQUIRED_ROLES.has(gate.role),
-      });
       // Passkey register/step-up routes enforce their own session checks.
       // Redirecting them would turn the ceremony into an HTML login page.
       const passkeyApi = pathname.startsWith("/api/passkey/");

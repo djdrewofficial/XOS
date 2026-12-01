@@ -125,6 +125,8 @@ export async function listInboxClients() {
     Files upload to the public sms-media bucket (unguessable uuid paths);
     an XOS document can be attached as a branded PDF (Email especially). */
 export async function sendInboxReply(conversationId: string, formData: FormData) {
+  const { assertNotImpersonating } = await import("@/lib/impersonationServer");
+  await assertNotImpersonating();
   // field staff reply with inbox VIEW access, but only to their DJ clients (checked below)
   const preScope = await fieldStaffClientScope(await createClient());
   await requireModule("inbox", preScope ? "view" : "edit", { mode: "throw" });
@@ -223,6 +225,8 @@ export async function sendInboxReply(conversationId: string, formData: FormData)
     immediately. origin = "inbox" (redirects into the new thread) or an event
     id (stays on the event's Comms tab). */
 export async function startConversation(formData: FormData) {
+  const { assertNotImpersonating } = await import("@/lib/impersonationServer");
+  await assertNotImpersonating();
   const preScope = await fieldStaffClientScope(await createClient());
   await requireModule("inbox", preScope ? "view" : "edit", { mode: "throw" });
   const body = (formData.get("body") ?? "").toString().trim();

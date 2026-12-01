@@ -9,6 +9,7 @@ import { syncStaffToHighLevel } from "@/lib/highlevel";
 import { syncEmployeeLoginPhone } from "@/lib/loginPhoneAdmin";
 import { flashPhoneNotice } from "@/lib/phoneNotice";
 import { adminAddTimeOff, adminSetTimeOffStatus, deleteTimeOffRow } from "@/lib/timeOffService";
+import { impersonationBlockResult } from "@/lib/impersonationServer";
 
 /** Keep the staff member's HighLevel contact in step (best-effort, never blocks a save). */
 async function syncStaffContact(id: string) {
@@ -26,6 +27,8 @@ function clean(v: FormDataEntryValue | null): string | null {
 
 /** Create/ensure this employee's XOS login and email + text them a set-password link. */
 export async function inviteEmployee(id: string): Promise<{ ok: boolean; error?: string; message?: string }> {
+  const blocked = await impersonationBlockResult();
+  if (blocked) return blocked;
   const supabase = await createClient();
   await requireModule("employees", "edit", { mode: "throw", supabase });
   const { data: e } = await supabase
@@ -50,6 +53,8 @@ export async function inviteEmployee(id: string): Promise<{ ok: boolean; error?:
 
 /** Email this employee a password-reset link (login must already exist). */
 export async function resetEmployeePassword(id: string): Promise<{ ok: boolean; error?: string }> {
+  const blocked = await impersonationBlockResult();
+  if (blocked) return blocked;
   const supabase = await createClient();
   await requireModule("employees", "edit", { mode: "throw", supabase });
   const { data: e } = await supabase.from("employees").select("email").eq("id", id).maybeSingle();

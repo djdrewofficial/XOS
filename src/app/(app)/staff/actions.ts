@@ -5,6 +5,7 @@ import { createClient } from "@/lib/supabase/server";
 import { getMe, requireModule } from "@/lib/auth";
 import { sendStaffSchedules } from "@/lib/staffScheduleSend";
 import { defaultScheduleRange, nyToday } from "@/lib/staffSchedule";
+import { impersonationBlockResult } from "@/lib/impersonationServer";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -26,6 +27,8 @@ export async function confirmSendStaffSchedule(formData: FormData): Promise<{
   message?: string;
 }> {
   await requireModule("employees", "edit", { mode: "throw" });
+  const blocked = await impersonationBlockResult();
+  if (blocked) return blocked;
   const confirmed = formData.get("confirm")?.toString() === "yes";
   if (!confirmed) return { ok: false, error: "Confirm the send before anything goes out." };
 

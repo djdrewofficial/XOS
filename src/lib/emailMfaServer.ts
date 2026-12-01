@@ -170,6 +170,11 @@ async function consume(ctx: StaffSession, purpose: EmailMfaPurpose, code: string
 }
 
 export async function sendEmailMfaCodeForSession(purpose: EmailMfaPurpose, bearer?: string): Promise<EmailMfaResult> {
+  if (purpose === "enroll") {
+    const { impersonationBlockResult } = await import("@/lib/impersonationServer");
+    const blocked = await impersonationBlockResult();
+    if (blocked) return blocked;
+  }
   if (!isEmailMfaPurpose(purpose)) return { ok: false, error: "Couldn't send a verification code." };
   const session = await staffSession(bearer);
   if (!session.ok) return session;
@@ -271,6 +276,9 @@ export async function emailFactorStatus(): Promise<{ ready: boolean; enrolled: b
 }
 
 export async function disableEmailMfaForSession(): Promise<EmailMfaResult> {
+  const { impersonationBlockResult } = await import("@/lib/impersonationServer");
+  const blocked = await impersonationBlockResult();
+  if (blocked) return blocked;
   const session = await staffSession();
   if (!session.ok) return session;
   const { ctx } = session;
@@ -340,6 +348,9 @@ export async function deleteSupabaseFactorAfterEmailCode(factorId: string, code:
     unenroll. Otherwise the admin API removes it after this session has already
     verified a code or a passkey. */
 export async function unenrollVerifiedFactorForSession(factorId: string): Promise<EmailMfaResult> {
+  const { impersonationBlockResult } = await import("@/lib/impersonationServer");
+  const blocked = await impersonationBlockResult();
+  if (blocked) return blocked;
   if (!/^[0-9a-f-]{36}$/i.test(factorId)) return { ok: false, error: "That verification method isn't on this account." };
   const session = await staffSession();
   if (!session.ok) return session;

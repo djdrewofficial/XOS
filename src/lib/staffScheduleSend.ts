@@ -94,6 +94,8 @@ export async function sendStaffSchedules(
   supabase: SupabaseClient,
   opts: { from: string; to: string; sentByEmployeeId: string | null },
 ): Promise<ScheduleSendResult> {
+  const { assertNotImpersonating } = await import("@/lib/impersonationServer");
+  await assertNotImpersonating();
   const preview = await previewStaffScheduleSend(supabase, opts.from, opts.to);
   const sendable = recipientsToSend(preview);
   const skipped = preview
