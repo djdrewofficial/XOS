@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { getMe } from "@/lib/auth";
 import { eventSource } from "@/lib/eventSource";
+import { loadOwnPunches } from "@/lib/loadOwnPunches";
 import SaveButton from "@/components/SaveButton";
 import {
   formatStatusLabel,
@@ -38,6 +39,10 @@ function statusChip(status: string) {
   return <span className={`inline-block rounded px-2 py-0.5 text-[11px] font-semibold ${cls}`}>{label}</span>;
 }
 
+function isMissingRelation(message: string | undefined): boolean {
+  return !!message && /relation|does not exist|schema cache|column/i.test(message);
+}
+
 export default async function MyHoursPage() {
   const supabase = await createClient();
   const me = await getMe(supabase);
@@ -56,65 +61,92 @@ export default async function MyHoursPage() {
   const src = eventSource(me.fieldStaff);
   const empId = me.employeeId;
 
-  const [
-    { data: punches, error: punchErr },
-    { data: assignments },
-    { data: shifts, error: shiftErr },
-    { data: changeReqs },
-  ] = await Promise.all([
-    supabase
-      .from("time_punches")
-      .select("id, punch_type, punched_at, deleted_at, event_staff_id, staff_shift_id, event_id")
-      .eq("employee_id", empId)
-      .is("deleted_at", null)
-      .order("punched_at"),
-    supabase
-      .from(src.eventStaff)
-      .select(`id, role, checked_in_at, checked_out_at, timesheet_status, timesheet_hours, event:${src.events}(id, name, event_date)`)
-      .eq("employee_id", empId),
-    supabase
-      .from("staff_shifts")
-      .select("id, status, timesheet_hours, checked_in_at, checked_out_at, work_type:work_types(name)")
-      .eq("employee_id", empId)
-      .order("checked_in_at", { ascending: false, nullsFirst: false }),
-    supabase
+  // Punches: same fallback as home (works before staff_shift_id exists).
+  let punchList: {
+    event_staff_id: string | null;
+    staff_shift_id?: string | null;
+    punch_type: string;
+    punched_at: string;
+    deleted_at?: string | null;
+  }[] = [];
+  let punchesUnavailable = false;
+  try {
+    punchList = await loadOwnPunches(supabase, empId);
+  } catch {
+    punchesUnavailable = true;
+  }
+
+  const { data: assignments } = await supabase
+    .from(src.eventStaff)
+    .select(
+      `id, role, checked_in_at, checked_out_at, timesheet_status, timesheet_hours, event:${src.events}(id, name, event_date)`,
+    )
+    .eq("employee_id", empId);
+
+  // General shifts are optional until warehouse/errands tables exist — never hide event hours.
+  const shiftsRes = await supabase
+    .from("staff_shifts")
+    .select("id, status, timesheet_hours, checked_in_at, checked_out_at, work_type:work_types(name)")
+    .eq("employee_id", empId)
+    .order("checked_in_at", { ascending: false, nullsFirst: false });
+  const generalShiftsReady = !shiftsRes.error || !isMissingRelation(shiftsRes.error.message);
+  const shifts = generalShiftsReady ? (shiftsRes.data ?? []) : [];
+
+  // Change requests: try with staff_shift_id; fall back without it.
+  let changeReqs: Array<{
+    id: string;
+    event_staff_id: string | null;
+    staff_shift_id?: string | null;
+    requested_check_in: string | null;
+    requested_check_out: string | null;
+    reason: string | null;
+    status: string;
+    created_at: string;
+  }> = [];
+  {
+    const withShift = await supabase
       .from("timesheet_change_requests")
-      .select("id, event_staff_id, staff_shift_id, requested_check_in, requested_check_out, reason, status, created_at")
+      .select(
+        "id, event_staff_id, staff_shift_id, requested_check_in, requested_check_out, reason, status, created_at",
+      )
       .order("created_at", { ascending: false })
-      .limit(40),
-  ]);
+      .limit(40);
+    if (!withShift.error) {
+      changeReqs = (withShift.data ?? []) as typeof changeReqs;
+    } else if (isMissingRelation(withShift.error.message)) {
+      const legacy = await supabase
+        .from("timesheet_change_requests")
+        .select("id, event_staff_id, requested_check_in, requested_check_out, reason, status, created_at")
+        .order("created_at", { ascending: false })
+        .limit(40);
+      if (!legacy.error) {
+        changeReqs = ((legacy.data ?? []) as typeof changeReqs).map((r) => ({
+          ...r,
+          staff_shift_id: null,
+        }));
+      }
+    }
+  }
 
-  const tableMissing =
-    (punchErr && /relation|does not exist|schema cache/i.test(punchErr.message)) ||
-    (shiftErr && /relation|does not exist|schema cache/i.test(shiftErr.message));
-
-  if (tableMissing) {
+  if (punchesUnavailable && !(assignments ?? []).length) {
     return (
       <div className="mx-auto max-w-lg space-y-4">
         <h1 className="page-title">My Hours</h1>
         <div className="card p-5 text-sm text-zinc-600 dark:text-zinc-400">
-          <p className="mb-2 font-semibold text-zinc-800 dark:text-zinc-200">One-time setup needed</p>
-          <p>
-            Apply migrations{" "}
-            <code className="rounded bg-black/5 px-1.5 py-0.5 dark:bg-white/10">00230</code>–
-            <code className="rounded bg-black/5 px-1.5 py-0.5 dark:bg-white/10">00247</code> for time
-            punches and general shifts, then refresh.
-          </p>
+          <p className="mb-2 font-semibold text-zinc-800 dark:text-zinc-200">Hours aren&apos;t available yet</p>
+          <p>Ask the office if the time clock is set up for your account.</p>
         </div>
       </div>
     );
   }
 
   type Punch = {
-    id: string;
     punch_type: string;
     punched_at: string;
-    deleted_at: string | null;
+    deleted_at?: string | null;
     event_staff_id: string | null;
-    staff_shift_id: string | null;
-    event_id: string | null;
+    staff_shift_id?: string | null;
   };
-  const punchList = (punches ?? []) as Punch[];
 
   const punchesByEventStaff = new Map<string, Punch[]>();
   const punchesByShift = new Map<string, Punch[]>();
@@ -167,7 +199,7 @@ export default async function MyHoursPage() {
     });
   }
 
-  for (const s of shifts ?? []) {
+  for (const s of shifts) {
     const wt = s.work_type as { name?: string } | null;
     const ps = punchesByShift.get(s.id) ?? [];
     const fromPunches = hoursFromPunchPairs(ps);
@@ -200,19 +232,27 @@ export default async function MyHoursPage() {
 
   const periods = groupHoursByMonth(rows);
   const ownEsIds = new Set((assignments ?? []).map((a) => a.id as string));
-  const ownSsIds = new Set((shifts ?? []).map((s) => s.id as string));
-  const myReqs = (changeReqs ?? []).filter(
+  const ownSsIds = new Set(shifts.map((s) => s.id as string));
+  const myReqs = changeReqs.filter(
     (r) =>
-      (r.event_staff_id && ownEsIds.has(r.event_staff_id as string)) ||
-      (r.staff_shift_id && ownSsIds.has(r.staff_shift_id as string)),
+      (r.event_staff_id && ownEsIds.has(r.event_staff_id)) ||
+      (r.staff_shift_id && ownSsIds.has(r.staff_shift_id)),
   );
 
   return (
     <div className="mx-auto max-w-lg space-y-5">
       <div>
         <h1 className="page-title">My Hours</h1>
-        <p className="mt-1 text-sm text-zinc-500">Your clocked time by month. Request a change if something looks wrong.</p>
+        <p className="mt-1 text-sm text-zinc-500">
+          Your clocked time by month. Request a change if something looks wrong.
+        </p>
       </div>
+
+      {!generalShiftsReady && (
+        <p className="rounded-lg border border-dashed border-zinc-300 px-3 py-2 text-xs text-zinc-500 dark:border-white/15">
+          Warehouse and errands clock-in is not set up yet. Your event hours still show below.
+        </p>
+      )}
 
       {periods.length === 0 ? (
         <div className="card p-6 text-center text-sm text-zinc-500">No hours recorded yet.</div>
@@ -286,7 +326,7 @@ export default async function MyHoursPage() {
                   </div>
                   {req.reason && <div className="mt-0.5 text-zinc-700 dark:text-zinc-300">{req.reason}</div>}
                 </div>
-                {statusChip(req.status as string)}
+                {statusChip(req.status)}
               </li>
             ))}
           </ul>

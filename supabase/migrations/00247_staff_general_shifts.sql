@@ -112,6 +112,7 @@ create policy "field staff scope del" on public.staff_shifts
   using (xos_sees_all_events());
 
 -- Sync path may update stamps/hours while field staff is the session user.
+-- INSERT: force open + rate snapshot from employees.hourly_rate; strip all pay/approval.
 create or replace function public.xos_staff_shifts_field_guard()
 returns trigger
 language plpgsql
@@ -122,6 +123,7 @@ declare
   allowed text[] := array[
     'checked_in_at', 'checked_out_at', 'location_missing', 'timesheet_hours', 'updated_at'
   ];
+  emp_rate numeric;
 begin
   if current_setting('xos.syncing_punches', true) = '1' then
     return coalesce(new, old);
@@ -133,6 +135,19 @@ begin
     if new.employee_id is distinct from public.xos_current_employee_id() then
       raise exception 'field staff can only open their own shifts' using errcode = '42501';
     end if;
+    -- Staff must not write their own pay. Snapshot rate; null everything else.
+    new.status := 'open';
+    select e.hourly_rate into emp_rate
+    from public.employees e
+    where e.id = new.employee_id;
+    new.timesheet_rate := emp_rate;
+    new.timesheet_amount := null;
+    new.timesheet_hours := null;
+    new.approved_by := null;
+    new.approved_at := null;
+    new.locked_at := null;
+    new.paid_at := null;
+    new.payable_id := null;
     return new;
   end if;
   if tg_op <> 'UPDATE' then
@@ -275,7 +290,43 @@ begin
 end;
 $$;
 
--- ───────────────────── 5. before-write: event OR shift self punches ─────────────────────
+-- ───────────────────── 5. one open Clock in helper ─────────────────────
+-- True when the employee's latest unmatched live punch is an In (event or shift).
+create or replace function public.xos_employee_has_open_punch(p_employee_id uuid)
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  open_found boolean := false;
+  r record;
+begin
+  if p_employee_id is null then
+    return false;
+  end if;
+  for r in
+    select punch_type
+    from public.time_punches
+    where employee_id = p_employee_id
+      and deleted_at is null
+    order by punched_at,
+             case when punch_type = 'in' then 0 else 1 end
+  loop
+    if r.punch_type = 'in' then
+      open_found := true;
+    elsif r.punch_type = 'out' then
+      open_found := false;
+    end if;
+  end loop;
+  return open_found;
+end;
+$$;
+revoke all on function public.xos_employee_has_open_punch(uuid) from public, anon;
+grant execute on function public.xos_employee_has_open_punch(uuid) to authenticated, service_role;
+
+-- ───────────────────── 6. before-write: event OR shift self punches ─────────────────────
 create or replace function public.xos_time_punches_before_write()
 returns trigger
 language plpgsql
@@ -312,27 +363,33 @@ begin
         new.punched_at := now();
         new.created_by := coalesce(public.xos_current_employee_id(), new.created_by);
         new.deleted_at := null;
-        return new;
+      else
+        -- Event assignment punch (existing behavior)
+        select es0.employee_id, es0.event_id
+          into es
+        from public.event_staff es0
+        where es0.id = new.event_staff_id;
+        if es.employee_id is null
+           or es.employee_id is distinct from public.xos_current_employee_id() then
+          raise exception 'field staff can only punch their own assignments'
+            using errcode = '42501';
+        end if;
+        new.employee_id := es.employee_id;
+        new.event_id := es.event_id;
+        new.staff_shift_id := null;
+        new.source := 'self';
+        -- Ignore client clock: always stamp server now for self punches.
+        new.punched_at := now();
+        new.created_by := coalesce(public.xos_current_employee_id(), new.created_by);
+        new.deleted_at := null;
       end if;
 
-      -- Event assignment punch (existing behavior)
-      select es0.employee_id, es0.event_id
-        into es
-      from public.event_staff es0
-      where es0.id = new.event_staff_id;
-      if es.employee_id is null
-         or es.employee_id is distinct from public.xos_current_employee_id() then
-        raise exception 'field staff can only punch their own assignments'
-          using errcode = '42501';
+      -- One open Clock in per person across events and general shifts.
+      -- service_role / office paths are not gated here (handoff backfill stays).
+      if new.punch_type = 'in' and public.xos_employee_has_open_punch(new.employee_id) then
+        raise exception 'already on the clock — clock out first'
+          using errcode = '23514';
       end if;
-      new.employee_id := es.employee_id;
-      new.event_id := es.event_id;
-      new.staff_shift_id := null;
-      new.source := 'self';
-      -- Ignore client clock: always stamp server now for self punches.
-      new.punched_at := now();
-      new.created_by := coalesce(public.xos_current_employee_id(), new.created_by);
-      new.deleted_at := null;
     end if;
     return new;
   end if;
@@ -504,17 +561,25 @@ create policy "field staff scope sel" on public.timesheet_change_requests
       where ss.id = staff_shift_id and ss.employee_id = xos_current_employee_id()
     )
   );
+-- Field staff may only insert pending, unreviewed requests for their own shift/assignment.
 create policy "field staff scope ins" on public.timesheet_change_requests
   as restrictive for insert to authenticated
   with check (
     xos_sees_all_events()
-    or exists (
-      select 1 from public.event_staff es
-      where es.id = event_staff_id and es.employee_id = xos_current_employee_id()
-    )
-    or exists (
-      select 1 from public.staff_shifts ss
-      where ss.id = staff_shift_id and ss.employee_id = xos_current_employee_id()
+    or (
+      status = 'pending'
+      and reviewed_by is null
+      and reviewed_at is null
+      and (
+        exists (
+          select 1 from public.event_staff es
+          where es.id = event_staff_id and es.employee_id = xos_current_employee_id()
+        )
+        or exists (
+          select 1 from public.staff_shifts ss
+          where ss.id = staff_shift_id and ss.employee_id = xos_current_employee_id()
+        )
+      )
     )
   );
 create policy "field staff scope upd" on public.timesheet_change_requests
@@ -524,9 +589,41 @@ create policy "field staff scope del" on public.timesheet_change_requests
   as restrictive for delete to authenticated
   using (xos_sees_all_events());
 
+-- Belt-and-suspenders: force pending + clear review fields on field-staff INSERT.
+-- Status values stay pending/approved/denied (live check); office decline still writes denied.
+create or replace function public.xos_tcr_field_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.uid() is null or not public.xos_is_field_staff() then
+    return coalesce(new, old);
+  end if;
+  if tg_op = 'INSERT' then
+    new.status := 'pending';
+    new.reviewed_by := null;
+    new.reviewed_at := null;
+    return new;
+  end if;
+  raise exception 'field staff cannot % timesheet change requests', lower(tg_op)
+    using errcode = '42501';
+end;
+$$;
+
+drop trigger if exists tcr_field_guard on public.timesheet_change_requests;
+create trigger tcr_field_guard
+  before insert or update or delete on public.timesheet_change_requests
+  for each row execute function public.xos_tcr_field_guard();
+
 comment on table public.work_types is
   'Settings-managed labels for non-event staff shifts (Warehouse, Errands, …).';
 comment on table public.staff_shifts is
   'General (non-event) staff shifts. Approval before payroll, same as event time.';
 comment on column public.time_punches.staff_shift_id is
   'When set, this punch belongs to a general shift (event_staff_id/event_id must be null).';
+comment on function public.xos_employee_has_open_punch(uuid) is
+  'True when employee has an unmatched live Clock in (event or general shift).';
+comment on function public.xos_tcr_field_guard() is
+  'Field staff TCR inserts are forced to status=pending with no reviewer.';

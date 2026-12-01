@@ -3,8 +3,8 @@
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { requireModule } from "@/lib/auth";
-import { staffCost, staffCostForPayroll, staffHours } from "@/lib/payroll";
-import { effectiveHourlyRate, hourlyAmount, type TimeClockSettingsLite } from "@/lib/timeClock";
+import { generalShiftPayableAmount, staffCost, staffCostForPayroll, staffHours } from "@/lib/payroll";
+import { type TimeClockSettingsLite } from "@/lib/timeClock";
 
 function clean(v: FormDataEntryValue | null): string | null {
   const s = (v ?? "").toString().trim();
@@ -173,7 +173,7 @@ export async function generatePayables(payday: string, periodStart: string, peri
   const { data: generalShifts, error: shiftLoadErr } = await supabase
     .from("staff_shifts")
     .select(
-      "id, employee_id, status, timesheet_hours, timesheet_rate, timesheet_amount, checked_in_at, checked_out_at, payable_id, work_type:work_types(name), employee:employees!staff_shifts_employee_id_fkey(hourly_rate)",
+      "id, employee_id, status, timesheet_hours, timesheet_rate, timesheet_amount, approved_by, checked_in_at, checked_out_at, payable_id, work_type:work_types(name), employee:employees!staff_shifts_employee_id_fkey(hourly_rate)",
     )
     .not("checked_in_at", "is", null)
     .gte("checked_in_at", `${periodStart}T00:00:00`)
@@ -205,28 +205,20 @@ export async function generatePayables(payday: string, periodStart: string, peri
       }
       if (!ss.employee_id) continue;
 
-      let amount: number;
-      if (ss.timesheet_amount != null && Number.isFinite(Number(ss.timesheet_amount))) {
-        amount = Number(ss.timesheet_amount);
-      } else {
-        const hours =
-          ss.timesheet_hours != null
-            ? Number(ss.timesheet_hours)
-            : ss.checked_in_at && ss.checked_out_at
-              ? Math.max(
-                  0,
-                  (new Date(ss.checked_out_at as string).getTime() -
-                    new Date(ss.checked_in_at as string).getTime()) /
-                    3_600_000,
-                )
-              : 0;
-        const emp = ss.employee as { hourly_rate?: number | null } | null;
-        const rate = effectiveHourlyRate(
-          { timesheet_rate: ss.timesheet_rate as number | null },
-          emp,
-        );
-        amount = hourlyAmount(hours, rate);
-      }
+      const emp = ss.employee as { hourly_rate?: number | null } | null;
+      // Never trust a staff-written timesheet_amount; only office-approved amounts.
+      const amount = generalShiftPayableAmount(
+        {
+          status: ss.status as string | null,
+          timesheet_amount: ss.timesheet_amount as number | null,
+          timesheet_hours: ss.timesheet_hours as number | null,
+          timesheet_rate: ss.timesheet_rate as number | null,
+          approved_by: ss.approved_by as string | null,
+          checked_in_at: ss.checked_in_at as string | null,
+          checked_out_at: ss.checked_out_at as string | null,
+        },
+        emp,
+      );
 
       const wt = ss.work_type as { name?: string } | null;
       const description = wt?.name ?? "General shift";

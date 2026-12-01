@@ -109,6 +109,8 @@ describe("own-only pay and receipts wiring", () => {
     const staff = readFileSync(join(process.cwd(), "src/app/(app)/my/receipts/actions.ts"), "utf8");
     assert.match(staff, /staff-receipts/);
     assert.match(staff, /staff_reimbursements/);
+    assert.match(staff, /assertNotImpersonating/);
+    assert.match(staff, /createAdminClient/);
     assert.doesNotMatch(staff, /status:\s*['\"]approved['\"]|status:\s*['\"]paid['\"]/);
 
     const office = readFileSync(join(process.cwd(), "src/app/(app)/payroll/receipts/actions.ts"), "utf8");
@@ -118,25 +120,51 @@ describe("own-only pay and receipts wiring", () => {
     assert.match(office, /create_expense/);
   });
 
-  it("hour change request covers general shifts and shows status labels", () => {
+  it("hour change request covers general shifts and blocks impersonation", () => {
     const actions = readFileSync(join(process.cwd(), "src/app/(app)/my/hours/actions.ts"), "utf8");
     assert.match(actions, /staff_shift_id/);
     assert.match(actions, /timesheet_change_requests/);
+    assert.match(actions, /assertNotImpersonating/);
     assert.doesNotMatch(actions, /dispatchNotification/);
     const page = readFileSync(join(process.cwd(), "src/app/(app)/my/hours/page.tsx"), "utf8");
     assert.match(page, /formatStatusLabel/);
     assert.match(page, /requestHoursChange/);
   });
+
+  it("My Hours falls back without general shifts and never shows migration filenames", () => {
+    const page = readFileSync(join(process.cwd(), "src/app/(app)/my/hours/page.tsx"), "utf8");
+    assert.match(page, /loadOwnPunches/);
+    assert.match(page, /Warehouse and errands clock-in is not set up yet/);
+    assert.match(page, /event hours still show/);
+    // Staff-facing copy must not cite migration numbers or filenames.
+    assert.doesNotMatch(page, /00230|00247/);
+    const staffNote = page.match(/Warehouse and errands clock-in is not set up yet[\s\S]{0,200}/)?.[0] ?? "";
+    assert.doesNotMatch(staffNote, /migration/i);
+  });
 });
 
 describe("migrations shape (not applied)", () => {
-  it("00247–00249 define shifts, own pay read, reimbursements", () => {
+  it("00247 hardens staff_shifts INSERT, TCR pending, and one open punch", () => {
     const s47 = readFileSync(join(process.cwd(), "supabase/migrations/00247_staff_general_shifts.sql"), "utf8");
     assert.match(s47, /create table if not exists public\.work_types/);
     assert.match(s47, /create table if not exists public\.staff_shifts/);
     assert.match(s47, /time_punches_parent_xor/);
     assert.match(s47, /staff_shift_id/);
     assert.match(s47, /xos_time_punches_before_write/);
+    // (1) staff cannot write own pay on shift insert
+    assert.match(s47, /new\.status := 'open'/);
+    assert.match(s47, /new\.timesheet_rate := emp_rate/);
+    assert.match(s47, /new\.timesheet_amount := null/);
+    assert.match(s47, /new\.approved_by := null/);
+    assert.match(s47, /new\.payable_id := null/);
+    // (3) TCR forced pending
+    assert.match(s47, /xos_tcr_field_guard/);
+    assert.match(s47, /new\.status := 'pending'/);
+    assert.match(s47, /status = 'pending'/);
+    assert.match(s47, /reviewed_by is null/);
+    // (6) one open Clock in at DB layer for field staff
+    assert.match(s47, /xos_employee_has_open_punch/);
+    assert.match(s47, /already on the clock/);
 
     const s48 = readFileSync(join(process.cwd(), "supabase/migrations/00248_staff_own_pay_read.sql"), "utf8");
     assert.match(s48, /payroll_payables/);

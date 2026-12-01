@@ -12,6 +12,9 @@ function clean(v: FormDataEntryValue | null): string | null {
 /** Staff self-service: request a check-in/out correction for an event assignment
     or a general staff_shift. No office notifications from this path. */
 export async function requestHoursChange(formData: FormData) {
+  const { assertNotImpersonating } = await import("@/lib/impersonationServer");
+  await assertNotImpersonating();
+
   const supabase = await createClient();
   const me = await getMe(supabase);
   if (!me || me.accountType !== "staff" || !me.employeeId) {

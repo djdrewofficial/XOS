@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { getMe } from "@/lib/auth";
 import { eventSource } from "@/lib/eventSource";
 
@@ -28,6 +29,9 @@ function extOf(file: File): string {
 /** Staff submits a receipt for reimbursement. Uploads to staff-receipts then
     inserts staff_reimbursements. No notifications. */
 export async function submitReceipt(formData: FormData) {
+  const { assertNotImpersonating } = await import("@/lib/impersonationServer");
+  await assertNotImpersonating();
+
   const supabase = await createClient();
   const me = await getMe(supabase);
   if (!me || me.accountType !== "staff" || !me.employeeId) {
@@ -78,7 +82,13 @@ export async function submitReceipt(formData: FormData) {
     status: "submitted",
   });
   if (error) {
-    await supabase.storage.from("staff-receipts").remove([path]);
+    // Staff cannot delete from staff-receipts (office-only). Clean orphan via service role.
+    try {
+      const admin = createAdminClient();
+      await admin.storage.from("staff-receipts").remove([path]);
+    } catch {
+      /* best-effort */
+    }
     throw new Error(error.message);
   }
 

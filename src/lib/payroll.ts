@@ -104,6 +104,47 @@ export function rawPunchHours(punches: PunchLite[]): number {
   return hoursFromPunches(punches);
 }
 
+/**
+ * Payable for a general (non-event) staff_shift.
+ * Never trust a bare timesheet_amount — staff inserts could have written one
+ * before the INSERT guard. Only an office-approved amount (approved_by set +
+ * status approved/locked/paid) is used as-is; otherwise hours × rate
+ * (clock-in snapshot timesheet_rate, else current employee hourly_rate).
+ */
+export function generalShiftPayableAmount(
+  ss: {
+    status?: string | null;
+    timesheet_amount?: number | null;
+    timesheet_hours?: number | null;
+    timesheet_rate?: number | null;
+    approved_by?: string | null;
+    checked_in_at?: string | null;
+    checked_out_at?: string | null;
+  },
+  employee: { hourly_rate?: number | null } | null,
+): number {
+  const status = ss.status ?? "open";
+  const officeLockedAmount =
+    ss.timesheet_amount != null &&
+    Number.isFinite(Number(ss.timesheet_amount)) &&
+    ss.approved_by != null &&
+    (status === "approved" || status === "locked" || status === "paid");
+  if (officeLockedAmount) return Number(ss.timesheet_amount);
+
+  const hours =
+    ss.timesheet_hours != null && Number.isFinite(Number(ss.timesheet_hours))
+      ? Number(ss.timesheet_hours)
+      : ss.checked_in_at && ss.checked_out_at
+        ? Math.max(
+            0,
+            (new Date(ss.checked_out_at).getTime() - new Date(ss.checked_in_at).getTime()) /
+              3_600_000,
+          )
+        : 0;
+  const rate = effectiveHourlyRate({ timesheet_rate: ss.timesheet_rate ?? null }, employee);
+  return hourlyAmount(hours, rate);
+}
+
 export type PayPeriod = {
   payday: string;
   periodStart: string;
