@@ -2,8 +2,20 @@
 
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { getMe, requireModule } from "@/lib/auth";
 import { requireOffice } from "@/lib/fieldStaff";
+import { eventSource } from "@/lib/eventSource";
+import {
+  buildDayShiftHandoffPunches,
+  findOpenPunchEventStaffId,
+  nyToday,
+  openPunchInAt,
+  pickClockInAssignment,
+  refuseSecondOpenClockIn,
+  type PunchRowLite,
+  type StaffHomeAssignment,
+} from "@/lib/staffHome";
 import {
   canPunchWithoutLocation,
   distanceMeters,
@@ -78,8 +90,72 @@ function revalidateStaff(eventId: string) {
   revalidatePath("/payroll");
 }
 
-/** Staff self-service punch (in or out). Captures GPS when provided. */
-export async function selfPunch(eventStaffId: string, formData: FormData) {
+type SelfPunchResult = {
+  punchType: "in" | "out";
+  clockedOutAt?: string;
+  durationMs?: number;
+};
+
+/** Load today's assignments for an employee (for day-shift attach + handoff). */
+async function loadTodayAssignmentsForEmployee(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  empId: string,
+  fieldStaff: boolean,
+  today: string,
+): Promise<StaffHomeAssignment[]> {
+  const src = eventSource(fieldStaff);
+  const { data } = await supabase
+    .from(src.eventStaff)
+    .select(
+      `id, role, start_time, end_time, timesheet_status, event_id,
+       event:${src.events}(id, name, event_date, setup_time, start_time, end_time, archived_at)`,
+    )
+    .eq("employee_id", empId);
+  type Row = {
+    id: string;
+    role: string | null;
+    start_time: string | null;
+    end_time: string | null;
+    timesheet_status: string | null;
+    event_id: string;
+    event: {
+      id: string;
+      name: string | null;
+      event_date: string | null;
+      setup_time: string | null;
+      start_time: string | null;
+      end_time: string | null;
+      archived_at: string | null;
+    } | null;
+  };
+  return ((data ?? []) as unknown as Row[])
+    .filter((r) => r.event && r.event.event_date === today && !r.event.archived_at)
+    .map((r) => ({
+      eventStaffId: r.id,
+      eventId: r.event!.id,
+      eventDate: r.event!.event_date!,
+      role: r.role,
+      assignStart: r.start_time,
+      assignEnd: r.end_time,
+      eventSetup: r.event!.setup_time,
+      eventStart: r.event!.start_time,
+      eventEnd: r.event!.end_time,
+      eventName: r.event!.name,
+      timesheetStatus: r.timesheet_status,
+    }));
+}
+
+/**
+ * Staff self-service punch (in or out). Captures GPS when provided.
+ * Day-shift rules: refuse a second open Clock in; on Clock out, fill multi-event
+ * handoff punches via the service role (backdated setup/start times) because
+ * field-staff INSERT always stamps punched_at := now().
+ */
+export async function selfPunch(eventStaffId: string, formData: FormData): Promise<SelfPunchResult> {
+  // Log in as uses the real employee session; a punch would write as them.
+  const { assertNotImpersonating } = await import("@/lib/impersonationServer");
+  await assertNotImpersonating();
+
   await requireModule("events", "view", { mode: "throw" });
   const supabase = await createClient();
   const {
@@ -91,13 +167,55 @@ export async function selfPunch(eventStaffId: string, formData: FormData) {
   const settings = await loadSettings(supabase);
   if (settings && settings.enabled === false) throw new Error("Time clock is turned off.");
 
-  const empId = await employeeIdForUser(supabase, user.id);
+  const me = await getMe(supabase);
+  const empId = me?.employeeId ?? (await employeeIdForUser(supabase, user.id));
+  if (!empId) throw new Error("Not authorized.");
+
+  const dayShift = formData.get("day_shift") === "1" || formData.get("day_shift") === "true";
+  const today = nyToday();
+
+  const { data: allPunches } = await supabase
+    .from("time_punches")
+    .select("event_staff_id, punch_type, punched_at, deleted_at")
+    .eq("employee_id", empId)
+    .is("deleted_at", null)
+    .order("punched_at");
+  const punches = (allPunches ?? []) as PunchRowLite[];
+  const openStaffId = findOpenPunchEventStaffId(punches);
+
+  let targetId = eventStaffId;
+  let punchType: "in" | "out" = openStaffId ? "out" : "in";
+
+  if (openStaffId) {
+    // Always close the open punch, even if the UI passed a different assignment.
+    targetId = openStaffId;
+    punchType = "out";
+  } else if (dayShift) {
+    const todayAssignments = await loadTodayAssignmentsForEmployee(
+      supabase,
+      empId,
+      !!me?.fieldStaff,
+      today,
+    );
+    const pick = pickClockInAssignment(todayAssignments);
+    if (pick) targetId = pick.eventStaffId;
+    punchType = "in";
+  } else {
+    const forTarget = punches.filter((p) => p.event_staff_id === targetId);
+    punchType = nextPunchType(forTarget);
+  }
+
+  if (punchType === "in") {
+    const refuse = refuseSecondOpenClockIn(punches);
+    if (refuse) throw new Error(refuse);
+  }
+
   const { data: row } = await supabase
     .from("event_staff")
     .select("id, employee_id, event_id, timesheet_status")
-    .eq("id", eventStaffId)
+    .eq("id", targetId)
     .maybeSingle();
-  if (!empId || !row || row.employee_id !== empId) throw new Error("Not authorized.");
+  if (!row || row.employee_id !== empId) throw new Error("Not authorized.");
   if (row.timesheet_status === "approved" || row.timesheet_status === "locked" || row.timesheet_status === "paid") {
     throw new Error("This timesheet is locked. Ask an admin to unlock it.");
   }
@@ -107,25 +225,127 @@ export async function selfPunch(eventStaffId: string, formData: FormData) {
     throw new Error("Location is required to punch. Enable location and try again.");
   }
 
-  const { data: existing } = await supabase
-    .from("time_punches")
-    .select("punch_type, punched_at, deleted_at")
-    .eq("event_staff_id", eventStaffId)
-    .is("deleted_at", null);
-  const punchType = nextPunchType((existing ?? []) as { punch_type: string; punched_at: string; deleted_at: string | null }[]);
-
   const venue = await venueCoords(supabase, row.event_id as string);
   const capture = settings?.capture_distance !== false;
   const distance_m =
     capture && !loc.location_missing ? distanceMeters(loc.lat, loc.lng, venue.lat, venue.lng) : null;
 
-  const punchedAt = clean(formData.get("punched_at")) ?? new Date().toISOString();
+  const clientPunchedAt = clean(formData.get("punched_at")) ?? new Date().toISOString();
+  // Field-staff INSERT trigger stamps now(); keep this for duration math / handoff window.
+  const realPunchAt = new Date().toISOString();
+
+  // ── Clock out with multi-event handoff ──
+  if (punchType === "out") {
+    const realInAt = openPunchInAt(punches, targetId) ?? realPunchAt;
+    const todayAssignments = await loadTodayAssignmentsForEmployee(
+      supabase,
+      empId,
+      !!me?.fieldStaff,
+      today,
+    );
+    const openAssignment =
+      todayAssignments.find((a) => a.eventStaffId === targetId) ??
+      ({
+        eventStaffId: targetId,
+        eventId: row.event_id as string,
+        eventDate: today,
+        role: null,
+        assignStart: null,
+        assignEnd: null,
+        eventSetup: null,
+        eventStart: null,
+        eventEnd: null,
+        eventName: null,
+      } satisfies StaffHomeAssignment);
+
+    const { handoffs, finalOutAssignment } = buildDayShiftHandoffPunches({
+      employeeId: empId,
+      openAssignment,
+      todayAssignments,
+      realInAt,
+      realOutAt: realPunchAt,
+    });
+
+    // Lock check on every assignment we will touch.
+    const touchIds = new Set<string>([finalOutAssignment.eventStaffId, ...handoffs.map((h) => h.eventStaffId)]);
+    for (const id of touchIds) {
+      const a = todayAssignments.find((x) => x.eventStaffId === id);
+      const status = a?.timesheetStatus;
+      if (status === "approved" || status === "locked" || status === "paid") {
+        throw new Error("This timesheet is locked. Ask an admin to unlock it.");
+      }
+    }
+
+    if (handoffs.length > 0) {
+      // Service role: auth.uid() is null, so before-write does NOT force punched_at := now().
+      const admin = createAdminClient();
+      for (const h of handoffs) {
+        const { error: hErr } = await admin.from("time_punches").insert({
+          event_staff_id: h.eventStaffId,
+          employee_id: empId,
+          event_id: h.eventId,
+          punch_type: h.punchType,
+          punched_at: h.punchedAt,
+          lat: null,
+          lng: null,
+          accuracy_m: null,
+          venue_lat: null,
+          venue_lng: null,
+          distance_m: null,
+          location_missing: true,
+          source: "backfill",
+          note: h.note,
+          created_by: empId,
+        });
+        if (hErr) throw new Error(hErr.message);
+        revalidateStaff(h.eventId);
+      }
+    }
+
+    // Real Clock out on the last assignment in the chain (staff session → source self, stamped now).
+    const finalId = finalOutAssignment.eventStaffId;
+    const finalEventId = finalOutAssignment.eventId;
+    const finalVenue =
+      finalId === targetId ? venue : await venueCoords(supabase, finalEventId);
+    const finalDistance =
+      capture && !loc.location_missing
+        ? distanceMeters(loc.lat, loc.lng, finalVenue.lat, finalVenue.lng)
+        : null;
+
+    const { error } = await supabase.from("time_punches").insert({
+      event_staff_id: finalId,
+      employee_id: empId,
+      event_id: finalEventId,
+      punch_type: "out",
+      punched_at: clientPunchedAt,
+      lat: loc.lat,
+      lng: loc.lng,
+      accuracy_m: loc.accuracy_m,
+      venue_lat: finalVenue.lat,
+      venue_lng: finalVenue.lng,
+      distance_m: finalDistance != null ? Math.round(finalDistance * 100) / 100 : null,
+      location_missing: loc.location_missing,
+      source: "self",
+      created_by: empId,
+    });
+    if (error) throw new Error(error.message);
+    revalidateStaff(finalEventId);
+    if (finalEventId !== row.event_id) revalidateStaff(row.event_id as string);
+
+    return {
+      punchType: "out",
+      clockedOutAt: realPunchAt,
+      durationMs: Math.max(0, new Date(realPunchAt).getTime() - new Date(realInAt).getTime()),
+    };
+  }
+
+  // ── Clock in ──
   const { error } = await supabase.from("time_punches").insert({
-    event_staff_id: eventStaffId,
+    event_staff_id: targetId,
     employee_id: empId,
     event_id: row.event_id,
-    punch_type: punchType,
-    punched_at: punchedAt,
+    punch_type: "in",
+    punched_at: clientPunchedAt,
     lat: loc.lat,
     lng: loc.lng,
     accuracy_m: loc.accuracy_m,
@@ -138,6 +358,7 @@ export async function selfPunch(eventStaffId: string, formData: FormData) {
   });
   if (error) throw new Error(error.message);
   revalidateStaff(row.event_id as string);
+  return { punchType: "in" };
 }
 
 /** Admin insert/update/soft-delete a punch. Reason required. Audited. */
