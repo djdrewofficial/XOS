@@ -6,12 +6,16 @@ import type { SupabaseClient, User } from "@supabase/supabase-js";
 import {
   IMPERSONATION_BLOCKED_MESSAGE,
   IMPERSONATION_COOKIE,
+  IMPERSONATION_MARK_COOKIE,
+  IMPERSONATION_MARK_TTL_SEC,
   IMPERSONATION_TTL_SEC,
   employeeDisplayLabel,
   impersonationAuditTag,
   impersonationCookieOptions,
   loginAsUnavailableReason,
+  readImpersonationMark,
   readImpersonationSnap,
+  signImpersonationMark,
   signImpersonationSnap,
   type ImpersonationSnap,
 } from "@/lib/impersonation";
@@ -35,6 +39,18 @@ export type ActiveImpersonation = {
   auditTag: string;
 };
 
+type EndReason = "returned" | "replaced" | "expired" | "failed_restore" | "signed_out";
+
+type AuditRow = {
+  id: string;
+  actor_session_cipher: string | null;
+  ended_at: string | null;
+  actor_auth_user_id: string;
+  target_auth_user_id: string;
+  actor_label?: string | null;
+  target_label?: string | null;
+};
+
 function cookieGone() {
   return impersonationCookieOptions(0);
 }
@@ -51,10 +67,12 @@ async function clearGateCookies(): Promise<void> {
   }
 }
 
-async function clearImpersonationCookie(): Promise<void> {
+async function clearImpersonationCookies(): Promise<void> {
   try {
     const jar = await cookies();
-    jar.set(IMPERSONATION_COOKIE, "", cookieGone());
+    const gone = cookieGone();
+    jar.set(IMPERSONATION_COOKIE, "", gone);
+    jar.set(IMPERSONATION_MARK_COOKIE, "", gone);
   } catch {
     // Server Components cannot write cookies.
   }
@@ -82,8 +100,34 @@ async function signOutLocalSession(supabase: SupabaseClient): Promise<void> {
   await clearGateCookies();
 }
 
-/** Open a real Supabase session for the target without using their password,
-    passkey, or 2FA. Magic-link token is created and consumed on the server only. */
+async function stampActorMfaProof(actorUid: string, secret: string): Promise<void> {
+  try {
+    const { MFA_PASSKEY_STEPUP_TTL_SEC, signMfaPasskeyStepUp } = await import("@/lib/passkeyStepUpCookie");
+    const jar = await cookies();
+    jar.set(
+      MFA_PASSKEY_COOKIE,
+      await signMfaPasskeyStepUp(
+        {
+          uid: actorUid,
+          exp: Math.floor(Date.now() / 1000) + MFA_PASSKEY_STEPUP_TTL_SEC,
+        },
+        secret,
+      ),
+      impersonationCookieOptions(MFA_PASSKEY_STEPUP_TTL_SEC),
+    );
+    jar.set(PERM_COOKIE, "", cookieGone());
+  } catch {
+    // Restore already succeeded; a missing proof only means a /2fa prompt.
+  }
+}
+
+/**
+ * Open a real Supabase session for the target without using their password,
+ * passkey, or 2FA. `auth.admin.generateLink({ type: "magiclink" })` only
+ * mints properties (including hashed_token) for a custom sender — Supabase
+ * does not email the employee. The hashed token is consumed here with
+ * verifyOtp and is never emailed, SMS'd, logged, or returned to the browser.
+ */
 async function mintTargetSession(
   admin: SupabaseClient,
   user: User,
@@ -110,7 +154,7 @@ async function mintTargetSession(
   return { ok: true };
 }
 
-/** Current login-as state for this browser (cookie + matching auth user). */
+/** Current login-as state for this browser (short snap cookie + matching auth user). */
 export const getActiveImpersonation = cache(async function getActiveImpersonation(): Promise<ActiveImpersonation | null> {
   const secret = permCacheSecret();
   if (!secret) return null;
@@ -145,12 +189,14 @@ export const getActiveImpersonation = cache(async function getActiveImpersonatio
 
 /** Throws when the browser is in a login-as session. Use before outbound / auth mutations. */
 export async function assertNotImpersonating(): Promise<void> {
+  await reconcileStaleImpersonation();
   const active = await getActiveImpersonation();
   if (active) throw new Error(IMPERSONATION_BLOCKED_MESSAGE);
 }
 
 /** Soft form for Result-returning helpers. */
 export async function impersonationBlockResult(): Promise<{ ok: false; error: string } | null> {
+  await reconcileStaleImpersonation();
   const active = await getActiveImpersonation();
   if (!active) return null;
   return { ok: false, error: IMPERSONATION_BLOCKED_MESSAGE };
@@ -168,6 +214,118 @@ export async function impersonationSatisfiesMfa(
 ): Promise<boolean> {
   const snap = await readImpersonationSnap(cookieValue, permCacheSecret(), userId);
   return snap != null;
+}
+
+async function restoreFromAuditRow(
+  admin: SupabaseClient,
+  row: AuditRow,
+  secret: string,
+  reason: EndReason,
+  expectedActorUid?: string,
+): Promise<ImpersonationResult> {
+  const supabase = await createClient();
+  // End only this browser's target session (local). Never global-sign-out the employee.
+  await signOutLocalSession(supabase);
+  await clearImpersonationCookies();
+
+  if (row.ended_at) {
+    return { ok: false, error: "That Log in as session already ended. Sign in again if needed." };
+  }
+
+  const actorUid = expectedActorUid ?? row.actor_auth_user_id;
+  const tokens = row.actor_session_cipher ? openActorSession(row.actor_session_cipher, secret) : null;
+
+  await admin
+    .from("staff_impersonation_sessions")
+    .update({
+      ended_at: new Date().toISOString(),
+      end_reason: tokens ? reason : "failed_restore",
+      actor_session_cipher: null,
+    })
+    .eq("id", row.id);
+
+  if (!tokens) {
+    return { ok: false, error: "Couldn't restore your account. Sign in again." };
+  }
+
+  const restoreClient = await createClient();
+  const { data: restored, error: restoreErr } = await restoreClient.auth.setSession({
+    access_token: tokens.access_token,
+    refresh_token: tokens.refresh_token,
+  });
+  if (restoreErr || !restored.session || restored.user?.id !== actorUid) {
+    await signOutLocalSession(restoreClient);
+    await admin.from("staff_impersonation_sessions").update({ end_reason: "failed_restore" }).eq("id", row.id);
+    return { ok: false, error: "Couldn't restore your account. Sign in again." };
+  }
+
+  await stampActorMfaProof(actorUid, secret);
+  return { ok: true };
+}
+
+/**
+ * If this browser is still the open audit row's target but the short snap is
+ * gone/expired/invalid, restore the admin (or local-sign-out). Never leave an
+ * unbannered employee session from a stale login-as.
+ */
+export async function reconcileStaleImpersonation(): Promise<ImpersonationResult | null> {
+  const secret = permCacheSecret();
+  if (!secret) return null;
+
+  let snapRaw: string | undefined;
+  let markRaw: string | undefined;
+  try {
+    const jar = await cookies();
+    snapRaw = jar.get(IMPERSONATION_COOKIE)?.value;
+    markRaw = jar.get(IMPERSONATION_MARK_COOKIE)?.value;
+  } catch {
+    return null;
+  }
+
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) {
+    if (snapRaw || markRaw) await clearImpersonationCookies();
+    return null;
+  }
+
+  const snap = await readImpersonationSnap(snapRaw, secret, user.id);
+  if (snap) return null; // healthy login-as
+
+  let admin: SupabaseClient;
+  try {
+    admin = createAdminClient();
+  } catch {
+    return null;
+  }
+
+  const mark = await readImpersonationMark(markRaw, secret, user.id);
+  if (!mark) {
+    // No browser-bound mark → treat as a normal session. Never restore admin
+    // tokens from an open audit row alone (that would hijack a real employee
+    // login on another device).
+    if (snapRaw) await clearImpersonationCookies();
+    return null;
+  }
+
+  const { data } = await admin
+    .from("staff_impersonation_sessions")
+    .select("id, actor_session_cipher, ended_at, actor_auth_user_id, target_auth_user_id")
+    .eq("id", mark.sid)
+    .maybeSingle();
+  const row = (data as AuditRow | null) ?? null;
+
+  if (!row || row.ended_at || row.target_auth_user_id !== user.id) {
+    await clearImpersonationCookies();
+    // Mark said we were in login-as, but the audit row is gone/wrong — do not
+    // keep acting as the employee without a banner. Local sign-out only.
+    await signOutLocalSession(supabase);
+    return { ok: false, error: "That Log in as session already ended. Sign in again." };
+  }
+
+  return restoreFromAuditRow(admin, row, secret, "expired", mark.actorUid);
 }
 
 export async function startImpersonation(targetEmployeeId: string): Promise<ImpersonationResult> {
@@ -193,6 +351,7 @@ export async function startImpersonation(targetEmployeeId: string): Promise<Impe
     return { ok: false, error: "Not authorized." };
   }
 
+  await reconcileStaleImpersonation();
   if (await getActiveImpersonation()) {
     return { ok: false, error: "You're already viewing as another employee. Return to your account first." };
   }
@@ -304,6 +463,20 @@ export async function startImpersonation(targetEmployeeId: string): Promise<Impe
   try {
     const jar = await cookies();
     jar.set(IMPERSONATION_COOKIE, await signImpersonationSnap(snap, secret), impersonationCookieOptions(IMPERSONATION_TTL_SEC));
+    jar.set(
+      IMPERSONATION_MARK_COOKIE,
+      await signImpersonationMark(
+        {
+          v: 1,
+          sid: snap.sid,
+          actorUid: snap.actorUid,
+          targetUid: snap.targetUid,
+          exp: Math.floor(Date.now() / 1000) + IMPERSONATION_MARK_TTL_SEC,
+        },
+        secret,
+      ),
+      impersonationCookieOptions(IMPERSONATION_MARK_TTL_SEC),
+    );
     // Ensure we did not leave an actor passkey/email proof that could confuse the gate.
     jar.set(MFA_EMAIL_COOKIE, "", cookieGone());
     jar.set(MFA_PASSKEY_COOKIE, "", cookieGone());
@@ -327,7 +500,10 @@ export async function endImpersonation(opts?: { reason?: "returned" | "signed_ou
   const jar = await cookies();
   const snap = await readImpersonationSnap(jar.get(IMPERSONATION_COOKIE)?.value, secret);
   if (!snap) {
-    await clearImpersonationCookie();
+    // Snap already expired — reconcile from mark / open audit row.
+    const reconciled = await reconcileStaleImpersonation();
+    if (reconciled) return reconciled;
+    await clearImpersonationCookies();
     return { ok: false, error: "You're not viewing as another employee." };
   }
 
@@ -344,71 +520,12 @@ export async function endImpersonation(opts?: { reason?: "returned" | "signed_ou
     .eq("id", snap.sid)
     .maybeSingle();
 
-  const supabase = await createClient();
-  const {
-    data: { user: current },
-  } = await supabase.auth.getUser();
-
-  // End only this browser's target session (local). Never global-sign-out the employee.
-  await signOutLocalSession(supabase);
-  await clearImpersonationCookie();
-
-  const reason = opts?.reason ?? "returned";
-  if (!row || row.ended_at) {
+  if (!row) {
+    await clearImpersonationCookies();
+    await signOutLocalSession(await createClient());
     return { ok: false, error: "That Log in as session already ended. Sign in again if needed." };
   }
-  if (current && current.id !== row.target_auth_user_id && current.id !== row.actor_auth_user_id) {
-    await admin
-      .from("staff_impersonation_sessions")
-      .update({ ended_at: new Date().toISOString(), end_reason: reason, actor_session_cipher: null })
-      .eq("id", row.id);
-    return { ok: false, error: "Couldn't restore your account from this browser." };
-  }
 
-  const tokens = row.actor_session_cipher ? openActorSession(row.actor_session_cipher as string, secret) : null;
-  await admin
-    .from("staff_impersonation_sessions")
-    .update({ ended_at: new Date().toISOString(), end_reason: reason, actor_session_cipher: null })
-    .eq("id", row.id);
-
-  if (!tokens) {
-    return { ok: false, error: "Couldn't restore your account. Sign in again." };
-  }
-
-  const restoreClient = await createClient();
-  const { data: restored, error: restoreErr } = await restoreClient.auth.setSession({
-    access_token: tokens.access_token,
-    refresh_token: tokens.refresh_token,
-  });
-  if (restoreErr || !restored.session || restored.user?.id !== snap.actorUid) {
-    await signOutLocalSession(restoreClient);
-    await admin
-      .from("staff_impersonation_sessions")
-      .update({ end_reason: "failed_restore" })
-      .eq("id", row.id);
-    return { ok: false, error: "Couldn't restore your account. Sign in again." };
-  }
-
-  // Admin already passed MFA before Log in as. Re-stamp a short user-bound
-  // proof so Exit does not bounce them through /2fa. Does not enroll factors
-  // or write a trusted device for anyone.
-  try {
-    const { MFA_PASSKEY_STEPUP_TTL_SEC, signMfaPasskeyStepUp } = await import("@/lib/passkeyStepUpCookie");
-    const jar = await cookies();
-    jar.set(
-      MFA_PASSKEY_COOKIE,
-      await signMfaPasskeyStepUp(
-        {
-          uid: snap.actorUid,
-          exp: Math.floor(Date.now() / 1000) + MFA_PASSKEY_STEPUP_TTL_SEC,
-        },
-        secret,
-      ),
-      impersonationCookieOptions(MFA_PASSKEY_STEPUP_TTL_SEC),
-    );
-    jar.set(PERM_COOKIE, "", cookieGone());
-  } catch {
-    // Restore already succeeded; a missing proof only means a /2fa prompt.
-  }
-  return { ok: true };
+  const reason = opts?.reason ?? "returned";
+  return restoreFromAuditRow(admin, row as AuditRow, secret, reason, snap.actorUid);
 }

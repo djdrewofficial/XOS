@@ -6,11 +6,17 @@ import { fileURLToPath } from "node:url";
 import {
   IMPERSONATION_BLOCKED_MESSAGE,
   IMPERSONATION_COOKIE,
+  IMPERSONATION_MARK_COOKIE,
+  IMPERSONATION_MARK_TTL_SEC,
+  IMPERSONATION_RECONCILE_PATH,
   IMPERSONATION_TTL_SEC,
   employeeDisplayLabel,
   impersonationAuditTag,
   loginAsUnavailableReason,
+  needsImpersonationReconcile,
+  readImpersonationMark,
   readImpersonationSnap,
+  signImpersonationMark,
   signImpersonationSnap,
   type ImpersonationSnap,
 } from "./impersonation.ts";
@@ -65,6 +71,53 @@ describe("impersonation pure helpers", () => {
     assert.equal(await readImpersonationSnap(expired, SECRET, snap.targetUid), null);
   });
 
+  it("uses a longer-lived mark so snap expiry still forces reconcile", async () => {
+    assert.ok(IMPERSONATION_MARK_TTL_SEC > IMPERSONATION_TTL_SEC);
+    const targetUid = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const mark = await signImpersonationMark(
+      {
+        v: 1,
+        sid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        actorUid: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        targetUid,
+        exp: Math.floor(Date.now() / 1000) + IMPERSONATION_MARK_TTL_SEC,
+      },
+      SECRET,
+    );
+    assert.equal((await readImpersonationMark(mark, SECRET, targetUid))?.targetUid, targetUid);
+    assert.equal(await needsImpersonationReconcile(undefined, mark, SECRET, targetUid), true);
+    const liveSnap = await signImpersonationSnap(
+      {
+        v: 1,
+        sid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        actorUid: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        targetUid,
+        actorEmpId: null,
+        targetEmpId: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+        actorLabel: "Admin",
+        targetLabel: "Field",
+        exp: Math.floor(Date.now() / 1000) + 60,
+      },
+      SECRET,
+    );
+    assert.equal(await needsImpersonationReconcile(liveSnap, mark, SECRET, targetUid), false);
+    const expiredSnap = await signImpersonationSnap(
+      {
+        v: 1,
+        sid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        actorUid: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        targetUid,
+        actorEmpId: null,
+        targetEmpId: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+        actorLabel: "Admin",
+        targetLabel: "Field",
+        exp: Math.floor(Date.now() / 1000) - 5,
+      },
+      SECRET,
+    );
+    assert.equal(await needsImpersonationReconcile(expiredSnap, mark, SECRET, targetUid), true);
+  });
+
   it("seals and opens the actor session tokens", () => {
     const sealed = sealActorSession(
       { access_token: "access-token-value", refresh_token: "refresh-token-value" },
@@ -83,6 +136,7 @@ describe("impersonation wiring", () => {
   const middleware = read("src/middleware.ts");
   const page = read("src/app/(app)/staff/employees/[id]/page.tsx");
   const layout = read("src/app/(app)/layout.tsx");
+  const reconcile = read("src/app/api/staff/impersonation/reconcile/route.ts");
 
   it("ships migration 00245 as service-role-only audit storage", () => {
     assert.match(mig, /create table if not exists public\.staff_impersonation_sessions/);
@@ -93,11 +147,15 @@ describe("impersonation wiring", () => {
     assert.match(mig, /end_reason in \('returned', 'replaced', 'expired', 'failed_restore', 'signed_out'\)/);
   });
 
-  it("gates Log in as with employees:edit + office, and mints via magiclink without trusted devices", () => {
+  it("gates Log in as with employees:edit + office, and mints via magiclink without emailing or trusted devices", () => {
     assert.match(server, /accessAtLeast\(me\.can\["employees"\]/);
     assert.match(server, /requireOffice\(me\)/);
     assert.match(server, /type:\s*"magiclink"/);
     assert.match(server, /verifyOtp\(\{\s*token_hash:\s*tokenHash,\s*type:\s*"magiclink"/);
+    assert.match(server, /hashed_token/);
+    assert.match(server, /does not email the employee/);
+    assert.doesNotMatch(server, /link\.properties\.action_link|action_link/);
+    assert.doesNotMatch(server, /Mailgun|sendDirectSms|processOutbox|processSmsOutbox/);
     assert.match(server, /signOut\(\{\s*scope:\s*"local"\s*\}\)/);
     assert.doesNotMatch(server, /rememberTrustedDevice/);
     assert.doesNotMatch(server, /TRUSTED_DEVICE_COOKIE/);
@@ -116,6 +174,20 @@ describe("impersonation wiring", () => {
     assert.doesNotMatch(edgeSafe, /node:crypto/);
     assert.doesNotMatch(middleware, /impersonationSeal/);
     assert.match(read("src/lib/impersonationSeal.ts"), /node:crypto/);
+  });
+
+  it("reconciles expired/missing snaps instead of leaving an unbannered employee session", () => {
+    assert.equal(IMPERSONATION_MARK_COOKIE, "xos_impersonation_mark");
+    assert.equal(IMPERSONATION_RECONCILE_PATH, "/api/staff/impersonation/reconcile");
+    assert.match(middleware, /needsImpersonationReconcile/);
+    assert.match(middleware, /IMPERSONATION_RECONCILE_PATH/);
+    assert.match(middleware, /staleLoginAs/);
+    assert.match(server, /reconcileStaleImpersonation/);
+    assert.match(server, /"expired"/);
+    assert.match(server, /Never restore admin\s*\n?\s*tokens from an open audit row alone|hijack a real employee/);
+    assert.match(layout, /reconcileStaleImpersonation/);
+    assert.match(reconcile, /runtime = "nodejs"/);
+    assert.match(reconcile, /reconcileStaleImpersonation/);
   });
 
   it("shows the button on the employee profile and a persistent banner in the app layout", () => {

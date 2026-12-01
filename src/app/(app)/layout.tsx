@@ -1,3 +1,4 @@
+import { redirect } from "next/navigation";
 import Sidebar from "@/components/Sidebar";
 import TopBar from "@/components/TopBar";
 import AutoCompleteControl from "@/components/AutoCompleteControl";
@@ -6,11 +7,25 @@ import ImpersonationBanner from "@/components/ImpersonationBanner";
 import { MobileNavProvider } from "@/components/MobileNav";
 import { createClient } from "@/lib/supabase/server";
 import { getMe } from "@/lib/auth";
-import { getActiveImpersonation } from "@/lib/impersonationServer";
+import { getActiveImpersonation, reconcileStaleImpersonation } from "@/lib/impersonationServer";
 
 export default async function AppLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
+  // Safety net: if the short snap is gone but this browser is still the open
+  // audit row's target, restore the admin before getMe/sidebar resolve. Never
+  // leave an unbannered employee session from a stale login-as.
+  const activeEarly = await getActiveImpersonation().catch(() => null);
+  if (!activeEarly) {
+    const reconciled = await reconcileStaleImpersonation().catch(() => null);
+    if (reconciled?.ok) {
+      redirect("/?impersonation=expired");
+    }
+    if (reconciled && !reconciled.ok) {
+      redirect("/login?impersonation=ended");
+    }
+  }
+
   const supabase = await createClient();
   const [{ data: cs }, me, impersonation] = await Promise.all([
     supabase

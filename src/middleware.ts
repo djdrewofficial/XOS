@@ -23,7 +23,13 @@ import { MFA_EMAIL_COOKIE, readMfaEmailStepUp, sessionIdFromAccessToken } from "
 import { MFA_PASSKEY_COOKIE, readMfaPasskeyStepUp } from "@/lib/passkeyStepUpCookie";
 import { TRUSTED_DEVICE_COOKIE } from "@/lib/trustedDevice";
 import { verifyTrustedDeviceCookie } from "@/lib/trustedDeviceVerify";
-import { IMPERSONATION_COOKIE, readImpersonationSnap } from "@/lib/impersonation";
+import {
+  IMPERSONATION_COOKIE,
+  IMPERSONATION_MARK_COOKIE,
+  IMPERSONATION_RECONCILE_PATH,
+  needsImpersonationReconcile,
+  readImpersonationSnap,
+} from "@/lib/impersonation";
 import { mobileResetResponseHeaders, sameHostRecoveryRedirect } from "@/lib/passwordResetPath";
 
 /** Supabase Auth "Send SMS" hook. Supabase's servers POST the phone OTP here
@@ -386,10 +392,27 @@ export async function middleware(request: NextRequest) {
       // A signed impersonation cookie bound to the target satisfies the gate
       // for this browser only — it does not write trusted devices or passkey
       // proofs for the employee, and does not weaken normal staff sign-in.
+      //
+      // If the short snap is gone/expired but the longer mark remains (or an
+      // open audit row will be found in Node), do NOT run the employee MFA
+      // gate — restore the admin via the reconcile route instead.
       const stepUpSecret = permCacheSecret();
-      const impersonating = Boolean(
-        await readImpersonationSnap(request.cookies.get(IMPERSONATION_COOKIE)?.value, stepUpSecret, user.id),
-      );
+      const snapCookie = request.cookies.get(IMPERSONATION_COOKIE)?.value;
+      const markCookie = request.cookies.get(IMPERSONATION_MARK_COOKIE)?.value;
+      const impersonating = Boolean(await readImpersonationSnap(snapCookie, stepUpSecret, user.id));
+      const staleLoginAs = !impersonating
+        ? await needsImpersonationReconcile(snapCookie, markCookie, stepUpSecret, user.id)
+        : false;
+      if (staleLoginAs && pathname !== IMPERSONATION_RECONCILE_PATH) {
+        const url = request.nextUrl.clone();
+        url.pathname = IMPERSONATION_RECONCILE_PATH;
+        url.search = "";
+        return finish(NextResponse.redirect(url));
+      }
+      if (staleLoginAs && pathname === IMPERSONATION_RECONCILE_PATH) {
+        // Let the Node route restore; skip employee MFA/enroll entirely.
+        return finish(response);
+      }
       let decision: ReturnType<typeof decideMfaGate> = "allow";
       if (!impersonating) {
         const aal = await aalPromise;

@@ -4,11 +4,18 @@
     (Node-only) and never loaded by Edge. */
 
 export const IMPERSONATION_COOKIE = "xos_impersonation";
-/** How long a login-as session may last before Exit is required. */
+/** Longer-lived companion so middleware can detect a stale login-as after the
+    short snap cookie expires (maxAge deletes the snap). Edge-safe Web Crypto. */
+export const IMPERSONATION_MARK_COOKIE = "xos_impersonation_mark";
+/** How long a login-as session may last before Exit / auto-restore is required. */
 export const IMPERSONATION_TTL_SEC = 2 * 60 * 60;
+/** Mark outlives the snap so expiry still routes back to the admin. */
+export const IMPERSONATION_MARK_TTL_SEC = 7 * 24 * 60 * 60;
 
 export const IMPERSONATION_BLOCKED_MESSAGE =
   "You're viewing XOS as another employee. Return to your account to send messages, contracts, or change login settings.";
+
+export const IMPERSONATION_RECONCILE_PATH = "/api/staff/impersonation/reconcile";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -22,6 +29,15 @@ export type ImpersonationSnap = {
   targetEmpId: string;
   actorLabel: string;
   targetLabel: string;
+  exp: number;
+};
+
+/** Survives snap expiry so we never leave an unbannered target session. */
+export type ImpersonationMark = {
+  v: 1;
+  sid: string;
+  actorUid: string;
+  targetUid: string;
   exp: number;
 };
 
@@ -143,4 +159,65 @@ export async function readImpersonationSnap(
   if (typeof snap.actorLabel !== "string" || typeof snap.targetLabel !== "string") return null;
   if (currentUserId && snap.targetUid !== currentUserId) return null;
   return snap;
+}
+
+export async function signImpersonationMark(mark: ImpersonationMark, secret: string): Promise<string> {
+  if (mark.v !== 1) throw new Error("bad impersonation mark");
+  if (!UUID.test(mark.sid) || !UUID.test(mark.actorUid) || !UUID.test(mark.targetUid)) {
+    throw new Error("bad impersonation mark");
+  }
+  if (!Number.isFinite(mark.exp)) throw new Error("bad impersonation mark");
+  const payload = bytesToB64url(new TextEncoder().encode(JSON.stringify(mark)));
+  const sig = await crypto.subtle.sign("HMAC", await hmacKey(secret), new TextEncoder().encode(payload));
+  return `${payload}.${bytesToB64url(new Uint8Array(sig))}`;
+}
+
+export async function readImpersonationMark(
+  token: string | undefined,
+  secret: string | undefined,
+  currentUserId?: string,
+): Promise<ImpersonationMark | null> {
+  if (!token || !secret || secret.length < 16) return null;
+  const dot = token.indexOf(".");
+  if (dot <= 0) return null;
+  const payload = token.slice(0, dot);
+  const sig = token.slice(dot + 1);
+  if (!payload || !sig) return null;
+  let ok = false;
+  try {
+    ok = await crypto.subtle.verify(
+      "HMAC",
+      await hmacKey(secret),
+      b64urlToBytes(sig) as BufferSource,
+      new TextEncoder().encode(payload),
+    );
+  } catch {
+    return null;
+  }
+  if (!ok) return null;
+  let mark: ImpersonationMark;
+  try {
+    mark = JSON.parse(new TextDecoder().decode(b64urlToBytes(payload))) as ImpersonationMark;
+  } catch {
+    return null;
+  }
+  if (mark.v !== 1) return null;
+  if (!UUID.test(mark.sid) || !UUID.test(mark.actorUid) || !UUID.test(mark.targetUid)) return null;
+  if (!Number.isFinite(mark.exp) || mark.exp * 1000 <= Date.now()) return null;
+  if (currentUserId && mark.targetUid !== currentUserId) return null;
+  return mark;
+}
+
+/** True when the short snap is gone/invalid but the browser still carries a
+    mark for this auth user — middleware must restore, not run employee MFA. */
+export async function needsImpersonationReconcile(
+  snapToken: string | undefined,
+  markToken: string | undefined,
+  secret: string | undefined,
+  currentUserId: string,
+): Promise<boolean> {
+  const snap = await readImpersonationSnap(snapToken, secret, currentUserId);
+  if (snap) return false;
+  const mark = await readImpersonationMark(markToken, secret, currentUserId);
+  return mark != null;
 }
