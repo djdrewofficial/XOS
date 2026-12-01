@@ -10,12 +10,11 @@ import {
   employeeDisplayLabel,
   impersonationAuditTag,
   loginAsUnavailableReason,
-  openActorSession,
   readImpersonationSnap,
-  sealActorSession,
   signImpersonationSnap,
   type ImpersonationSnap,
 } from "./impersonation.ts";
+import { openActorSession, sealActorSession } from "./impersonationSeal.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const read = (rel: string) => readFileSync(join(root, rel), "utf8");
@@ -112,6 +111,11 @@ describe("impersonation wiring", () => {
     assert.match(middleware, /readImpersonationSnap/);
     assert.match(middleware, /impersonating/);
     assert.match(middleware, /does not write trusted devices or passkey/);
+    // Edge middleware must not pull node:crypto (Netlify edge bundle fails).
+    const edgeSafe = read("src/lib/impersonation.ts");
+    assert.doesNotMatch(edgeSafe, /node:crypto/);
+    assert.doesNotMatch(middleware, /impersonationSeal/);
+    assert.match(read("src/lib/impersonationSeal.ts"), /node:crypto/);
   });
 
   it("shows the button on the employee profile and a persistent banner in the app layout", () => {

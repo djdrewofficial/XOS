@@ -1,8 +1,7 @@
-/** Pure helpers for staff "Log in as" (impersonation).
-    Cookie payload is HMAC-signed; actor session tokens are AES-GCM sealed in the
-    audit row (service_role). No employee password, passkey, or 2FA is involved. */
-
-import { createCipheriv, createDecipheriv, createHash, randomBytes, type CipherKey } from "node:crypto";
+/** Edge-safe helpers for staff "Log in as" (impersonation).
+    Cookie payload is HMAC-signed with Web Crypto so middleware can import this
+    module. Actor session tokens are AES-sealed in `impersonationSeal.ts`
+    (Node-only) and never loaded by Edge. */
 
 export const IMPERSONATION_COOKIE = "xos_impersonation";
 /** How long a login-as session may last before Exit is required. */
@@ -50,10 +49,6 @@ async function hmacKey(secret: string): Promise<CryptoKey> {
     "sign",
     "verify",
   ]);
-}
-
-function aesKey(secret: string): CipherKey {
-  return createHash("sha256").update(`xos-impersonation-v1:${secret}`).digest();
 }
 
 export function impersonationCookieOptions(maxAge: number) {
@@ -148,29 +143,4 @@ export async function readImpersonationSnap(
   if (typeof snap.actorLabel !== "string" || typeof snap.targetLabel !== "string") return null;
   if (currentUserId && snap.targetUid !== currentUserId) return null;
   return snap;
-}
-
-export function sealActorSession(tokens: ActorSessionTokens, secret: string): string {
-  if (!tokens.access_token || !tokens.refresh_token) throw new Error("missing tokens");
-  const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", aesKey(secret), iv);
-  const enc = Buffer.concat([cipher.update(JSON.stringify(tokens), "utf8"), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return `${iv.toString("base64")}.${tag.toString("base64")}.${enc.toString("base64")}`;
-}
-
-export function openActorSession(payload: string, secret: string): ActorSessionTokens | null {
-  try {
-    const [ivB, tagB, dataB] = String(payload ?? "").split(".");
-    if (!ivB || !tagB || !dataB) return null;
-    const decipher = createDecipheriv("aes-256-gcm", aesKey(secret), Buffer.from(ivB, "base64"));
-    decipher.setAuthTag(Buffer.from(tagB, "base64"));
-    const json = Buffer.concat([decipher.update(Buffer.from(dataB, "base64")), decipher.final()]).toString("utf8");
-    const parsed = JSON.parse(json) as ActorSessionTokens;
-    if (typeof parsed.access_token !== "string" || typeof parsed.refresh_token !== "string") return null;
-    if (!parsed.access_token || !parsed.refresh_token) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
 }

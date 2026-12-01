@@ -11,12 +11,11 @@ import {
   impersonationAuditTag,
   impersonationCookieOptions,
   loginAsUnavailableReason,
-  openActorSession,
   readImpersonationSnap,
-  sealActorSession,
   signImpersonationSnap,
   type ImpersonationSnap,
 } from "@/lib/impersonation";
+import { openActorSession, sealActorSession } from "@/lib/impersonationSeal";
 import { MFA_EMAIL_COOKIE } from "@/lib/mfaStepUpCookie";
 import { MFA_PASSKEY_COOKIE } from "@/lib/passkeyStepUpCookie";
 import { PERM_COOKIE, permCacheSecret } from "@/lib/permSnapshot";

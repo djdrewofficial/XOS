@@ -23,8 +23,7 @@ import { MFA_EMAIL_COOKIE, readMfaEmailStepUp, sessionIdFromAccessToken } from "
 import { MFA_PASSKEY_COOKIE, readMfaPasskeyStepUp } from "@/lib/passkeyStepUpCookie";
 import { TRUSTED_DEVICE_COOKIE } from "@/lib/trustedDevice";
 import { verifyTrustedDeviceCookie } from "@/lib/trustedDeviceVerify";
-import { IMPERSONATION_COOKIE } from "@/lib/impersonation";
-import { readImpersonationSnap } from "@/lib/impersonation";
+import { IMPERSONATION_COOKIE, readImpersonationSnap } from "@/lib/impersonation";
 import { mobileResetResponseHeaders, sameHostRecoveryRedirect } from "@/lib/passwordResetPath";
 
 /** Supabase Auth "Send SMS" hook. Supabase's servers POST the phone OTP here
