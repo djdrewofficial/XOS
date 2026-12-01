@@ -820,13 +820,13 @@ export async function applyStaffShiftTimesheetFix(input: {
     throw new Error("No times to apply.");
   }
 
-  // One transaction: replace only requested side(s); keep the other live punches.
+  // User-session client so SQL authz sees the office login (not service_role).
+  // Editor identity is taken inside the RPC from xos_current_employee_id().
   const { error } = await supabase.rpc("xos_apply_staff_shift_timesheet_fix", {
     p_staff_shift_id: staffShiftId,
     p_requested_check_in: requestedCheckIn,
     p_requested_check_out: requestedCheckOut,
     p_reason: reason,
-    p_editor_id: editorId,
   });
   if (error) throw new Error(error.message);
 

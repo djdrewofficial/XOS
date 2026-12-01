@@ -175,8 +175,13 @@ describe("migrations shape (not applied)", () => {
     assert.match(s47, /new\.checked_in_at := null/);
     assert.match(s47, /new\.checked_out_at := null/);
     assert.match(s47, /new\.location_missing := false/);
-    // TCR apply replaces only requested punch side
+    // TCR apply replaces only requested punch side; staff+office authz; no p_editor_id
     assert.match(s47, /xos_apply_staff_shift_timesheet_fix/);
+    assert.match(s47, /drop function if exists public\.xos_apply_staff_shift_timesheet_fix\(uuid, timestamptz, timestamptz, text, uuid\)/);
+    assert.match(s47, /xos_is_staff\(\)/);
+    assert.match(s47, /xos_current_employee_id\(\)/);
+    assert.match(s47, /Clock in must be before Clock out/);
+    assert.doesNotMatch(s47, /p_editor_id/);
 
     const s48 = readFileSync(join(process.cwd(), "supabase/migrations/00248_staff_own_pay_read.sql"), "utf8");
     assert.match(s48, /payroll_payables/);
@@ -212,6 +217,8 @@ describe("migrations shape (not applied)", () => {
     const clock = readFileSync(join(process.cwd(), "src/app/(app)/time-clock/actions.ts"), "utf8");
     assert.match(clock, /applyStaffShiftTimesheetFix/);
     assert.match(clock, /xos_apply_staff_shift_timesheet_fix/);
+    assert.doesNotMatch(clock, /p_editor_id/);
+    assert.match(clock, /createClient\(\)/);
     assert.match(clock, /staff_shift_id/);
     assert.match(clock, /Only open or submitted shifts can be approved/);
     assert.match(clock, /You can't approve your own shift/);

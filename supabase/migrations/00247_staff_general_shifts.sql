@@ -639,12 +639,19 @@ create trigger tcr_field_guard
 -- Approving only a new check-out must keep the live Clock in (and vice versa).
 -- Prefer update of the single live punch of that type; insert when missing.
 -- Multiple punches of one type: match the current shift stamp, else raise.
+-- Signature change: drop old 5-arg form (caller-supplied editor uuid).
+-- Revoke first (drop already clears grants; revoke is for partial re-runs).
+do $$ begin
+  revoke all on function public.xos_apply_staff_shift_timesheet_fix(uuid, timestamptz, timestamptz, text, uuid)
+    from public, anon, authenticated;
+exception when undefined_function then null; end $$;
+drop function if exists public.xos_apply_staff_shift_timesheet_fix(uuid, timestamptz, timestamptz, text, uuid);
+
 create or replace function public.xos_apply_staff_shift_timesheet_fix(
   p_staff_shift_id uuid,
   p_requested_check_in timestamptz,
   p_requested_check_out timestamptz,
-  p_reason text,
-  p_editor_id uuid
+  p_reason text
 )
 returns void
 language plpgsql
@@ -654,13 +661,24 @@ as $$
 declare
   shift record;
   reason text := nullif(btrim(coalesce(p_reason, '')), '');
+  editor_id uuid := public.xos_current_employee_id();
   punch_ids uuid[];
   target_id uuid;
   stamp timestamptz;
   after_row public.time_punches;
+  r record;
+  open_at timestamptz := null;
+  has_out boolean := false;
 begin
-  if auth.uid() is not null and not public.xos_sees_all_events() then
+  -- Clients/guests pass xos_sees_all_events(); require staff + office + signed-in.
+  -- No SQL payroll:edit helper exists — app already requireModule + requireOffice.
+  if auth.uid() is null
+     or not public.xos_is_staff()
+     or not public.xos_sees_all_events() then
     raise exception 'only office can apply timesheet fixes' using errcode = '42501';
+  end if;
+  if editor_id is null then
+    raise exception 'your login is not linked to an employee profile' using errcode = '42501';
   end if;
   if p_staff_shift_id is null then
     raise exception 'missing shift' using errcode = '22023';
@@ -715,13 +733,13 @@ begin
         punch_type, punched_at, location_missing, source, created_by
       ) values (
         p_staff_shift_id, null, null, shift.employee_id,
-        'in', p_requested_check_in, true, 'admin', p_editor_id
+        'in', p_requested_check_in, true, 'admin', editor_id
       )
       returning * into after_row;
       insert into public.time_punch_edits (
         punch_id, event_staff_id, staff_shift_id, action, before_row, after_row, reason, edited_by
       ) values (
-        after_row.id, null, p_staff_shift_id, 'insert', null, to_jsonb(after_row), reason, p_editor_id
+        after_row.id, null, p_staff_shift_id, 'insert', null, to_jsonb(after_row), reason, editor_id
       );
     elsif cardinality(punch_ids) = 1 then
       target_id := punch_ids[1];
@@ -764,13 +782,13 @@ begin
         punch_type, punched_at, location_missing, source, created_by
       ) values (
         p_staff_shift_id, null, null, shift.employee_id,
-        'out', p_requested_check_out, true, 'admin', p_editor_id
+        'out', p_requested_check_out, true, 'admin', editor_id
       )
       returning * into after_row;
       insert into public.time_punch_edits (
         punch_id, event_staff_id, staff_shift_id, action, before_row, after_row, reason, edited_by
       ) values (
-        after_row.id, null, p_staff_shift_id, 'insert', null, to_jsonb(after_row), reason, p_editor_id
+        after_row.id, null, p_staff_shift_id, 'insert', null, to_jsonb(after_row), reason, editor_id
       );
     elsif cardinality(punch_ids) = 1 then
       target_id := punch_ids[1];
@@ -798,12 +816,40 @@ begin
       where id = target_id;
     end if;
   end if;
+
+  -- Final sequence must pair In then Out (same order as xos_shift_punch_hours).
+  -- Only-In (still open) is allowed; Out with no In, Out-before-In, or leftover In after Out → roll back.
+  for r in
+    select punch_type, punched_at
+    from public.time_punches
+    where staff_shift_id = p_staff_shift_id and deleted_at is null
+    order by punched_at, case when punch_type = 'in' then 0 else 1 end
+  loop
+    if r.punch_type = 'out' then
+      has_out := true;
+      if open_at is null then
+        raise exception 'Clock in must be before Clock out' using errcode = '23514';
+      end if;
+      if r.punched_at < open_at then
+        raise exception 'Clock in must be before Clock out' using errcode = '23514';
+      end if;
+      open_at := null;
+    elsif r.punch_type = 'in' then
+      if open_at is not null then
+        raise exception 'Clock in must be before Clock out' using errcode = '23514';
+      end if;
+      open_at := r.punched_at;
+    end if;
+  end loop;
+  if has_out and open_at is not null then
+    raise exception 'Clock in must be before Clock out' using errcode = '23514';
+  end if;
 end;
 $$;
 
-revoke all on function public.xos_apply_staff_shift_timesheet_fix(uuid, timestamptz, timestamptz, text, uuid)
+revoke all on function public.xos_apply_staff_shift_timesheet_fix(uuid, timestamptz, timestamptz, text)
   from public, anon;
-grant execute on function public.xos_apply_staff_shift_timesheet_fix(uuid, timestamptz, timestamptz, text, uuid)
+grant execute on function public.xos_apply_staff_shift_timesheet_fix(uuid, timestamptz, timestamptz, text)
   to authenticated, service_role;
 
 comment on table public.work_types is
@@ -816,5 +862,5 @@ comment on function public.xos_employee_has_open_punch(uuid) is
   'True when employee has an unmatched live Clock in (event or general shift). Not executable by authenticated clients.';
 comment on function public.xos_tcr_field_guard() is
   'Field staff TCR inserts are forced to status=pending with no reviewer.';
-comment on function public.xos_apply_staff_shift_timesheet_fix(uuid, timestamptz, timestamptz, text, uuid) is
-  'Office TCR apply for general shifts: replace only requested punch side(s) in one transaction.';
+comment on function public.xos_apply_staff_shift_timesheet_fix(uuid, timestamptz, timestamptz, text) is
+  'Office TCR apply for general shifts: replace only requested punch side(s) in one transaction. Requires staff + sees_all_events; editor from xos_current_employee_id().';
