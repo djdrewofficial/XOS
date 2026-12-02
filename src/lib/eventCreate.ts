@@ -15,6 +15,13 @@ import { buildEventName, type NamingClient } from "@/lib/eventName";
 import { findOrCreateClient } from "@/lib/clients";
 import { assignAddonSections } from "@/lib/planning";
 
+import { resolvePackagePrice, autoPackagePriceOverride } from "@/lib/packagePricing";
+
+export type ApplyPackageSelectionOptions = {
+  /** When true, leave deposit_value untouched (e.g. approved payments already on the event). */
+  skipDeposit?: boolean;
+};
+
 // Resolve the package price for a date: Custom Date Range > weekday price > default.
 // Snapshot semantics (DJEP parity): applied when the package is selected; later
 // package-setting changes don't reprice saved events.
@@ -23,7 +30,8 @@ export async function applyPackageSelection(
   eventId: string,
   packageId: string,
   eventDate: string | null,
-  manualOverride: boolean
+  manualOverride: boolean,
+  options: ApplyPackageSelectionOptions = {},
 ) {
   const { data: pkg } = await supabase
     .from("packages")
@@ -32,39 +40,50 @@ export async function applyPackageSelection(
     .single();
   if (!pkg) return;
 
-  let effective = Number(pkg.default_price);
+  let ranges: { price: number; start_date: string; end_date: string; created_at?: string | null }[] = [];
   if (eventDate) {
-    const weekday = (pkg.weekday_prices as Record<string, number> | null) ?? {};
-    const [y, m, d] = eventDate.split("-").map(Number);
-    const dow = String(new Date(y, m - 1, d).getDay());
-    if (weekday[dow] !== undefined) effective = Number(weekday[dow]);
-
-    const { data: ranges } = await supabase
+    const { data } = await supabase
       .from("package_date_prices")
-      .select("price")
+      .select("price, start_date, end_date, created_at")
       .eq("package_id", packageId)
       .lte("start_date", eventDate)
       .gte("end_date", eventDate)
-      .order("created_at", { ascending: false })
-      .limit(1);
-    if (ranges && ranges.length) effective = Number(ranges[0].price);
+      .order("created_at", { ascending: false });
+    ranges = data ?? [];
   }
+  const effective = resolvePackagePrice(
+    {
+      default_price: pkg.default_price,
+      weekday_prices: pkg.weekday_prices as Record<string, number> | null,
+    },
+    eventDate,
+    ranges,
+  );
 
   const updates: Record<string, unknown> = {};
   if (!manualOverride) {
-    updates.package_price_override = effective !== Number(pkg.default_price) ? effective : null;
+    updates.package_price_override = autoPackagePriceOverride(
+      {
+        default_price: pkg.default_price,
+        weekday_prices: pkg.weekday_prices as Record<string, number> | null,
+      },
+      eventDate,
+      ranges,
+    );
   }
-  // default the deposit if none set yet
-  const { data: ev } = await supabase
-    .from("events")
-    .select("deposit_value")
-    .eq("id", eventId)
-    .single();
-  if (ev && Number(ev.deposit_value) === 0) {
-    if (pkg.deposit_pct != null && Number(pkg.deposit_pct) > 0) {
-      updates.deposit_value = Math.round(effective * Number(pkg.deposit_pct)) / 100;
-    } else if (Number(pkg.deposit_value) > 0) {
-      updates.deposit_value = Number(pkg.deposit_value);
+  // default the deposit if none set yet (unless caller asked to leave it)
+  if (!options.skipDeposit) {
+    const { data: ev } = await supabase
+      .from("events")
+      .select("deposit_value")
+      .eq("id", eventId)
+      .single();
+    if (ev && Number(ev.deposit_value) === 0) {
+      if (pkg.deposit_pct != null && Number(pkg.deposit_pct) > 0) {
+        updates.deposit_value = Math.round(effective * Number(pkg.deposit_pct)) / 100;
+      } else if (Number(pkg.deposit_value) > 0) {
+        updates.deposit_value = Number(pkg.deposit_value);
+      }
     }
   }
   if (Object.keys(updates).length) {

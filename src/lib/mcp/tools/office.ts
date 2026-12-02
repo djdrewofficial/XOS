@@ -744,10 +744,19 @@ export const officeTools: LiveTool[] = [
       if (!current) throw new Error("Event not found.");
       const sentOverride = typeof args.package_price_override === "number";
       const overtimeHourlyProvided = "overtime_hourly" in args;
+      const nextPackageId = "package_id" in args ? s(args, "package_id") : (current.package_id as string | null);
+      const packageChanged = nextPackageId !== (current.package_id as string | null);
+      // On package change, do not keep a stale override unless a new custom price was sent.
+      const overrideSubmitted = sentOverride;
+      const packagePriceOverride = sentOverride
+        ? (args.package_price_override as number)
+        : packageChanged
+          ? null
+          : (current.package_price_override as number | null);
       await updateEventFinancialsRecord(admin, id, {
-        packageId: "package_id" in args ? s(args, "package_id") : (current.package_id as string | null),
-        packagePriceOverride: sentOverride ? (args.package_price_override as number) : (current.package_price_override as number | null),
-        overrideSubmitted: sentOverride || current.package_price_override != null,
+        packageId: nextPackageId,
+        packagePriceOverride,
+        overrideSubmitted: overrideSubmitted || (!packageChanged && current.package_price_override != null),
         deposit: "deposit_value" in args ? n(args, "deposit_value") : Number(current.deposit_value ?? 0),
         overtime: "overtime_fee" in args ? n(args, "overtime_fee") : Number(current.overtime_fee ?? 0),
         travel: "travel_fee" in args ? n(args, "travel_fee") : Number(current.travel_fee ?? 0),
@@ -760,7 +769,7 @@ export const officeTools: LiveTool[] = [
             : n(args, "overtime_hourly")
           : undefined,
       });
-      const pkgId = ("package_id" in args ? s(args, "package_id") : (current.package_id as string | null)) ?? null;
+      const pkgId = nextPackageId ?? null;
       const [{ data: after }, pkgRes] = await Promise.all([
         admin.from("events").select("overtime_hourly, package_id").eq("id", id).maybeSingle(),
         pkgId

@@ -57,6 +57,7 @@ import {
 } from "../actions";
 import { generateDocument, setDocumentVisibility } from "@/app/(app)/documents/actions";
 import InlineEditCard from "@/components/InlineEditCard";
+import ChangePackageDialog from "@/components/ChangePackageDialog";
 import { effectiveOvertimeHourly } from "@/lib/eventFinancials";
 import EventFilesSection from "@/components/EventFilesSection";
 import SpotifyExport from "@/components/SpotifyExport";
@@ -715,8 +716,13 @@ export default async function EventDetailPage({
   let commsTagGroups: { group: string; tags: string[] }[] = [];
   let commsSocial = { facebook: "", instagram: "", tiktok: "", youtube: "" };
   let canEditComms = false;
+  let canEditEvents = false;
+  if (want("comms") || want("financials")) {
+    const access = await moduleAccess("events", supabase);
+    if (want("comms")) canEditComms = access === "edit";
+    if (want("financials")) canEditEvents = access === "edit";
+  }
   if (want("comms")) {
-    canEditComms = (await moduleAccess("events", supabase)) === "edit";
     const activeTemplates = ((schedTemplates ?? []) as TemplateRow[])
       .map(mapTemplate)
       .filter((row): row is ScheduleTemplate => row != null);
@@ -1600,28 +1606,29 @@ export default async function EventDetailPage({
 
           <h3 className="label-xs mt-5">Add An Add-On</h3>
           <AddonPicker catalog={addonCatalog ?? []} action={addEventAddon.bind(null, id)} />
+
+          {canEditEvents && (
+            <ChangePackageDialog
+              eventId={id}
+              currentPackageId={event.package_id}
+              packages={(packagesList ?? []).map((p) => ({
+                id: p.id,
+                name: p.name,
+                default_price: (p as { default_price?: number }).default_price,
+              }))}
+            />
+          )}
         </div>
 
         <div className="card p-5">
           <h2 className="card-title">Fee Summary Report</h2>
+          <p className="mb-3 text-xs text-zinc-500">
+            To switch packages (upgrades / replacements), use <span className="font-semibold text-zinc-700 dark:text-zinc-300">Change package</span> on the Package &amp; Add-Ons card. Edit Fees adjusts price override, deposit, and other fees for the current package only.
+          </p>
           <InlineEditCard
             save={updateEventFinancials.bind(null, id)}
             editLabel="Edit Fees"
             fields={[
-              {
-                name: "package_id",
-                label: "Package",
-                type: "select",
-                value: event.package_id,
-                span2: true,
-                options: [
-                  { value: "", label: "— No package —" },
-                  ...(packagesList ?? []).map((p) => ({
-                    value: p.id,
-                    label: `${p.name}${(p as { default_price?: number }).default_price != null ? ` — ${money(Number((p as { default_price?: number }).default_price))}` : ""}`,
-                  })),
-                ],
-              },
               { name: "package_price_override", label: "Package Price Override ($)", type: "number", step: "0.01", value: event.package_price_override, placeholder: "blank = default" },
               { name: "deposit_value", label: "Deposit ($)", type: "number", step: "0.01", value: event.deposit_value },
               {

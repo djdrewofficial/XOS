@@ -29,6 +29,7 @@ import {
 } from "@/lib/paymentOps";
 import { archiveEventRecord, assertEventDeletable, unarchiveEventRecord } from "@/lib/eventLifecycle";
 import { updateEventFinancialsRecord } from "@/lib/eventFinancials";
+import { changeEventPackage, previewPackageChange } from "@/lib/changePackage";
 import { dispatchNotification } from "@/lib/notify";
 import { findOrCreateClient } from "@/lib/clients";
 import { reseedEventPlanning, assignAddonSections } from "@/lib/planning";
@@ -1301,11 +1302,16 @@ export async function updateEventFinancials(eventId: string, formData: FormData)
   await requireModule("events", "edit", { mode: "throw" });
   await officeOnly();
   const supabase = await createClient();
+  // Package changes belong on Change Package. Edit Fees may still submit the
+  // current package_id (hidden) so we never treat a pre-filled override as a
+  // new custom price when the package id itself did not change via this form.
   const overrideSubmitted = clean(formData.get("package_price_override")) != null;
   const overtimeHourlyRaw = clean(formData.get("overtime_hourly"));
   const nn = (name: string) => Math.max(0, num(formData.get(name)));
+  const { data: current } = await supabase.from("events").select("package_id").eq("id", eventId).maybeSingle();
+  const submittedPackageId = clean(formData.get("package_id")) ?? current?.package_id ?? null;
   await updateEventFinancialsRecord(supabase, eventId, {
-    packageId: clean(formData.get("package_id")),
+    packageId: submittedPackageId,
     packagePriceOverride: overrideSubmitted ? nn("package_price_override") : null,
     overrideSubmitted,
     deposit: nn("deposit_value"),
@@ -1317,6 +1323,54 @@ export async function updateEventFinancials(eventId: string, formData: FormData)
     overtimeHourly: overtimeHourlyRaw != null ? nn("overtime_hourly") : null,
   });
   revalidateMoney(eventId);
+}
+
+/** Preview old vs new package pricing + removable defaults for the Change Package dialog. */
+export async function previewEventPackageChange(eventId: string, newPackageId: string) {
+  await requireModule("events", "edit", { mode: "throw" });
+  await officeOnly();
+  const supabase = await createClient();
+  return previewPackageChange(supabase, eventId, newPackageId);
+}
+
+/** Confirmed Change Package from the Package & Add-Ons card. */
+export async function changeEventPackageAction(
+  eventId: string,
+  input: {
+    newPackageId: string;
+    customPrice?: number | null;
+    removeEventAddonIds: string[];
+    removeEventEquipmentIds: string[];
+  },
+): Promise<
+  | { ok: true; agreementNotice: boolean; agreementLabels: string[]; message: string }
+  | { ok: false; error: string }
+> {
+  await requireModule("events", "edit", { mode: "throw" });
+  await officeOnly();
+  const supabase = await createClient();
+  try {
+    const result = await changeEventPackage(supabase, {
+      eventId,
+      newPackageId: input.newPackageId,
+      customPrice: input.customPrice ?? null,
+      removeEventAddonIds: input.removeEventAddonIds,
+      removeEventEquipmentIds: input.removeEventEquipmentIds,
+      actor: await actorName(supabase),
+    });
+    revalidateMoney(eventId);
+    const message = result.hasSignedOrSentAgreement
+      ? `Package changed to ${result.newPackageName}. A new Booking Agreement or addendum must be generated and sent — signed documents were not changed.`
+      : `Package changed to ${result.newPackageName}.`;
+    return {
+      ok: true,
+      agreementNotice: result.hasSignedOrSentAgreement,
+      agreementLabels: result.agreementLabels,
+      message,
+    };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : "Could not change the package." };
+  }
 }
 
 export async function updateBookingInfo(eventId: string, formData: FormData) {
