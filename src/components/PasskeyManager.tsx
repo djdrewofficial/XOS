@@ -2,9 +2,11 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { useLocale, useTranslations } from "next-intl";
 import { removePasskey, renamePasskey } from "@/app/(app)/account/passkeyActions";
 import { registerPasskey } from "@/lib/passkeyBrowser";
 import type { PasskeySummary } from "@/lib/passkey";
+import { bcp47 } from "@/lib/locale";
 
 export default function PasskeyManager({
   ready,
@@ -14,6 +16,7 @@ export default function PasskeyManager({
   passkeys: PasskeySummary[];
 }) {
   const router = useRouter();
+  const t = useTranslations("passkeys");
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -34,7 +37,7 @@ export default function PasskeyManager({
   if (!ready) {
     return (
       <div className="rounded-lg border border-amber-300/70 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100">
-        <p className="mb-1 font-semibold">One-time setup needed</p>
+        <p className="mb-1 font-semibold">{t("setupNeeded")}</p>
         <p>
           Run migration{" "}
           <code className="rounded bg-black/5 px-1.5 py-0.5 dark:bg-white/10">supabase/migrations/00210_staff_passkeys.sql</code>{" "}
@@ -47,11 +50,10 @@ export default function PasskeyManager({
   return (
     <div className="space-y-4">
       <p className="text-sm text-zinc-600 dark:text-zinc-400">
-        A passkey signs you in with Face ID, Touch ID, a device PIN, or a passkey saved in 1Password or iCloud
-        Keychain. That sign-in is complete on its own. Password and a verification code still work too.
+        {t("intro")}
       </p>
       {passkeys.length === 0 ? (
-        <p className="text-sm text-zinc-500">No passkeys yet.</p>
+        <p className="text-sm text-zinc-500">{t("none")}</p>
       ) : (
         <ul className="space-y-3">
           {passkeys.map((passkey) => (
@@ -67,18 +69,18 @@ export default function PasskeyManager({
       )}
       <div className="space-y-2 border-t border-zinc-200 pt-4 dark:border-white/[0.08]">
         <label className="label-xs" htmlFor="passkey-name">
-          Name for a new passkey
+          {t("nameLabel")}
         </label>
         <input
           id="passkey-name"
           value={name}
           onChange={(e) => setName(e.target.value)}
           className="input w-full max-w-xs"
-          placeholder="Drew's iPhone"
+          placeholder={t("namePlaceholder")}
           maxLength={80}
         />
         <button type="button" onClick={add} disabled={busy} className="btn-primary px-5 py-2 text-sm disabled:opacity-50">
-          {busy ? "Waiting for the passkey…" : "Add a passkey"}
+          {busy ? t("waiting") : t("add")}
         </button>
       </div>
       {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
@@ -95,6 +97,9 @@ function PasskeyRow({
   onChanged: () => void;
   onError: (message: string | null) => void;
 }) {
+  const t = useTranslations("passkeys");
+  const tCommon = useTranslations("common");
+  const locale = useLocale();
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(passkey.name);
   const [busy, setBusy] = useState(false);
@@ -130,7 +135,7 @@ function PasskeyRow({
         <div className="flex flex-wrap items-center gap-2">
           <input value={name} onChange={(e) => setName(e.target.value)} className="input max-w-xs" maxLength={80} />
           <button type="button" onClick={save} disabled={busy || !name.trim()} className="btn-primary px-3 py-1.5 text-xs disabled:opacity-50">
-            {busy ? "Saving…" : "Save name"}
+            {busy ? tCommon("saving") : t("saveName")}
           </button>
           <button
             type="button"
@@ -140,7 +145,7 @@ function PasskeyRow({
             }}
             className="btn-ghost px-3 py-1.5 text-xs"
           >
-            Cancel
+            {tCommon("cancel")}
           </button>
         </div>
       ) : (
@@ -148,13 +153,16 @@ function PasskeyRow({
           <div>
             <p className="text-sm font-semibold text-zinc-800 dark:text-zinc-100">{passkey.name}</p>
             <p className="text-xs text-zinc-500">
-              {passkey.backedUp ? "Synced" : "This device"} · Added {formatWhen(passkey.createdAt)} · Last used{" "}
-              {passkey.lastUsedAt ? formatWhen(passkey.lastUsedAt) : "not yet"}
+              {t("meta", {
+                where: passkey.backedUp ? t("synced") : t("thisDevice"),
+                added: formatWhen(passkey.createdAt, locale),
+                lastUsed: passkey.lastUsedAt ? formatWhen(passkey.lastUsedAt, locale) : t("notYet"),
+              })}
             </p>
           </div>
           <div className="flex gap-2">
             <button type="button" onClick={() => setEditing(true)} className="btn-ghost px-3 py-1.5 text-xs">
-              Rename
+              {t("rename")}
             </button>
             <button
               type="button"
@@ -162,7 +170,7 @@ function PasskeyRow({
               disabled={busy}
               className="btn-ghost px-3 py-1.5 text-xs text-red-600 disabled:opacity-50 dark:text-red-400"
             >
-              {busy ? "Removing…" : "Remove"}
+              {busy ? t("removing") : t("remove")}
             </button>
           </div>
         </div>
@@ -171,10 +179,10 @@ function PasskeyRow({
   );
 }
 
-function formatWhen(iso: string): string {
+function formatWhen(iso: string, locale: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
-  return new Intl.DateTimeFormat("en-US", {
+  return new Intl.DateTimeFormat(bcp47(locale), {
     month: "short",
     day: "numeric",
     year: "numeric",

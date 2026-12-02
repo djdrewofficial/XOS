@@ -3,6 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { sendBrandedEmail } from "@/lib/mailgun";
 import { bcp47, type AppLocale } from "@/lib/locale";
 import { tMsg } from "@/lib/i18nMessages";
+import { withPreferredLanguageFallback } from "@/lib/preferredLanguageColumn";
 
 /* Personalized daily briefing, one email per staff member: their upcoming events.
    Who gets it and how often is set in Settings → Daily Briefing (staff_briefing_prefs).
@@ -110,14 +111,27 @@ export async function previewStaffBriefings(
     .eq("enabled", true);
   const prefs = (prefsRaw ?? []) as Pref[];
   if (prefs.length === 0) return [];
-  const { data: empsRaw } = await admin
-    .from("employees")
-    .select("id,first_name,last_name,stage_name,email,is_active,preferred_language")
-    .in(
-      "id",
-      prefs.map((p) => p.employee_id),
-    );
-  const empById = new Map<string, Emp>((empsRaw ?? []).map((e) => [e.id as string, e as Emp]));
+  const empRes = await withPreferredLanguageFallback<Emp>({
+    withLang: () =>
+      admin
+        .from("employees")
+        .select("id,first_name,last_name,stage_name,email,is_active,preferred_language")
+        .in(
+          "id",
+          prefs.map((p) => p.employee_id),
+        ),
+    withoutLang: () =>
+      admin
+        .from("employees")
+        .select("id,first_name,last_name,stage_name,email,is_active")
+        .in(
+          "id",
+          prefs.map((p) => p.employee_id),
+        ),
+  });
+  const empById = new Map<string, Emp>(
+    ((empRes.data as Emp[] | null) ?? []).map((e) => [e.id as string, e as Emp]),
+  );
   const due = prefs.filter((p) => {
     const e = empById.get(p.employee_id);
     return e && e.is_active && e.email && isDue(p.frequency, p.last_sent_on, today, dow);
@@ -178,14 +192,27 @@ export async function sendStaffBriefings(admin: SupabaseClient): Promise<{ sent:
   const prefs = (prefsRaw ?? []) as Pref[];
   if (prefs.length === 0) return { sent: 0 };
 
-  const { data: empsRaw } = await admin
-    .from("employees")
-    .select("id,first_name,last_name,stage_name,email,is_active,preferred_language")
-    .in(
-      "id",
-      prefs.map((p) => p.employee_id),
-    );
-  const empById = new Map<string, Emp>((empsRaw ?? []).map((e) => [e.id as string, e as Emp]));
+  const empRes = await withPreferredLanguageFallback<Emp>({
+    withLang: () =>
+      admin
+        .from("employees")
+        .select("id,first_name,last_name,stage_name,email,is_active,preferred_language")
+        .in(
+          "id",
+          prefs.map((p) => p.employee_id),
+        ),
+    withoutLang: () =>
+      admin
+        .from("employees")
+        .select("id,first_name,last_name,stage_name,email,is_active")
+        .in(
+          "id",
+          prefs.map((p) => p.employee_id),
+        ),
+  });
+  const empById = new Map<string, Emp>(
+    ((empRes.data as Emp[] | null) ?? []).map((e) => [e.id as string, e as Emp]),
+  );
 
   const due = prefs.filter((p) => {
     const e = empById.get(p.employee_id);

@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { notificationCopy } from "@/lib/i18nMessages";
 import type { AppLocale } from "@/lib/locale";
+import { withPreferredLanguageFallback } from "@/lib/preferredLanguageColumn";
 
 /* Unified notification dispatcher — the single fan-out for the Notification
    System (migration 00126). Given a notification type + context, it:
@@ -105,12 +106,21 @@ async function dispatchInner(supabase: SupabaseClient, typeKey: string, ctx: Not
   // Static-role audiences → all active employees of that tier.
   if (staticRoles.length) {
     const tiers = staticRoles.map((r) => r.audience);
-    const { data: emps } = await supabase
-      .from("employees")
-      .select("id, email, phone, permission_tier, preferred_language")
-      .in("permission_tier", tiers)
-      .eq("is_active", true);
-    for (const emp of (emps ?? []) as EmployeeLite[]) {
+    const empRes = await withPreferredLanguageFallback<EmployeeLite>({
+      withLang: () =>
+        supabase
+          .from("employees")
+          .select("id, email, phone, permission_tier, preferred_language")
+          .in("permission_tier", tiers)
+          .eq("is_active", true),
+      withoutLang: () =>
+        supabase
+          .from("employees")
+          .select("id, email, phone, permission_tier")
+          .in("permission_tier", tiers)
+          .eq("is_active", true),
+    });
+    for (const emp of (empRes.data as EmployeeLite[] | null) ?? []) {
       const r = staticRoles.find((x) => x.audience === emp.permission_tier);
       if (r) mergeRecipient(perEmployee, emp, r);
     }
@@ -126,11 +136,21 @@ async function dispatchInner(supabase: SupabaseClient, typeKey: string, ctx: Not
     }
     const asRow = eventRoleRows.find((r) => r.audience === "event_assigned_staff");
     if (asRow) {
-      const { data: staff } = await supabase
-        .from("event_staff")
-        .select("employee:employees!event_staff_employee_id_fkey(id, email, phone, permission_tier, preferred_language)")
-        .eq("event_id", ctx.eventId);
-      for (const s of (staff ?? []) as unknown as { employee: EmployeeLite | null }[]) {
+      const staffRes = await withPreferredLanguageFallback<{ employee: EmployeeLite | null }>({
+        withLang: () =>
+          supabase
+            .from("event_staff")
+            .select(
+              "employee:employees!event_staff_employee_id_fkey(id, email, phone, permission_tier, preferred_language)",
+            )
+            .eq("event_id", ctx.eventId!),
+        withoutLang: () =>
+          supabase
+            .from("event_staff")
+            .select("employee:employees!event_staff_employee_id_fkey(id, email, phone, permission_tier)")
+            .eq("event_id", ctx.eventId!),
+      });
+      for (const s of (staffRes.data as { employee: EmployeeLite | null }[] | null) ?? []) {
         if (s.employee) mergeRecipient(perEmployee, s.employee, asRow);
       }
     }
@@ -319,20 +339,39 @@ function mergeRecipient(
 }
 
 async function fetchEmployee(supabase: SupabaseClient, id: string): Promise<EmployeeLite | null> {
-  const { data } = await supabase
-    .from("employees")
-    .select("id, email, phone, permission_tier, preferred_language")
-    .eq("id", id)
-    .eq("is_active", true)
-    .maybeSingle();
-  return (data as EmployeeLite | null) ?? null;
+  const res = await withPreferredLanguageFallback<EmployeeLite>({
+    withLang: () =>
+      supabase
+        .from("employees")
+        .select("id, email, phone, permission_tier, preferred_language")
+        .eq("id", id)
+        .eq("is_active", true)
+        .maybeSingle(),
+    withoutLang: () =>
+      supabase
+        .from("employees")
+        .select("id, email, phone, permission_tier")
+        .eq("id", id)
+        .eq("is_active", true)
+        .maybeSingle(),
+  });
+  return (res.data as EmployeeLite | null) ?? null;
+}
+
+/** Legacy notification_types seeds used &lt;client_full_name&gt;; render_merge_tags only has &lt;client_name&gt;. */
+function normalizeStaffTpl(tpl: string): string {
+  return tpl.replaceAll("<client_full_name>", "<client_name>");
 }
 
 async function render(supabase: SupabaseClient, eventId: string | null | undefined, tpl: string | null): Promise<string | null> {
   if (!tpl) return null;
-  if (!eventId) return tpl;
-  const { data, error } = await supabase.rpc("render_merge_tags", { p_event_id: eventId, p_template: tpl });
-  if (error || typeof data !== "string") return tpl;
+  const normalized = normalizeStaffTpl(tpl);
+  if (!eventId) return normalized;
+  const { data, error } = await supabase.rpc("render_merge_tags", {
+    p_event_id: eventId,
+    p_template: normalized,
+  });
+  if (error || typeof data !== "string") return normalized;
   return data;
 }
 

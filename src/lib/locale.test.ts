@@ -18,6 +18,11 @@ import { money } from "./types.ts";
 import { formatNyDateLong, formatClockTime, formatHm, refuseSecondOpenClockIn } from "./staffHome.ts";
 import { formatScheduleDate, formatScheduleTime, buildScheduleEmail, buildScheduleSms } from "./staffSchedule.ts";
 import { formatStatusLabel, monthLabel } from "./myHours.ts";
+import {
+  isMissingPreferredLanguageError,
+  preferredLanguageFromRow,
+  withPreferredLanguageFallback,
+} from "./preferredLanguageColumn.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const read = (rel: string) => readFileSync(join(root, rel), "utf8");
@@ -148,10 +153,83 @@ describe("Log in as cannot change language", () => {
     assert.ok(general.indexOf("assertNotImpersonating") < general.indexOf(".update({"));
   });
 
+  it("rejects invalid preferred_language instead of silently defaulting to en", () => {
+    const account = read("src/app/(app)/account/actions.ts");
+    const admin = read("src/app/(app)/staff/employees/actions.ts");
+    assert.match(account, /Invalid language/);
+    assert.match(admin, /Invalid language/);
+    assert.doesNotMatch(
+      account.slice(account.indexOf("export async function updateMyProfile")).slice(0, 800),
+      /isAppLocale\(langRaw\) \? langRaw : "en"/,
+    );
+  });
+
   it("migration 00250 adds preferred_language with en|es check", () => {
     const sql = read("supabase/migrations/00250_employee_preferred_language.sql");
     assert.match(sql, /preferred_language/);
     assert.match(sql, /check \(preferred_language in \('en', 'es'\)\)/);
     assert.match(sql, /default 'en'/);
+  });
+});
+
+describe("merge tags + deploy-order safety", () => {
+  it("notification catalogs use <client_name>, never <client_full_name>", () => {
+    const en = read("messages/en.json");
+    const es = read("messages/es.json");
+    assert.doesNotMatch(en, /client_full_name/);
+    assert.doesNotMatch(es, /client_full_name/);
+    assert.match(en, /<client_name>/);
+    assert.match(es, /<client_name>/);
+    const notify = read("src/lib/notify.ts");
+    assert.match(notify, /client_full_name/);
+    assert.match(notify, /normalizeStaffTpl|replaceAll\("<client_full_name>"/);
+  });
+
+  it("auth and outbound loaders fall back when preferred_language column is missing", async () => {
+    assert.equal(
+      isMissingPreferredLanguageError({
+        code: "42703",
+        message: "column employees.preferred_language does not exist",
+      }),
+      true,
+    );
+    assert.equal(isMissingPreferredLanguageError({ message: "JWT expired" }), false);
+    assert.equal(preferredLanguageFromRow({ preferred_language: "es" }), "es");
+    assert.equal(preferredLanguageFromRow({}), "en");
+    assert.equal(preferredLanguageFromRow(null), "en");
+
+    const missing = await withPreferredLanguageFallback<{ id: string; preferred_language?: string }>({
+      withLang: async () => ({
+        data: null,
+        error: { message: "Could not find the 'preferred_language' column of 'employees' in the schema cache" },
+      }),
+      withoutLang: async () => ({ data: { id: "e1" }, error: null }),
+    });
+    assert.equal(missing.usedFallback, true);
+    assert.equal(missing.error, null);
+    assert.equal((missing.data as { preferred_language?: string })?.preferred_language, "en");
+
+    const auth = read("src/lib/auth.ts");
+    assert.match(auth, /withPreferredLanguageFallback/);
+    assert.match(read("src/lib/notify.ts"), /withPreferredLanguageFallback/);
+    assert.match(read("src/lib/staffScheduleSend.ts"), /withPreferredLanguageFallback/);
+    assert.match(read("src/lib/staffBriefing.ts"), /withPreferredLanguageFallback/);
+  });
+
+  it("locale cookie helper is server-only and login syncs from employee preference", () => {
+    const cookie = read("src/lib/localeCookie.ts");
+    assert.match(cookie, /server-only/);
+    assert.doesNotMatch(cookie, /"use server"/);
+    assert.match(cookie, /writeLocaleCookie/);
+    const sync = read("src/app/(app)/account/localeActions.ts");
+    assert.match(sync, /syncMyLocaleCookie/);
+    assert.match(sync, /getMe/);
+    assert.match(sync, /writeLocaleCookie/);
+    assert.match(sync, /preferredLanguage/);
+    // Must not take a client-supplied language / FormData.
+    assert.doesNotMatch(sync, /formData|FormData/);
+    assert.doesNotMatch(sync, /syncMyLocaleCookie\([^)]+/);
+    assert.match(read("src/app/login/page.tsx"), /syncMyLocaleCookie/);
+    assert.match(read("src/app/2fa/page.tsx"), /syncMyLocaleCookie/);
   });
 });

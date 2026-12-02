@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getMe } from "@/lib/auth";
+import { tMsg } from "@/lib/i18nMessages";
 import { eventSource } from "@/lib/eventSource";
 
 function clean(v: FormDataEntryValue | null): string | null {
@@ -34,8 +35,9 @@ export async function submitReceipt(formData: FormData) {
 
   const supabase = await createClient();
   const me = await getMe(supabase);
+  const locale = me?.preferredLanguage ?? "en";
   if (!me || me.accountType !== "staff" || !me.employeeId) {
-    throw new Error("Not authorized.");
+    throw new Error(tMsg(locale, "common.notAuthorized"));
   }
 
   const amount = num(formData.get("amount"));
@@ -45,10 +47,10 @@ export async function submitReceipt(formData: FormData) {
   const eventId = clean(formData.get("event_id"));
   const file = formData.get("receipt") as File | null;
 
-  if (!file || file.size === 0) throw new Error("Attach a receipt photo or file.");
-  if (amount <= 0) throw new Error("Enter an amount greater than zero.");
-  if (!merchant) throw new Error("Enter the merchant.");
-  if (!purchasedOn) throw new Error("Enter the purchase date.");
+  if (!file || file.size === 0) throw new Error(tMsg(locale, "receipts.attachFile"));
+  if (amount <= 0) throw new Error(tMsg(locale, "receipts.amountPositive"));
+  if (!merchant) throw new Error(tMsg(locale, "receipts.enterMerchant"));
+  if (!purchasedOn) throw new Error(tMsg(locale, "receipts.enterDate"));
 
   if (eventId) {
     const src = eventSource(me.fieldStaff);
@@ -59,7 +61,7 @@ export async function submitReceipt(formData: FormData) {
       .eq("event_id", eventId)
       .limit(1)
       .maybeSingle();
-    if (!assign) throw new Error("You can only link events you're assigned to.");
+    if (!assign) throw new Error(tMsg(locale, "receipts.onlyAssignedEvents"));
   }
 
   const path = `${me.employeeId}/${crypto.randomUUID()}.${extOf(file)}`;

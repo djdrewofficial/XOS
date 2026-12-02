@@ -1,6 +1,6 @@
 {
   "_glossary": {
-    "note": "Staff glossary — keep Spanish (es.json) aligned with these terms",
+    "note": "Staff glossary — keep Spanish (es.json) aligned with these terms. Use \"Event\" (never \"Gig\").",
     "clockIn": "Clock in",
     "clockOut": "Clock out",
     "hours": "Hours",
@@ -12,7 +12,8 @@
     "myEvents": "My Events",
     "employeeHub": "Employee hub",
     "nextUp": "Next up",
-    "onTheClock": "On the clock"
+    "onTheClock": "On the clock",
+    "event": "Event"
   },
   "common": {
     "save": "Save",
@@ -147,7 +148,38 @@
     "status": "Status",
     "times": "Times",
     "role": "Role",
-    "time": "Time"
+    "time": "Time",
+    "primary": "Primary",
+    "noClient": "No client on this event.",
+    "eventDetails": "Event Details",
+    "venue": "Venue",
+    "package": "Package",
+    "hoursIncluded": "{count} hours included",
+    "addOns": "Add-Ons",
+    "noAddOns": "No add-ons.",
+    "noStaffAssigned": "No staff assigned.",
+    "unknownVendor": "(unknown vendor)",
+    "noVendors": "No vendors on this event.",
+    "equipment": "Equipment",
+    "noEquipment": "No equipment listed.",
+    "loadInDriving": "Load-In & Driving",
+    "loadIn": "Load-in",
+    "drivingNotes": "Driving notes",
+    "venueNotes": "Venue notes",
+    "timeline": "Timeline",
+    "noTimeline": "No timeline uploaded yet.",
+    "eventPlanner": "Event Planner",
+    "demo": "Demo",
+    "sampleData": "Sample data, not real client prep.",
+    "openVibo": "Open Vibo →",
+    "add": "Add",
+    "noNotes": "No notes yet.",
+    "unnamedEvent": "(unnamed event)",
+    "demoMode": "Demo Mode",
+    "statusDetails": "Status Details",
+    "eventId": "EVENT ID",
+    "perHour": "/hr",
+    "eventFallback": "Event"
   },
   "myHours": {
     "title": "My Hours",
@@ -209,7 +241,8 @@
     "enterAmount": "Enter an amount.",
     "enterMerchant": "Enter the merchant.",
     "enterDate": "Enter the purchase date.",
-    "onlyAssignedEvents": "You can only link events you're assigned to."
+    "onlyAssignedEvents": "You can only link events you're assigned to.",
+    "amountPositive": "Enter an amount greater than zero."
   },
   "status": {
     "declined": "Declined",
@@ -299,7 +332,10 @@
     "confirmPassword": "Confirm password",
     "invalidLink": "This reset link is invalid or has expired. Request a new one.",
     "passwordMismatch": "Passwords don't match.",
-    "passwordPolicy": "Use at least 8 characters."
+    "passwordPolicy": "Use at least 8 characters.",
+    "errorNotStaff": "That Google or Apple account is not an XOS staff login.",
+    "errorSso": "Google or Apple sign-in did not finish. Check the provider setup and try again.",
+    "invalidCredentials": "Invalid email or password."
   },
   "employeeAdmin": {
     "language": "Language",
@@ -321,23 +357,276 @@
     "thereFallback": "there"
   },
   "notifications": {
-    "agreement_signed": { "title": "Booking Agreement signed", "body": "<event_name> · <client_full_name>" },
-    "event_created": { "title": "New event created", "body": "<event_name>" },
-    "proposal_confirmed": { "title": "Proposal accepted", "body": "<event_name> · <client_full_name>" },
-    "event_status_changed": { "title": "Status changed", "body": "<event_name>" },
-    "event_datetime_changed": { "title": "Event date/time changed", "body": "<event_name> · <event_date_long>" },
-    "planner_updated": { "title": "Planner updated", "body": "<event_name> · <client_full_name>" },
-    "payment_received": { "title": "Payment received", "body": "<event_name>" },
-    "zelle_pending": { "title": "Zelle claim to confirm", "body": "<event_name>" },
-    "unassigned_payment": { "title": "Unassigned payment", "body": "Assign it to an event." },
-    "email_bounced": { "title": "Email delivery issue", "body": "" },
-    "staff_assigned": { "title": "You were assigned to an event", "body": "<event_name> · <event_date_long>" },
-    "staff_confirmed": { "title": "Gig confirmed", "body": "<event_name>" },
-    "staff_declined": { "title": "Gig declined", "body": "<event_name>" },
-    "checkin_reminder": { "title": "Time to check in", "body": "<event_name> · <event_date_long>" },
-    "missed_checkin": { "title": "Missed check-in", "body": "<event_name>" },
-    "timesheet_submitted": { "title": "Timesheet change request", "body": "" },
-    "time_off_request": { "title": "Time off request", "body": "" },
-    "inbound_message": { "title": "New message", "body": "<client_full_name>" }
+    "agreement_signed": {
+      "title": "Booking Agreement signed",
+      "body": "<event_name> · <client_name>"
+    },
+    "event_created": {
+      "title": "New event created",
+      "body": "<event_name>"
+    },
+    "proposal_confirmed": {
+      "title": "Proposal accepted",
+      "body": "<event_name> · <client_name>"
+    },
+    "event_status_changed": {
+      "title": "Status changed",
+      "body": "<event_name>"
+    },
+    "event_datetime_changed": {
+      "title": "Event date/time changed",
+      "body": "<event_name> · <event_date_long>"
+    },
+    "planner_updated": {
+      "title": "Planner updated",
+      "body": "<event_name> · <client_name>"
+    },
+    "payment_received": {
+      "title": "Payment received",
+      "body": "<event_name>"
+    },
+    "zelle_pending": {
+      "title": "Zelle claim to confirm",
+      "body": "<event_name>"
+    },
+    "unassigned_payment": {
+      "title": "Unassigned payment",
+      "body": "Assign it to an event."
+    },
+    "email_bounced": {
+      "title": "Email delivery issue",
+      "body": ""
+    },
+    "staff_assigned": {
+      "title": "You were assigned to an event",
+      "body": "<event_name> · <event_date_long>"
+    },
+    "staff_confirmed": {
+      "title": "Event confirmed",
+      "body": "<event_name>"
+    },
+    "staff_declined": {
+      "title": "Event declined",
+      "body": "<event_name>"
+    },
+    "checkin_reminder": {
+      "title": "Time to check in",
+      "body": "<event_name> · <event_date_long>"
+    },
+    "missed_checkin": {
+      "title": "Missed check-in",
+      "body": "<event_name>"
+    },
+    "timesheet_submitted": {
+      "title": "Timesheet change request",
+      "body": ""
+    },
+    "time_off_request": {
+      "title": "Time off request",
+      "body": ""
+    },
+    "inbound_message": {
+      "title": "New message",
+      "body": "<client_name>"
+    }
+  },
+  "demoBanner": {
+    "modeLabel": "Demo Mode"
+  },
+  "eventsList": {
+    "title": "Events List",
+    "myEventsTitle": "My Events",
+    "archivedTitle": "Archived Events",
+    "showArchived": "Show archived",
+    "showActive": "← Active events",
+    "unnamed": "(unnamed)",
+    "cols": {
+      "event_number": "Event ID",
+      "event_date": "Event Date",
+      "event_name": "Event Name",
+      "event_type": "Event Type",
+      "client": "Client",
+      "client_cell": "Client Cell Phone",
+      "client_email": "Client Email",
+      "status": "Status",
+      "package": "Package",
+      "addons": "Add-Ons",
+      "balance_due": "Balance Due",
+      "total_fee": "Total Fee",
+      "payments_received": "Payments Received",
+      "venue": "Venue",
+      "salesperson": "Salesperson",
+      "assigned_employees": "Assigned Employees",
+      "assigned_vendors": "Assigned Vendors",
+      "inquiry_source": "Inquiry Source",
+      "guest_count": "Guest Count",
+      "setup_time": "Setup Time",
+      "start_time": "Start Time",
+      "end_time": "End Time",
+      "booked_date": "Date Booked",
+      "contract_sent": "Contract Sent",
+      "contract_due": "Contract Due",
+      "initial_contact": "Initial Contact",
+      "created": "Inquiry Created"
+    },
+    "settingsTitle": "Show These Fields",
+    "availableOptions": "Available Options",
+    "appearance": "Appearance",
+    "defaultSort": "Default Sort Order",
+    "upcoming": "Upcoming",
+    "past": "Past",
+    "all": "All",
+    "eventCount": "{count} events",
+    "clearFilters": "Clear filters",
+    "columns": "Columns",
+    "search": "search…",
+    "listSettings": "Event List Settings",
+    "done": "Done",
+    "add": "add",
+    "everythingShown": "Everything is shown.",
+    "reorderHint": "Use ↑ ↓ to reorder. Your column setup is saved on this browser.",
+    "statusColorTo": "Apply Status Color To",
+    "entireRow": "Entire Row",
+    "statusFieldOnly": "Status Field Only",
+    "none": "None",
+    "sortHelp": "Controls how the list is ordered when it loads.",
+    "sortBy": "Sort By",
+    "sortOrder": "Sort Order",
+    "ascending": "Ascending",
+    "descending": "Descending"
+  },
+  "noAccess": {
+    "title": "No access to this screen",
+    "body": "Your account doesn't have permission to view this part of XOS. If you think this is a mistake, ask an administrator to update your permissions.",
+    "goHome": "Go to my home screen"
+  },
+  "mfa": {
+    "authenticatorApp": "Authenticator app",
+    "textMessage": "Text message",
+    "emailCode": "Email code",
+    "authenticatorCode": "Authenticator code",
+    "textMessageCode": "Text message code",
+    "sixDigitCode": "6-digit code",
+    "tryAnotherWay": "Try another way",
+    "emailHint": "Email codes sign you in. If an authenticator or text factor is also on, this code is checked and then the password is saved.",
+    "checkThenSave": "We check this code, then save the new password.",
+    "textMeCode": "Text me a code",
+    "emailMeCode": "Email me a code",
+    "couldntText": "Couldn't text a code.",
+    "sentTo": "We sent a code to {to}.",
+    "yourEmail": "your email"
+  },
+  "password": {
+    "title": "Change password",
+    "intro": "Choose a new password for your XOS login. You'll stay signed in here; other devices will be signed out.",
+    "current": "Current password",
+    "new": "New password",
+    "confirm": "Confirm new password",
+    "mismatch": "Passwords don't match.",
+    "differentFromCurrent": "Choose a password that's different from your current one.",
+    "policyNotMet": "Your password doesn't meet all the requirements below.",
+    "enterCode": "Enter the 6-digit verification code.",
+    "breachNote": "For your security, passwords found in known data breaches can't be used.",
+    "confirmationCode": "Confirmation code",
+    "codeFromEmail": "Code from your email",
+    "emailNewCode": "Email me a new code",
+    "newCodeSent": "We emailed a new confirmation code.",
+    "updated": "Password updated. Other signed-in devices have been signed out.",
+    "update": "Update password",
+    "forgotCurrent": "Don't remember your current password?",
+    "emailResetLink": "Email me a reset link",
+    "resetLinkSent": "Check your inbox for a link to choose a new password. If this account uses two-factor authentication, have your authenticator, phone, or email ready.",
+    "ruleLength": "At least {min} characters",
+    "ruleLower": "A lowercase letter",
+    "ruleUpper": "An uppercase letter",
+    "ruleDigit": "A number",
+    "ruleSymbol": "A symbol (e.g. ! @ # $ %)"
+  },
+  "passkeys": {
+    "intro": "A passkey signs you in with Face ID, Touch ID, a device PIN, or a passkey saved in 1Password or iCloud Keychain. That sign-in is complete on its own. Password and a verification code still work too.",
+    "none": "No passkeys yet.",
+    "nameLabel": "Name for a new passkey",
+    "namePlaceholder": "Drew's iPhone",
+    "waiting": "Waiting for the passkey…",
+    "add": "Add a passkey",
+    "saveName": "Save name",
+    "synced": "Synced",
+    "thisDevice": "This device",
+    "meta": "{where} · Added {added} · Last used {lastUsed}",
+    "notYet": "not yet",
+    "rename": "Rename",
+    "removing": "Removing…",
+    "remove": "Remove",
+    "setupNeeded": "One-time setup needed"
+  },
+  "trustedDevices": {
+    "intro": "Browsers you chose to remember skip the passkey or code prompt for {days} days. Sign-out keeps the memory; revoke here to end it right away. A new or unknown browser still has to verify.",
+    "none": "No remembered devices yet. You will see the choice after you verify on the next sign-in.",
+    "thisBrowser": "This browser",
+    "meta": "Added {added} · Last used {lastUsed} · Expires {expires}",
+    "never": "Never",
+    "unknown": "Unknown",
+    "revoking": "Revoking…",
+    "revoke": "Revoke",
+    "revokeAll": "Revoke all remembered devices",
+    "setupNeeded": "One-time setup needed"
+  },
+  "twoFactorSetup": {
+    "required": "Your account needs a passkey or two-factor authentication before you can use XOS. Add a passkey above, or turn on a code here.",
+    "isOn": "✓ Two-factor authentication is on",
+    "intro": "Password sign-in can ask for an authenticator app, a text message, or a code emailed to you. You can turn on more than one and pick whichever you have. A passkey sign-in does not ask for a code.",
+    "authenticatorTitle": "Authenticator app",
+    "authenticatorOn": "A code from your authenticator app works at sign-in.",
+    "authenticatorOff": "Google Authenticator, 1Password, Authy, or any TOTP app.",
+    "textTitle": "Text message",
+    "textOn": "Codes go to {to}.",
+    "textOff": "A one-time code texted to your mobile. XOS sends it through the same texting line as the rest of the office.",
+    "emailTitle": "Email code",
+    "emailOn": "Codes go to {email}.",
+    "emailOffWithAddress": "A one-time code emailed to {email}. It expires in 10 minutes and works once.",
+    "emailOffNoAddress": "A one-time code emailed to the address on this login.",
+    "setupNeeded": "One-time setup needed",
+    "labelAuthenticator": "authenticator app",
+    "labelText": "text message",
+    "couldNotStartAuthenticator": "Could not start authenticator setup.",
+    "couldNotVerify": "Could not verify the code.",
+    "turnOffAuthenticator": "Turn off authenticator",
+    "starting": "Starting…",
+    "setUpAuthenticator": "Set up authenticator app",
+    "scanStep": "1. Scan this with your authenticator app.",
+    "qrAlt": "Authenticator QR code",
+    "cantScan": "Can't scan? Enter this key manually:",
+    "enterCodeStep": "2. Enter the 6-digit code it shows",
+    "verifying": "Verifying…",
+    "turnOnAuthenticator": "Turn on authenticator",
+    "enterMobile": "Enter a mobile number, like 305-555-0199.",
+    "couldNotStartText": "Could not start text verification.",
+    "couldNotText": "Could not text a code.",
+    "differentNumber": "To use a different number, turn this off and set it up again.",
+    "turnOffText": "Turn off text message",
+    "mobileNumber": "Mobile number",
+    "numberOnLogin": "This is the mobile number on your login.",
+    "numberOnProfile": "This is the mobile number on your staff profile.",
+    "shownAs": "Shown as {phone}.",
+    "sending": "Sending…",
+    "textMeCode": "Text me a code",
+    "enterTextedCode": "Enter the 6-digit code we texted to {to}.",
+    "turnOnText": "Turn on text message",
+    "removing": "Removing…",
+    "turnOffEmail": "Turn off email codes",
+    "emailMeCode": "Email me a code",
+    "enterEmailedCode": "Enter the 6-digit code we sent to {to}.",
+    "yourEmail": "your email",
+    "turnOnEmail": "Turn on email codes",
+    "removalIntro": "This sign-in hasn't used the {label} yet. Enter a fresh email code to turn it off. You'll be signed out of other devices.",
+    "turnItOff": "Turn it off"
+  },
+  "staffActionErrors": {
+    "notSignedIn": "Not signed in.",
+    "checkInOff": "Check in/out is turned off.",
+    "timeClockOff": "Time clock is turned off.",
+    "locationRequired": "Location is required to punch. Enable location and try again.",
+    "timesheetLocked": "This timesheet is locked. Ask an admin to unlock it.",
+    "workTypeUnavailable": "That work type is not available."
   }
 }

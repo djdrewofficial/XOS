@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { getMe } from "@/lib/auth";
+import { tMsg } from "@/lib/i18nMessages";
 
 function clean(v: FormDataEntryValue | null): string | null {
   const s = (v ?? "").toString().trim();
@@ -17,14 +18,15 @@ export async function requestHoursChange(formData: FormData) {
 
   const supabase = await createClient();
   const me = await getMe(supabase);
+  const locale = me?.preferredLanguage ?? "en";
   if (!me || me.accountType !== "staff" || !me.employeeId) {
-    throw new Error("Not authorized.");
+    throw new Error(tMsg(locale, "common.notAuthorized"));
   }
 
   const eventStaffId = clean(formData.get("event_staff_id"));
   const staffShiftId = clean(formData.get("staff_shift_id"));
   if ((!eventStaffId && !staffShiftId) || (eventStaffId && staffShiftId)) {
-    throw new Error("Pick one shift to correct.");
+    throw new Error(tMsg(locale, "myHours.pickShift"));
   }
 
   if (eventStaffId) {
@@ -33,20 +35,20 @@ export async function requestHoursChange(formData: FormData) {
       .select("id, employee_id")
       .eq("id", eventStaffId)
       .maybeSingle();
-    if (!row || row.employee_id !== me.employeeId) throw new Error("Not authorized.");
+    if (!row || row.employee_id !== me.employeeId) throw new Error(tMsg(locale, "common.notAuthorized"));
   } else if (staffShiftId) {
     const { data: row } = await supabase
       .from("staff_shifts")
       .select("id, employee_id")
       .eq("id", staffShiftId)
       .maybeSingle();
-    if (!row || row.employee_id !== me.employeeId) throw new Error("Not authorized.");
+    if (!row || row.employee_id !== me.employeeId) throw new Error(tMsg(locale, "common.notAuthorized"));
   }
 
   const ci = clean(formData.get("check_in"));
   const co = clean(formData.get("check_out"));
   const reason = clean(formData.get("reason"));
-  if (!ci && !co) throw new Error("Enter a new check-in or check-out time.");
+  if (!ci && !co) throw new Error(tMsg(locale, "myHours.enterNewTime"));
 
   // Omit staff_shift_id on event-only inserts until 00247 adds the column —
   // PostgREST rejects unknown columns even when the value is null.

@@ -1,6 +1,6 @@
 {
   "_glossary": {
-    "note": "Glosario del personal — mantener alineado con en.json",
+    "note": "Glosario del personal — mantener alineado con en.json. Usar «Evento» (nunca «Gig»).",
     "clockIn": "Marcar entrada",
     "clockOut": "Marcar salida",
     "hours": "Horas",
@@ -12,7 +12,8 @@
     "myEvents": "Mis eventos",
     "employeeHub": "Portal del personal",
     "nextUp": "Próximo",
-    "onTheClock": "En turno"
+    "onTheClock": "En turno",
+    "event": "Evento"
   },
   "common": {
     "save": "Guardar",
@@ -44,7 +45,7 @@
     "receipts": "Recibos",
     "timeOff": "Tiempo libre",
     "myAccount": "Mi cuenta",
-    "inbox": "Bandeja",
+    "inbox": "Bandeja de entrada",
     "equipment": "Equipo",
     "employeeHub": "Portal del personal",
     "staffBrand": "XOS · Personal",
@@ -147,7 +148,38 @@
     "status": "Estado",
     "times": "Horarios",
     "role": "Rol",
-    "time": "Hora"
+    "time": "Hora",
+    "primary": "Principal",
+    "noClient": "Sin cliente en este evento.",
+    "eventDetails": "Detalles del evento",
+    "venue": "Lugar",
+    "package": "Paquete",
+    "hoursIncluded": "{count} horas incluidas",
+    "addOns": "Extras",
+    "noAddOns": "Sin extras.",
+    "noStaffAssigned": "Sin personal asignado.",
+    "unknownVendor": "(proveedor desconocido)",
+    "noVendors": "Sin proveedores en este evento.",
+    "equipment": "Equipo",
+    "noEquipment": "Sin equipo en la lista.",
+    "loadInDriving": "Carga y manejo",
+    "loadIn": "Carga",
+    "drivingNotes": "Notas de manejo",
+    "venueNotes": "Notas del lugar",
+    "timeline": "Cronograma",
+    "noTimeline": "Aún no se ha subido un cronograma.",
+    "eventPlanner": "Planificador del evento",
+    "demo": "Demo",
+    "sampleData": "Datos de ejemplo, no son preparativos reales del cliente.",
+    "openVibo": "Abrir Vibo →",
+    "add": "Agregar",
+    "noNotes": "Aún no hay notas.",
+    "unnamedEvent": "(evento sin nombre)",
+    "demoMode": "Modo demo",
+    "statusDetails": "Detalles del estado",
+    "eventId": "ID DEL EVENTO",
+    "perHour": "/h",
+    "eventFallback": "Evento"
   },
   "myHours": {
     "title": "Mis horas",
@@ -209,7 +241,8 @@
     "enterAmount": "Ingresa un monto.",
     "enterMerchant": "Ingresa el comercio.",
     "enterDate": "Ingresa la fecha de compra.",
-    "onlyAssignedEvents": "Solo puedes vincular eventos a los que estás asignado."
+    "onlyAssignedEvents": "Solo puedes vincular eventos a los que estás asignado.",
+    "amountPositive": "Ingresa un monto mayor que cero."
   },
   "status": {
     "declined": "Rechazado",
@@ -299,7 +332,10 @@
     "confirmPassword": "Confirmar contraseña",
     "invalidLink": "Este enlace no es válido o expiró. Solicita uno nuevo.",
     "passwordMismatch": "Las contraseñas no coinciden.",
-    "passwordPolicy": "Usa al menos 8 caracteres."
+    "passwordPolicy": "Usa al menos 8 caracteres.",
+    "errorNotStaff": "Esa cuenta de Google o Apple no es un acceso de personal de XOS.",
+    "errorSso": "El inicio de sesión con Google o Apple no se completó. Revisa la configuración del proveedor e inténtalo de nuevo.",
+    "invalidCredentials": "Correo o contraseña incorrectos."
   },
   "employeeAdmin": {
     "language": "Language",
@@ -321,23 +357,276 @@
     "thereFallback": "hola"
   },
   "notifications": {
-    "agreement_signed": { "title": "Acuerdo de reserva firmado", "body": "<event_name> · <client_full_name>" },
-    "event_created": { "title": "Nuevo evento creado", "body": "<event_name>" },
-    "proposal_confirmed": { "title": "Propuesta aceptada", "body": "<event_name> · <client_full_name>" },
-    "event_status_changed": { "title": "Estado cambiado", "body": "<event_name>" },
-    "event_datetime_changed": { "title": "Fecha/hora del evento cambiada", "body": "<event_name> · <event_date_long>" },
-    "planner_updated": { "title": "Planificador actualizado", "body": "<event_name> · <client_full_name>" },
-    "payment_received": { "title": "Pago recibido", "body": "<event_name>" },
-    "zelle_pending": { "title": "Reclamo Zelle por confirmar", "body": "<event_name>" },
-    "unassigned_payment": { "title": "Pago sin asignar", "body": "Asígnarlo a un evento." },
-    "email_bounced": { "title": "Problema de entrega de correo", "body": "" },
-    "staff_assigned": { "title": "Te asignaron a un evento", "body": "<event_name> · <event_date_long>" },
-    "staff_confirmed": { "title": "Gig confirmado", "body": "<event_name>" },
-    "staff_declined": { "title": "Gig rechazado", "body": "<event_name>" },
-    "checkin_reminder": { "title": "Hora de marcar entrada", "body": "<event_name> · <event_date_long>" },
-    "missed_checkin": { "title": "Entrada no marcada", "body": "<event_name>" },
-    "timesheet_submitted": { "title": "Solicitud de corrección de horas", "body": "" },
-    "time_off_request": { "title": "Solicitud de tiempo libre", "body": "" },
-    "inbound_message": { "title": "Nuevo mensaje", "body": "<client_full_name>" }
+    "agreement_signed": {
+      "title": "Acuerdo de reserva firmado",
+      "body": "<event_name> · <client_name>"
+    },
+    "event_created": {
+      "title": "Nuevo evento creado",
+      "body": "<event_name>"
+    },
+    "proposal_confirmed": {
+      "title": "Propuesta aceptada",
+      "body": "<event_name> · <client_name>"
+    },
+    "event_status_changed": {
+      "title": "Estado cambiado",
+      "body": "<event_name>"
+    },
+    "event_datetime_changed": {
+      "title": "Fecha/hora del evento cambiada",
+      "body": "<event_name> · <event_date_long>"
+    },
+    "planner_updated": {
+      "title": "Planificador actualizado",
+      "body": "<event_name> · <client_name>"
+    },
+    "payment_received": {
+      "title": "Pago recibido",
+      "body": "<event_name>"
+    },
+    "zelle_pending": {
+      "title": "Reclamo Zelle por confirmar",
+      "body": "<event_name>"
+    },
+    "unassigned_payment": {
+      "title": "Pago sin asignar",
+      "body": "Asígnarlo a un evento."
+    },
+    "email_bounced": {
+      "title": "Problema de entrega de correo",
+      "body": ""
+    },
+    "staff_assigned": {
+      "title": "Te asignaron a un evento",
+      "body": "<event_name> · <event_date_long>"
+    },
+    "staff_confirmed": {
+      "title": "Evento confirmado",
+      "body": "<event_name>"
+    },
+    "staff_declined": {
+      "title": "Evento rechazado",
+      "body": "<event_name>"
+    },
+    "checkin_reminder": {
+      "title": "Hora de marcar entrada",
+      "body": "<event_name> · <event_date_long>"
+    },
+    "missed_checkin": {
+      "title": "Entrada no marcada",
+      "body": "<event_name>"
+    },
+    "timesheet_submitted": {
+      "title": "Solicitud de corrección de horas",
+      "body": ""
+    },
+    "time_off_request": {
+      "title": "Solicitud de tiempo libre",
+      "body": ""
+    },
+    "inbound_message": {
+      "title": "Nuevo mensaje",
+      "body": "<client_name>"
+    }
+  },
+  "demoBanner": {
+    "modeLabel": "Modo demo"
+  },
+  "eventsList": {
+    "title": "Lista de eventos",
+    "myEventsTitle": "Mis eventos",
+    "archivedTitle": "Eventos archivados",
+    "showArchived": "Mostrar archivados",
+    "showActive": "← Eventos activos",
+    "unnamed": "(sin nombre)",
+    "cols": {
+      "event_number": "ID del evento",
+      "event_date": "Fecha del evento",
+      "event_name": "Nombre del evento",
+      "event_type": "Tipo de evento",
+      "client": "Cliente",
+      "client_cell": "Celular del cliente",
+      "client_email": "Correo del cliente",
+      "status": "Estado",
+      "package": "Paquete",
+      "addons": "Extras",
+      "balance_due": "Saldo",
+      "total_fee": "Total",
+      "payments_received": "Pagos recibidos",
+      "venue": "Lugar",
+      "salesperson": "Vendedor",
+      "assigned_employees": "Personal asignado",
+      "assigned_vendors": "Proveedores asignados",
+      "inquiry_source": "Fuente",
+      "guest_count": "Invitados",
+      "setup_time": "Hora de montaje",
+      "start_time": "Hora de inicio",
+      "end_time": "Hora de fin",
+      "booked_date": "Fecha de reserva",
+      "contract_sent": "Acuerdo enviado",
+      "contract_due": "Acuerdo vence",
+      "initial_contact": "Primer contacto",
+      "created": "Consulta creada"
+    },
+    "settingsTitle": "Mostrar estos campos",
+    "availableOptions": "Opciones disponibles",
+    "appearance": "Apariencia",
+    "defaultSort": "Orden predeterminado",
+    "upcoming": "Próximos",
+    "past": "Pasados",
+    "all": "Todos",
+    "eventCount": "{count} eventos",
+    "clearFilters": "Borrar filtros",
+    "columns": "Columnas",
+    "search": "buscar…",
+    "listSettings": "Configuración de la lista",
+    "done": "Listo",
+    "add": "agregar",
+    "everythingShown": "Todo está visible.",
+    "reorderHint": "Usa ↑ ↓ para reordenar. Tu configuración se guarda en este navegador.",
+    "statusColorTo": "Aplicar color de estado a",
+    "entireRow": "Toda la fila",
+    "statusFieldOnly": "Solo el campo de estado",
+    "none": "Ninguno",
+    "sortHelp": "Controla el orden al cargar la lista.",
+    "sortBy": "Ordenar por",
+    "sortOrder": "Orden",
+    "ascending": "Ascendente",
+    "descending": "Descendente"
+  },
+  "noAccess": {
+    "title": "Sin acceso a esta pantalla",
+    "body": "Tu cuenta no tiene permiso para ver esta parte de XOS. Si crees que es un error, pide a un administrador que actualice tus permisos.",
+    "goHome": "Ir a mi pantalla de inicio"
+  },
+  "mfa": {
+    "authenticatorApp": "App de autenticación",
+    "textMessage": "Mensaje de texto",
+    "emailCode": "Código por correo",
+    "authenticatorCode": "Código de autenticación",
+    "textMessageCode": "Código por mensaje de texto",
+    "sixDigitCode": "Código de 6 dígitos",
+    "tryAnotherWay": "Probar de otra forma",
+    "emailHint": "Los códigos por correo inician tu sesión. Si también hay una app de autenticación o mensaje de texto activo, se revisa este código y luego se guarda la contraseña.",
+    "checkThenSave": "Revisamos este código y luego guardamos la nueva contraseña.",
+    "textMeCode": "Envíame un código por texto",
+    "emailMeCode": "Envíame un código por correo",
+    "couldntText": "No se pudo enviar el código por texto.",
+    "sentTo": "Enviamos un código a {to}.",
+    "yourEmail": "tu correo"
+  },
+  "password": {
+    "title": "Cambiar contraseña",
+    "intro": "Elige una contraseña nueva para tu acceso a XOS. Seguirás con la sesión iniciada aquí; se cerrará la sesión en los demás dispositivos.",
+    "current": "Contraseña actual",
+    "new": "Contraseña nueva",
+    "confirm": "Confirmar contraseña nueva",
+    "mismatch": "Las contraseñas no coinciden.",
+    "differentFromCurrent": "Elige una contraseña distinta a la actual.",
+    "policyNotMet": "Tu contraseña no cumple todos los requisitos de abajo.",
+    "enterCode": "Ingresa el código de verificación de 6 dígitos.",
+    "breachNote": "Por tu seguridad, no se pueden usar contraseñas que aparecen en filtraciones de datos conocidas.",
+    "confirmationCode": "Código de confirmación",
+    "codeFromEmail": "Código de tu correo",
+    "emailNewCode": "Envíame un código nuevo por correo",
+    "newCodeSent": "Te enviamos un nuevo código de confirmación por correo.",
+    "updated": "Contraseña actualizada. Se cerró la sesión en los demás dispositivos.",
+    "update": "Actualizar contraseña",
+    "forgotCurrent": "¿No recuerdas tu contraseña actual?",
+    "emailResetLink": "Envíame un enlace para restablecerla",
+    "resetLinkSent": "Revisa tu bandeja de entrada: te enviamos un enlace para elegir una contraseña nueva. Si esta cuenta usa autenticación en dos pasos, ten a la mano tu app de autenticación, tu teléfono o tu correo.",
+    "ruleLength": "Al menos {min} caracteres",
+    "ruleLower": "Una letra minúscula",
+    "ruleUpper": "Una letra mayúscula",
+    "ruleDigit": "Un número",
+    "ruleSymbol": "Un símbolo (p. ej. ! @ # $ %)"
+  },
+  "passkeys": {
+    "intro": "Una passkey inicia tu sesión con Face ID, Touch ID, el PIN del dispositivo o una passkey guardada en 1Password o en el llavero de iCloud. Ese inicio de sesión se completa por sí solo. La contraseña y el código de verificación también siguen funcionando.",
+    "none": "Aún no hay passkeys.",
+    "nameLabel": "Nombre para una nueva passkey",
+    "namePlaceholder": "iPhone de Drew",
+    "waiting": "Esperando la passkey…",
+    "add": "Agregar una passkey",
+    "saveName": "Guardar nombre",
+    "synced": "Sincronizada",
+    "thisDevice": "Este dispositivo",
+    "meta": "{where} · Agregada {added} · Último uso {lastUsed}",
+    "notYet": "todavía no",
+    "rename": "Renombrar",
+    "removing": "Eliminando…",
+    "remove": "Eliminar",
+    "setupNeeded": "Se necesita una configuración única"
+  },
+  "trustedDevices": {
+    "intro": "Los navegadores que elegiste recordar omiten la passkey o el código durante {days} días. Cerrar sesión conserva el recuerdo; revócalo aquí para terminarlo de inmediato. Un navegador nuevo o desconocido igual tiene que verificarse.",
+    "none": "Aún no hay dispositivos recordados. Verás la opción después de verificarte en el próximo inicio de sesión.",
+    "thisBrowser": "Este navegador",
+    "meta": "Agregado {added} · Último uso {lastUsed} · Vence {expires}",
+    "never": "Nunca",
+    "unknown": "Desconocido",
+    "revoking": "Revocando…",
+    "revoke": "Revocar",
+    "revokeAll": "Revocar todos los dispositivos recordados",
+    "setupNeeded": "Se necesita una configuración única"
+  },
+  "twoFactorSetup": {
+    "required": "Tu cuenta necesita una passkey o autenticación en dos pasos antes de poder usar XOS. Agrega una passkey arriba o activa un código aquí.",
+    "isOn": "✓ La autenticación en dos pasos está activada",
+    "intro": "El inicio de sesión con contraseña puede pedir una app de autenticación, un mensaje de texto o un código enviado a tu correo. Puedes activar más de uno y usar el que tengas a la mano. El inicio con passkey no pide código.",
+    "authenticatorTitle": "App de autenticación",
+    "authenticatorOn": "Un código de tu app de autenticación funciona al iniciar sesión.",
+    "authenticatorOff": "Google Authenticator, 1Password, Authy o cualquier app TOTP.",
+    "textTitle": "Mensaje de texto",
+    "textOn": "Los códigos llegan a {to}.",
+    "textOff": "Un código de un solo uso por mensaje de texto a tu celular. XOS lo envía por la misma línea de texto que usa el resto de la oficina.",
+    "emailTitle": "Código por correo",
+    "emailOn": "Los códigos llegan a {email}.",
+    "emailOffWithAddress": "Un código de un solo uso enviado a {email}. Vence en 10 minutos y funciona una vez.",
+    "emailOffNoAddress": "Un código de un solo uso enviado al correo de este acceso.",
+    "setupNeeded": "Se necesita una configuración única",
+    "labelAuthenticator": "app de autenticación",
+    "labelText": "mensaje de texto",
+    "couldNotStartAuthenticator": "No se pudo iniciar la configuración de la app de autenticación.",
+    "couldNotVerify": "No se pudo verificar el código.",
+    "turnOffAuthenticator": "Desactivar app de autenticación",
+    "starting": "Iniciando…",
+    "setUpAuthenticator": "Configurar app de autenticación",
+    "scanStep": "1. Escanea esto con tu app de autenticación.",
+    "qrAlt": "Código QR de la app de autenticación",
+    "cantScan": "¿No puedes escanear? Ingresa esta clave manualmente:",
+    "enterCodeStep": "2. Ingresa el código de 6 dígitos que muestra",
+    "verifying": "Verificando…",
+    "turnOnAuthenticator": "Activar app de autenticación",
+    "enterMobile": "Ingresa un número de celular, como 305-555-0199.",
+    "couldNotStartText": "No se pudo iniciar la verificación por texto.",
+    "couldNotText": "No se pudo enviar el código por texto.",
+    "differentNumber": "Para usar otro número, desactiva esto y vuelve a configurarlo.",
+    "turnOffText": "Desactivar mensaje de texto",
+    "mobileNumber": "Número de celular",
+    "numberOnLogin": "Este es el número de celular de tu acceso.",
+    "numberOnProfile": "Este es el número de celular de tu perfil de personal.",
+    "shownAs": "Se muestra como {phone}.",
+    "sending": "Enviando…",
+    "textMeCode": "Envíame un código por texto",
+    "enterTextedCode": "Ingresa el código de 6 dígitos que enviamos por texto a {to}.",
+    "turnOnText": "Activar mensaje de texto",
+    "removing": "Eliminando…",
+    "turnOffEmail": "Desactivar códigos por correo",
+    "emailMeCode": "Envíame un código por correo",
+    "enterEmailedCode": "Ingresa el código de 6 dígitos que enviamos a {to}.",
+    "yourEmail": "tu correo",
+    "turnOnEmail": "Activar códigos por correo",
+    "removalIntro": "Este inicio de sesión aún no ha usado este método ({label}). Ingresa un código nuevo de tu correo para desactivarlo. Se cerrará tu sesión en los demás dispositivos.",
+    "turnItOff": "Desactivarlo"
+  },
+  "staffActionErrors": {
+    "notSignedIn": "No has iniciado sesión.",
+    "checkInOff": "Marcar entrada/salida está desactivado.",
+    "timeClockOff": "El reloj de tiempo está desactivado.",
+    "locationRequired": "Se necesita la ubicación para marcar. Activa la ubicación e inténtalo de nuevo.",
+    "timesheetLocked": "Esta hoja de horas está bloqueada. Pide a un administrador que la desbloquee.",
+    "workTypeUnavailable": "Ese tipo de trabajo no está disponible."
   }
 }

@@ -11,7 +11,7 @@ import { flashPhoneNotice } from "@/lib/phoneNotice";
 import { adminAddTimeOff, adminSetTimeOffStatus, deleteTimeOffRow } from "@/lib/timeOffService";
 import { assertNotImpersonating, impersonationBlockResult } from "@/lib/impersonationServer";
 import { isAppLocale, type AppLocale } from "@/lib/locale";
-import { setLocaleCookie } from "@/lib/localeCookie";
+import { writeLocaleCookie } from "@/lib/localeCookie";
 
 /** Keep the staff member's HighLevel contact in step (best-effort, never blocks a save). */
 async function syncStaffContact(id: string) {
@@ -89,8 +89,9 @@ export async function updateEmployeeGeneral(id: string, formData: FormData) {
   await requireModule("employees", "edit", { mode: "throw" });
   await assertNotImpersonating();
   const supabase = await createClient();
-  const langRaw = clean(formData.get("preferred_language")) ?? "en";
-  const preferred_language: AppLocale = isAppLocale(langRaw) ? langRaw : "en";
+  const langRaw = clean(formData.get("preferred_language"));
+  if (!isAppLocale(langRaw)) throw new Error("Invalid language. Choose English or Spanish.");
+  const preferred_language: AppLocale = langRaw;
   const { error } = await supabase
     .from("employees")
     .update({
@@ -114,7 +115,7 @@ export async function updateEmployeeGeneral(id: string, formData: FormData) {
   if (error) throw new Error(error.message);
   // If an admin edits their own language, refresh the cookie for this session.
   const me = await getMe(supabase);
-  if (me?.employeeId === id) await setLocaleCookie(preferred_language);
+  if (me?.employeeId === id) await writeLocaleCookie(preferred_language);
   revalidatePath(`/staff/employees/${id}`);
   revalidatePath("/staff/employees");
 }

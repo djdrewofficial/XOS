@@ -17,6 +17,10 @@ import {
   type Access,
   type Role,
 } from "@/lib/permissions";
+import {
+  preferredLanguageFromRow,
+  withPreferredLanguageFallback,
+} from "@/lib/preferredLanguageColumn";
 
 type Client = SupabaseClient;
 
@@ -98,11 +102,32 @@ async function resolveMe(sb: Client, user: { id: string; email?: string }): Prom
     };
   }
 
-  // Staff: resolve the employee + tier.
-  const empQuery = account?.employee_id
-    ? sb.from("employees").select("id, permission_tier, landing_page, preferred_language").eq("id", account.employee_id)
-    : sb.from("employees").select("id, permission_tier, landing_page, preferred_language").eq("auth_user_id", user.id);
-  const { data: emp } = await empQuery.maybeSingle();
+  // Staff: resolve the employee + tier. preferred_language may be missing until
+  // migration 00250 is applied — fall back to English rather than /no-access.
+  type EmpRow = {
+    id: string;
+    permission_tier: string;
+    landing_page: string | null;
+    preferred_language?: string | null;
+  };
+  const empFilter = account?.employee_id
+    ? { col: "id" as const, val: account.employee_id as string }
+    : { col: "auth_user_id" as const, val: user.id };
+  const empResult = await withPreferredLanguageFallback<EmpRow>({
+    withLang: () =>
+      sb
+        .from("employees")
+        .select("id, permission_tier, landing_page, preferred_language")
+        .eq(empFilter.col, empFilter.val)
+        .maybeSingle(),
+    withoutLang: () =>
+      sb
+        .from("employees")
+        .select("id, permission_tier, landing_page")
+        .eq(empFilter.col, empFilter.val)
+        .maybeSingle(),
+  });
+  const emp = (empResult.data as EmpRow | null) ?? null;
 
   // No employee row → this user has no staff identity. DENY by default. The one
   // exception is a configured owner email (OWNER_EMAILS), which break-glass
@@ -134,10 +159,7 @@ async function resolveMe(sb: Client, user: { id: string; email?: string }): Prom
 
   const role = emp.permission_tier as Role;
   const employeeId = emp.id as string;
-  const preferredLanguage =
-    emp.preferred_language === "es" || emp.preferred_language === "en"
-      ? (emp.preferred_language as "en" | "es")
-      : ("en" as const);
+  const preferredLanguage = preferredLanguageFromRow(emp);
 
   if (role === "master_admin") {
     return {

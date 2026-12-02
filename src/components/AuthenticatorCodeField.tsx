@@ -1,12 +1,14 @@
+import { useTranslations } from "next-intl";
+
 /** The 6-digit authenticator box shared by /2fa, the reset page, and My Account. */
 export default function AuthenticatorCodeField({
   value,
   onChange,
-  label = "Authenticator code",
+  label,
   hint,
   autoFocus = false,
   inputClassName = "input w-full",
-  placeholder = "6-digit code",
+  placeholder,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -16,9 +18,10 @@ export default function AuthenticatorCodeField({
   inputClassName?: string;
   placeholder?: string;
 }) {
+  const t = useTranslations("mfa");
   return (
     <div className="mb-4">
-      <label className="label-xs">{label}</label>
+      <label className="label-xs">{label ?? t("authenticatorCode")}</label>
       <input
         autoFocus={autoFocus}
         type="text"
@@ -29,7 +32,7 @@ export default function AuthenticatorCodeField({
         value={value}
         onChange={(e) => onChange(e.target.value.replace(/\D/g, "").slice(0, 6))}
         className={inputClassName}
-        placeholder={placeholder}
+        placeholder={placeholder ?? t("sixDigitCode")}
       />
       {hint ? <p className="mt-1 text-[11px] leading-snug text-zinc-500">{hint}</p> : null}
     </div>

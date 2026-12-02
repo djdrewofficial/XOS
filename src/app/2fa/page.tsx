@@ -13,6 +13,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { elevateSessionWithTotp } from "@/lib/mfaStepUp";
 import { friendlySupabaseMfaError, maskPhone, pickMfaMethod, sixDigitCode, type MfaMethod } from "@/lib/mfaMethods";
 import { TRUSTED_DEVICE_TTL_SEC } from "@/lib/trustedDevice";
+import { syncMyLocaleCookie } from "@/app/(app)/account/localeActions";
 
 type PhoneFactor = { id: string; phone: string | null };
 
@@ -102,6 +103,7 @@ export default function TwoFactorChallengePage() {
         console.warn("remember device:", remembered.error);
       }
     }
+    await syncMyLocaleCookie().catch(() => null);
     const next = new URLSearchParams(window.location.search).get("next");
     if (next && next.startsWith("/sso/")) {
       window.location.assign(next);

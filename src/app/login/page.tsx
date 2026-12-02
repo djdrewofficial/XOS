@@ -11,12 +11,13 @@ import PasskeyLogin from "@/components/PasskeyLogin";
 import { cancelPasskeyCeremony } from "@/lib/passkeyBrowser";
 import { createClient } from "@/lib/supabase/client";
 import { safeStaffNext, staffCallbackUrl } from "@/lib/staffSso";
+import { syncMyLocaleCookie } from "@/app/(app)/account/localeActions";
 
 type Step = "choices" | "email";
 
-const ERRORS: Record<string, string> = {
-  "not-staff": "That Google or Apple account is not an XOS staff login.",
-  sso: "Google or Apple sign-in did not finish. Check the provider setup and try again.",
+const ERROR_KEYS: Record<string, "errorNotStaff" | "errorSso"> = {
+  "not-staff": "errorNotStaff",
+  sso: "errorSso",
 };
 
 export default function LoginPage() {
@@ -29,7 +30,7 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(() => {
     if (typeof window === "undefined") return null;
     const code = new URLSearchParams(window.location.search).get("error");
-    return code && ERRORS[code] ? ERRORS[code] : null;
+    return code && ERROR_KEYS[code] ? t(ERROR_KEYS[code]) : null;
   });
   const [loading, setLoading] = useState(false);
 
@@ -48,7 +49,7 @@ export default function LoginPage() {
     const supabase = createClient();
     const { data: signIn, error: signError } = await supabase.auth.signInWithPassword({ email, password });
     if (signError) {
-      setError(signError.message);
+      setError(/invalid login credentials/i.test(signError.message) ? t("invalidCredentials") : signError.message);
       setLoading(false);
       return;
     }
@@ -60,9 +61,11 @@ export default function LoginPage() {
       (aal?.nextLevel === "aal2" && aal.currentLevel !== "aal2") ||
       ((emailMfa || passkeyMfa) && aal?.currentLevel !== "aal2");
     if (needsSecondFactor) {
+      // Cookie sync after 2FA succeeds (session is elevated there).
       router.push(next ? `/2fa?next=${encodeURIComponent(next)}` : "/2fa");
       return;
     }
+    await syncMyLocaleCookie().catch(() => null);
     if (next) {
       window.location.assign(next);
       return;
@@ -71,6 +74,7 @@ export default function LoginPage() {
   }
 
   async function afterPasskey() {
+    await syncMyLocaleCookie().catch(() => null);
     const next = safeStaffNext(new URLSearchParams(window.location.search).get("next"));
     if (next) {
       window.location.assign(next);

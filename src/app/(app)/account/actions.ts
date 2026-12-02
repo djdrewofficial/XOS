@@ -24,7 +24,7 @@ import { flashPhoneNotice } from "@/lib/phoneNotice";
 import { revokeAllTrustedDevicesForUser } from "@/lib/trustedDeviceServer";
 import { assertNotImpersonating } from "@/lib/impersonationServer";
 import { isAppLocale, type AppLocale } from "@/lib/locale";
-import { setLocaleCookie } from "@/lib/localeCookie";
+import { writeLocaleCookie } from "@/lib/localeCookie";
 import type { PasswordChangeResult } from "./passwordChangeResult";
 
 async function revokeTrustAfterPasswordChange(userId: string): Promise<void> {
@@ -59,8 +59,9 @@ export async function updateMyProfile(formData: FormData) {
   const admin = createAdminClient();
   const { data: before } = await admin.from("employees").select("phone").eq("id", id).maybeSingle();
   const phone = clean(formData.get("phone"));
-  const langRaw = clean(formData.get("preferred_language")) ?? "en";
-  const preferred_language: AppLocale = isAppLocale(langRaw) ? langRaw : "en";
+  const langRaw = clean(formData.get("preferred_language"));
+  if (!isAppLocale(langRaw)) throw new Error("Invalid language. Choose English or Spanish.");
+  const preferred_language: AppLocale = langRaw;
   const { error } = await admin
     .from("employees")
     .update({
@@ -79,7 +80,7 @@ export async function updateMyProfile(formData: FormData) {
     })
     .eq("id", id);
   if (error) throw new Error(error.message);
-  await setLocaleCookie(preferred_language);
+  await writeLocaleCookie(preferred_language);
   const sync = await syncEmployeeLoginPhone(id, phone, before?.phone ?? null);
   if (sync.notice) await flashPhoneNotice(sync.notice);
   revalidatePath("/account");

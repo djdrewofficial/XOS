@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
+import { useTranslations } from "next-intl";
 import { disableEmailMfa, removeSupabaseFactorWithEmailCode, sendEmailMfaCode, turnOffVerifiedFactor, verifyEmailMfaCode } from "@/app/(app)/account/mfaActions";
 import { createClient } from "@/lib/supabase/client";
 import { friendlySupabaseMfaError, maskEmail, maskPhone, sixDigitCode } from "@/lib/mfaMethods";
@@ -29,6 +30,8 @@ export default function TwoFactorSetup({
   passkeyCount?: number;
 }) {
   const router = useRouter();
+  const t = useTranslations("twoFactorSetup");
+  const tCommon = useTranslations("common");
   const [supabase] = useState(() => createClient());
   const [loading, setLoading] = useState(true);
   const [totp, setTotp] = useState<Factor | null>(null);
@@ -77,32 +80,27 @@ export default function TwoFactorSetup({
 
   const [remove, setRemove] = useState<{ factorId: string; label: string } | null>(null);
 
-  if (loading) return <p className="text-sm text-zinc-500">Loading…</p>;
+  if (loading) return <p className="text-sm text-zinc-500">{tCommon("loading")}</p>;
 
   return (
     <div className="space-y-6">
       {required && !anyOn && (
         <p className="rounded-lg bg-amber-500/10 px-3 py-2 text-sm font-semibold text-amber-700 dark:text-amber-300">
-          Your account needs a passkey or two-factor authentication before you can use XOS. Add a passkey above, or turn on a code here.
+          {t("required")}
         </p>
       )}
       {anyOn ? (
         <p className="inline-flex items-center gap-2 rounded-lg bg-emerald-500/10 px-3 py-2 text-sm font-semibold text-emerald-700 dark:text-emerald-300">
-          ✓ Two-factor authentication is on
+          {t("isOn")}
         </p>
       ) : null}
       <p className="text-sm text-zinc-600 dark:text-zinc-400">
-        Password sign-in can ask for an authenticator app, a text message, or a code emailed to you.
-        You can turn on more than one and pick whichever you have. A passkey sign-in does not ask for a code.
+        {t("intro")}
       </p>
 
       <Method
-        title="Authenticator app"
-        body={
-          totp
-            ? "A code from your authenticator app works at sign-in."
-            : "Google Authenticator, 1Password, Authy, or any TOTP app."
-        }
+        title={t("authenticatorTitle")}
+        body={totp ? t("authenticatorOn") : t("authenticatorOff")}
       >
         <TotpEditor
           factor={totp}
@@ -111,17 +109,13 @@ export default function TwoFactorSetup({
             await refresh();
             router.refresh();
           }}
-          onTurnOff={(factor) => turnOffFactor(factor, "authenticator app")}
+          onTurnOff={(factor) => turnOffFactor(factor, t("labelAuthenticator"))}
         />
       </Method>
 
       <Method
-        title="Text message"
-        body={
-          phoneFactor
-            ? `Codes go to ${maskPhone(phoneFactor.phone)}.`
-            : "A one-time code texted to your mobile. XOS sends it through the same texting line as the rest of the office."
-        }
+        title={t("textTitle")}
+        body={phoneFactor ? t("textOn", { to: maskPhone(phoneFactor.phone) }) : t("textOff")}
       >
         <PhoneEditor
           factor={phoneFactor}
@@ -132,23 +126,23 @@ export default function TwoFactorSetup({
             await refresh();
             router.refresh();
           }}
-          onTurnOff={(factor) => turnOffFactor(factor, "text message")}
+          onTurnOff={(factor) => turnOffFactor(factor, t("labelText"))}
         />
       </Method>
 
       <Method
-        title="Email code"
+        title={t("emailTitle")}
         body={
           emailOn && email
-            ? `Codes go to ${email}.`
+            ? t("emailOn", { email })
             : email
-              ? `A one-time code emailed to ${email}. It expires in 10 minutes and works once.`
-              : "A one-time code emailed to the address on this login."
+              ? t("emailOffWithAddress", { email })
+              : t("emailOffNoAddress")
         }
       >
         {!emailReady ? (
           <div className="rounded-lg border border-amber-300/70 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100">
-            <p className="mb-1 font-semibold">One-time setup needed</p>
+            <p className="mb-1 font-semibold">{t("setupNeeded")}</p>
             <p>
               Run migration{" "}
               <code className="rounded bg-black/5 px-1.5 py-0.5 dark:bg-white/10">supabase/migrations/00209_staff_email_mfa.sql</code>{" "}
@@ -220,6 +214,8 @@ function TotpEditor({
   onTurnOff: (factor: Factor) => void;
   onError: (message: string | null) => void;
 }) {
+  const t = useTranslations("twoFactorSetup");
+  const tCommon = useTranslations("common");
   const [supabase] = useState(() => createClient());
   const [enrolling, setEnrolling] = useState(false);
   const [qr, setQr] = useState<string | null>(null);
@@ -240,7 +236,7 @@ function TotpEditor({
     const { data, error } = await supabase.auth.mfa.enroll({ factorType: "totp", friendlyName: "Authenticator app" });
     setBusy(false);
     if (error || !data || data.type !== "totp") {
-      onError(error?.message ?? "Could not start authenticator setup.");
+      onError(error?.message ?? t("couldNotStartAuthenticator"));
       return;
     }
     setQr(data.totp.qr_code);
@@ -256,7 +252,7 @@ function TotpEditor({
     const { data: challenge, error: challengeErr } = await supabase.auth.mfa.challenge({ factorId });
     if (challengeErr || !challenge) {
       setBusy(false);
-      onError(challengeErr?.message ?? "Could not verify the code.");
+      onError(challengeErr?.message ?? t("couldNotVerify"));
       return;
     }
     const { error } = await supabase.auth.mfa.verify({ factorId, challengeId: challenge.id, code: code.trim() });
@@ -275,43 +271,43 @@ function TotpEditor({
   if (factor && !enrolling) {
     return (
       <button onClick={() => onTurnOff(factor)} className="btn-ghost px-4 py-2 text-xs text-red-600 dark:text-red-400">
-        Turn off authenticator
+        {t("turnOffAuthenticator")}
       </button>
     );
   }
   if (!enrolling) {
     return (
       <button onClick={start} disabled={busy} className="btn-primary px-5 py-2 text-sm disabled:opacity-50">
-        {busy ? "Starting…" : "Set up authenticator app"}
+        {busy ? t("starting") : t("setUpAuthenticator")}
       </button>
     );
   }
   return (
     <div className="space-y-3">
-      <p className="text-sm text-zinc-600 dark:text-zinc-400">1. Scan this with your authenticator app.</p>
+      <p className="text-sm text-zinc-600 dark:text-zinc-400">{t("scanStep")}</p>
       {qr && (
         <div className="inline-block rounded-xl bg-white p-3">
           {qr.trim().startsWith("<svg") ? (
             <div className="size-44" dangerouslySetInnerHTML={{ __html: qr }} />
           ) : (
             // eslint-disable-next-line @next/next/no-img-element
-            <img src={qr} alt="Authenticator QR code" className="size-44" />
+            <img src={qr} alt={t("qrAlt")} className="size-44" />
           )}
         </div>
       )}
       {secret && (
         <p className="text-xs text-zinc-500">
-          Can&apos;t scan? Enter this key manually:{" "}
+          {t("cantScan")}{" "}
           <code className="rounded bg-black/[0.06] px-1.5 py-0.5 font-mono dark:bg-white/10">{secret}</code>
         </p>
       )}
       <div>
-        <label className="label-xs">2. Enter the 6-digit code it shows</label>
+        <label className="label-xs">{t("enterCodeStep")}</label>
         <CodeBox value={code} onChange={setCode} />
       </div>
       <div className="flex gap-2">
         <button onClick={verify} disabled={busy || !sixDigitCode(code)} className="btn-primary px-5 py-2 text-sm disabled:opacity-50">
-          {busy ? "Verifying…" : "Turn on authenticator"}
+          {busy ? t("verifying") : t("turnOnAuthenticator")}
         </button>
         <button
           onClick={() => {
@@ -322,7 +318,7 @@ function TotpEditor({
           }}
           className="btn-ghost px-4 py-2 text-sm"
         >
-          Cancel
+          {tCommon("cancel")}
         </button>
       </div>
     </div>
@@ -344,6 +340,8 @@ function PhoneEditor({
   onTurnOff: (factor: Factor) => void;
   onError: (message: string | null) => void;
 }) {
+  const t = useTranslations("twoFactorSetup");
+  const tCommon = useTranslations("common");
   const [supabase] = useState(() => createClient());
   const [number, setNumber] = useState(suggestedPhone ?? "");
   const [factorId, setFactorId] = useState<string | null>(null);
@@ -355,7 +353,7 @@ function PhoneEditor({
     onError(null);
     const phone = toE164(number.trim());
     if (!phone) {
-      onError("Enter a mobile number, like 305-555-0199.");
+      onError(t("enterMobile"));
       return;
     }
     setBusy(true);
@@ -372,13 +370,13 @@ function PhoneEditor({
     });
     if (enrolled.error || !enrolled.data) {
       setBusy(false);
-      onError(friendlySupabaseMfaError(enrolled.error?.message ?? "Could not start text verification."));
+      onError(friendlySupabaseMfaError(enrolled.error?.message ?? t("couldNotStartText")));
       return;
     }
     const challenged = await supabase.auth.mfa.challenge({ factorId: enrolled.data.id, channel: "sms" });
     setBusy(false);
     if (challenged.error || !challenged.data) {
-      onError(friendlySupabaseMfaError(challenged.error?.message ?? "Could not text a code."));
+      onError(friendlySupabaseMfaError(challenged.error?.message ?? t("couldNotText")));
       return;
     }
     setFactorId(enrolled.data.id);
@@ -404,9 +402,9 @@ function PhoneEditor({
   if (factor && !challengeId) {
     return (
       <div className="space-y-2">
-        <p className="text-xs text-zinc-500">To use a different number, turn this off and set it up again.</p>
+        <p className="text-xs text-zinc-500">{t("differentNumber")}</p>
         <button onClick={() => onTurnOff(factor)} className="btn-ghost px-4 py-2 text-xs text-red-600 dark:text-red-400">
-          Turn off text message
+          {t("turnOffText")}
         </button>
       </div>
     );
@@ -416,25 +414,25 @@ function PhoneEditor({
     <div className="space-y-3">
       {!challengeId ? (
         <>
-          <label className="label-xs">Mobile number</label>
+          <label className="label-xs">{t("mobileNumber")}</label>
           <input value={number} onChange={(e) => setNumber(e.target.value)} className="input w-full max-w-xs" placeholder="+13055550199" />
           {phoneSource && suggestedPhone && number === suggestedPhone && (
             <p className="text-xs text-zinc-500">
-              {phoneSource === "login" ? "This is the mobile number on your login." : "This is the mobile number on your staff profile."}{" "}
-              Shown as {formatPhone(suggestedPhone) ?? suggestedPhone}.
+              {phoneSource === "login" ? t("numberOnLogin") : t("numberOnProfile")}{" "}
+              {t("shownAs", { phone: formatPhone(suggestedPhone) ?? suggestedPhone })}
             </p>
           )}
           <button onClick={send} disabled={busy || !number.trim()} className="btn-primary px-5 py-2 text-sm disabled:opacity-50">
-            {busy ? "Sending…" : "Text me a code"}
+            {busy ? t("sending") : t("textMeCode")}
           </button>
         </>
       ) : (
         <>
-          <p className="text-sm text-zinc-600 dark:text-zinc-400">Enter the 6-digit code we texted to {maskPhone(number)}.</p>
+          <p className="text-sm text-zinc-600 dark:text-zinc-400">{t("enterTextedCode", { to: maskPhone(number) })}</p>
           <CodeBox value={code} onChange={setCode} />
           <div className="flex gap-2">
             <button onClick={verify} disabled={busy || !sixDigitCode(code)} className="btn-primary px-5 py-2 text-sm disabled:opacity-50">
-              {busy ? "Verifying…" : "Turn on text message"}
+              {busy ? t("verifying") : t("turnOnText")}
             </button>
             <button
               onClick={() => {
@@ -444,7 +442,7 @@ function PhoneEditor({
               }}
               className="btn-ghost px-4 py-2 text-sm"
             >
-              Cancel
+              {tCommon("cancel")}
             </button>
           </div>
         </>
@@ -464,6 +462,8 @@ function EmailEditor({
   onChanged: (on: boolean) => Promise<void>;
   onError: (message: string | null) => void;
 }) {
+  const t = useTranslations("twoFactorSetup");
+  const tCommon = useTranslations("common");
   const [phase, setPhase] = useState<"idle" | "code">("idle");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
@@ -510,26 +510,26 @@ function EmailEditor({
   if (enrolled && phase === "idle") {
     return (
       <button onClick={turnOff} disabled={busy} className="btn-ghost px-4 py-2 text-xs text-red-600 disabled:opacity-50 dark:text-red-400">
-        {busy ? "Removing…" : "Turn off email codes"}
+        {busy ? t("removing") : t("turnOffEmail")}
       </button>
     );
   }
   if (phase === "idle") {
     return (
       <button onClick={send} disabled={busy || !email} className="btn-primary px-5 py-2 text-sm disabled:opacity-50">
-        {busy ? "Sending…" : "Email me a code"}
+        {busy ? t("sending") : t("emailMeCode")}
       </button>
     );
   }
   return (
     <div className="space-y-3">
       <p className="text-sm text-zinc-600 dark:text-zinc-400">
-        Enter the 6-digit code we sent to {email ? maskEmail(email) : "your email"}.
+        {t("enterEmailedCode", { to: email ? maskEmail(email) : t("yourEmail") })}
       </p>
       <CodeBox value={code} onChange={setCode} />
       <div className="flex gap-2">
         <button onClick={verify} disabled={busy || !sixDigitCode(code)} className="btn-primary px-5 py-2 text-sm disabled:opacity-50">
-          {busy ? "Verifying…" : "Turn on email codes"}
+          {busy ? t("verifying") : t("turnOnEmail")}
         </button>
         <button
           onClick={() => {
@@ -539,7 +539,7 @@ function EmailEditor({
           }}
           className="btn-ghost px-4 py-2 text-sm"
         >
-          Cancel
+          {tCommon("cancel")}
         </button>
       </div>
     </div>
@@ -559,6 +559,8 @@ function EmailRemoval({
   onDone: () => Promise<void>;
   onError: (message: string | null) => void;
 }) {
+  const t = useTranslations("twoFactorSetup");
+  const tCommon = useTranslations("common");
   const [code, setCode] = useState("");
   const [sent, setSent] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -591,21 +593,21 @@ function EmailRemoval({
   return (
     <div className="space-y-3 rounded-lg border border-zinc-200 p-3 dark:border-white/10">
       <p className="text-sm text-zinc-600 dark:text-zinc-400">
-        This sign-in hasn&apos;t used the {label} yet. Enter a fresh email code to turn it off. You&apos;ll be signed out of other devices.
+        {t("removalIntro", { label })}
       </p>
       {sent ? <CodeBox value={code} onChange={setCode} /> : null}
       <div className="flex gap-2">
         {!sent ? (
           <button onClick={send} disabled={busy} className="btn-primary px-4 py-2 text-sm disabled:opacity-50">
-            {busy ? "Sending…" : "Email me a code"}
+            {busy ? t("sending") : t("emailMeCode")}
           </button>
         ) : (
           <button onClick={confirm} disabled={busy || !sixDigitCode(code)} className="btn-primary px-4 py-2 text-sm disabled:opacity-50">
-            {busy ? "Removing…" : "Turn it off"}
+            {busy ? t("removing") : t("turnItOff")}
           </button>
         )}
         <button onClick={onCancel} className="btn-ghost px-4 py-2 text-sm">
-          Cancel
+          {tCommon("cancel")}
         </button>
       </div>
     </div>
