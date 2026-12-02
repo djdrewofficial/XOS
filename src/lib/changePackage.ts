@@ -37,6 +37,7 @@ export {
   formatPackageChangeLog,
   hasSignedOrSentAgreement,
   packageOverrideOnPackageChange,
+  resolveEditFormPackageOverride,
   shouldApplyDepositDefault,
 } from "@/lib/changePackageLogic";
 

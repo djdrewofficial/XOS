@@ -253,16 +253,22 @@ export async function updateEvent(id: string, formData: FormData) {
   const supabase = await createClient();
   const { data: before } = await supabase
     .from("events")
-    .select("package_id, deposit_value")
+    .select("package_id, deposit_value, package_price_override")
     .eq("id", id)
     .single();
   const payload = eventPayload(formData);
   const packageChanged =
     !!payload.package_id && payload.package_id !== before?.package_id;
   // Legacy /events/[id]/edit form pre-fills the old override. On package change,
-  // clear it (and the description override) so pricing matches Change Package.
+  // clear stale/empty overrides but honor a newly typed custom price.
+  let manualOverride = payload.package_price_override != null;
   if (packageChanged) {
-    payload.package_price_override = null;
+    const { resolveEditFormPackageOverride } = await import("@/lib/changePackageLogic");
+    payload.package_price_override = resolveEditFormPackageOverride({
+      previousOverride: before?.package_price_override as number | null | undefined,
+      submittedOverride: payload.package_price_override,
+    });
+    manualOverride = payload.package_price_override != null;
     (payload as Record<string, unknown>).package_description_override = null;
   }
   const { error } = await supabase.from("events").update(payload).eq("id", id);
@@ -284,7 +290,7 @@ export async function updateEvent(id: string, formData: FormData) {
       id,
       payload.package_id,
       payload.event_date,
-      false,
+      manualOverride,
       { skipDeposit },
     );
   }

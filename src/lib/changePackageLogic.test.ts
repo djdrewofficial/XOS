@@ -9,6 +9,7 @@ import {
   formatPackageChangeLog,
   hasSignedOrSentAgreement,
   packageOverrideOnPackageChange,
+  resolveEditFormPackageOverride,
   shouldApplyDepositDefault,
 } from "./changePackageLogic.ts";
 
@@ -161,6 +162,36 @@ describe("packageOverrideOnPackageChange", () => {
     assert.equal(
       packageOverrideOnPackageChange({ overrideSubmitted: true, packagePriceOverride: 3000 }),
       3000,
+    );
+  });
+});
+
+describe("resolveEditFormPackageOverride", () => {
+  it("clears when the submitted override is empty", () => {
+    assert.equal(
+      resolveEditFormPackageOverride({ previousOverride: 2450, submittedOverride: null }),
+      null,
+    );
+  });
+
+  it("clears when the submitted override is still the old pre-filled value", () => {
+    assert.equal(
+      resolveEditFormPackageOverride({ previousOverride: 2450, submittedOverride: 2450 }),
+      null,
+    );
+  });
+
+  it("honors a newly typed custom price on the same save", () => {
+    assert.equal(
+      resolveEditFormPackageOverride({ previousOverride: 2450, submittedOverride: 3500 }),
+      3500,
+    );
+  });
+
+  it("honors a new custom price when there was no previous override", () => {
+    assert.equal(
+      resolveEditFormPackageOverride({ previousOverride: null, submittedOverride: 2800 }),
+      2800,
     );
   });
 });

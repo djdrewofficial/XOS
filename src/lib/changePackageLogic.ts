@@ -169,6 +169,27 @@ export function packageOverrideOnPackageChange(opts: {
   return Math.max(0, Number.isFinite(n) ? n : 0);
 }
 
+/**
+ * Legacy /events/[id]/edit form: on package change, clear a stale pre-filled
+ * override (empty or still equal to the previous override). Honor a newly typed
+ * custom price in the same save.
+ */
+export function resolveEditFormPackageOverride(opts: {
+  previousOverride: number | null | undefined;
+  submittedOverride: number | null | undefined;
+}): number | null {
+  if (opts.submittedOverride == null || !Number.isFinite(Number(opts.submittedOverride))) {
+    return null;
+  }
+  const submitted = Number(opts.submittedOverride);
+  const previous =
+    opts.previousOverride == null || !Number.isFinite(Number(opts.previousOverride))
+      ? null
+      : Number(opts.previousOverride);
+  if (previous != null && submitted === previous) return null;
+  return Math.max(0, submitted);
+}
+
 /** Catalog addon ids staff confirmed for removal — never re-add as new package defaults. */
 export function confirmedRemovalAddonIds(opts: {
   removeEventAddonIds: Iterable<string>;
