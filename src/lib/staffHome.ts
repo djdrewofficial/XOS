@@ -2,10 +2,12 @@
    Pure functions so tests never touch Supabase or GPS.
    "Today" is always America/New_York (see nyToday). */
 
-import { nyToday, STAFF_SCHEDULE_TZ } from "@/lib/staffSchedule";
-import { bcp47, type AppLocale } from "@/lib/locale";
+import { bcp47, STAFF_TZ, type AppLocale } from "@/lib/locale";
+import { nyToday } from "@/lib/staffTz";
 
-export { nyToday, STAFF_SCHEDULE_TZ };
+/** @deprecated Prefer STAFF_TZ from locale — kept for existing imports. */
+export const STAFF_SCHEDULE_TZ = STAFF_TZ;
+export { nyToday };
 
 export type StaffHomeAssignment = {
   eventStaffId: string;
@@ -67,7 +69,7 @@ export function formatClockTime(
 ): string {
   if (!iso) return "";
   return new Date(iso).toLocaleString(bcp47(locale), {
-    timeZone: STAFF_SCHEDULE_TZ,
+    timeZone: STAFF_TZ,
     hour: "numeric",
     minute: "2-digit",
   });

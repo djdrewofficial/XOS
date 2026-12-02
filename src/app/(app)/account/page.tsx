@@ -134,16 +134,16 @@ export default async function AccountPage() {
               </div>
               <div className="col-span-2 flex flex-wrap items-center justify-between gap-3">
                 <p className="text-xs text-zinc-500">
-                  Email: <span className="text-zinc-700 dark:text-zinc-300">{emp.email ?? "—"}</span>
-                  <span className="ml-1 text-zinc-400">(managed by an admin)</span>
+                  {t("emailLabel")}: <span className="text-zinc-700 dark:text-zinc-300">{emp.email ?? "—"}</span>
+                  <span className="ml-1 text-zinc-400">{t("managedByAdmin")}</span>
                   <Link
                     href="#change-password"
                     className="ml-3 font-semibold text-brand hover:underline dark:text-brand-lighter"
                   >
-                    Change password
+                    {t("changePassword")}
                   </Link>
                 </p>
-                <SaveButton>Save changes</SaveButton>
+                <SaveButton>{t("saveChanges")}</SaveButton>
               </div>
             </form>
           </div>

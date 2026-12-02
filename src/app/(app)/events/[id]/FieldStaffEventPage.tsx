@@ -88,10 +88,10 @@ export default async function FieldStaffEventPage({
             </h2>
             {ec.role && <p className="text-xs text-zinc-500">{ec.role}</p>}
             <dl className="mt-3 space-y-1 text-sm">
-              {c.organization && <Row label="Organization">{c.organization}</Row>}
-              <Row label="Cell">{c.cell_phone ? <a href={tel(c.cell_phone)} className="text-brand hover:underline">{c.cell_phone}</a> : "—"}</Row>
-              <Row label="Email">{c.email ? <a href={`mailto:${c.email}`} className="text-brand hover:underline">{c.email}</a> : "—"}</Row>
-              {event.use_client_address && c.mailing_address && <Row label="Address">{c.mailing_address}</Row>}
+              {c.organization && <Row label={t("organization")}>{c.organization}</Row>}
+              <Row label={t("cell")}>{c.cell_phone ? <a href={tel(c.cell_phone)} className="text-brand hover:underline">{c.cell_phone}</a> : "—"}</Row>
+              <Row label={t("email")}>{c.email ? <a href={`mailto:${c.email}`} className="text-brand hover:underline">{c.email}</a> : "—"}</Row>
+              {event.use_client_address && c.mailing_address && <Row label={t("address")}>{c.mailing_address}</Row>}
             </dl>
           </div>
         );
@@ -105,28 +105,28 @@ export default async function FieldStaffEventPage({
       <div className="card p-5">
         <h2 className="card-title">Event Details</h2>
         <dl className="space-y-1 text-sm">
-          <Row label="Type">{event.event_type?.name ?? "—"}</Row>
-          <Row label="Name">{event.name || "—"}</Row>
-          <Row label="Date">{event.event_date ? dateLabel : "—"}</Row>
-          <Row label="Setup">{fmtTime(event.setup_time)}</Row>
-          <Row label="Start / End">{fmtTime(event.start_time)} / {fmtTime(event.end_time)}</Row>
-          <Row label="Guests">{event.guest_count ?? "—"}</Row>
+          <Row label={t("type")}>{event.event_type?.name ?? "—"}</Row>
+          <Row label={t("name")}>{event.name || "—"}</Row>
+          <Row label={t("date")}>{event.event_date ? dateLabel : "—"}</Row>
+          <Row label={t("setup")}>{fmtTime(event.setup_time)}</Row>
+          <Row label={t("startEnd")}>{fmtTime(event.start_time)} / {fmtTime(event.end_time)}</Row>
+          <Row label={t("guests")}>{event.guest_count ?? "—"}</Row>
         </dl>
       </div>
       <div className="card p-5">
         <h2 className="card-title">Venue</h2>
         {venue ? (
           <dl className="space-y-1 text-sm">
-            <Row label="Name">{venue.name}</Row>
-            {event.venue_room?.name && <Row label="Room">{event.venue_room.name}</Row>}
-            <Row label="Address">
+            <Row label={t("name")}>{venue.name}</Row>
+            {event.venue_room?.name && <Row label={t("room")}>{event.venue_room.name}</Row>}
+            <Row label={t("address")}>
               {[venue.address, venue.city, venue.state, venue.zip].filter(Boolean).join(", ") || "—"}
             </Row>
-            {venue.contact_name && <Row label="Contact">{venue.contact_name}</Row>}
-            {venue.phone && <Row label="Phone"><a href={tel(venue.phone)} className="text-brand hover:underline">{venue.phone}</a></Row>}
+            {venue.contact_name && <Row label={t("contact")}>{venue.contact_name}</Row>}
+            {venue.phone && <Row label={t("phone")}><a href={tel(venue.phone)} className="text-brand hover:underline">{venue.phone}</a></Row>}
           </dl>
         ) : (
-          <p className="text-sm text-zinc-500">{event.use_client_address ? "At the client's address (see Client tab)." : "No venue set."}</p>
+          <p className="text-sm text-zinc-500">{event.use_client_address ? t("atClientAddress") : t("noVenue")}</p>
         )}
       </div>
     </div>
@@ -137,7 +137,7 @@ export default async function FieldStaffEventPage({
     <div className="grid gap-5 lg:grid-cols-2">
       <div className="card p-5">
         <h2 className="card-title">Package</h2>
-        <p className="font-semibold">{event.package?.name ?? "No package"}</p>
+        <p className="font-semibold">{event.package?.name ?? t("noPackage")}</p>
         {event.package?.included_hours != null && (
           <p className="text-xs text-zinc-500">{event.package.included_hours} hours included</p>
         )}
@@ -153,7 +153,7 @@ export default async function FieldStaffEventPage({
         <ul className="space-y-3 text-sm">
           {addons.map((a) => (
             <li key={a.id}>
-              <span className="font-semibold">{a.name ?? "Add-on"}</span>
+              <span className="font-semibold">{a.name ?? t("addon")}</span>
               {a.quantity > 1 && <span className="text-zinc-500"> ×{a.quantity}</span>}
               {a.description && (
                 <p className="mt-1 whitespace-pre-wrap text-xs text-zinc-600 dark:text-zinc-400">{plain(a.description)}</p>
@@ -229,7 +229,7 @@ export default async function FieldStaffEventPage({
       if (!coveredNames.includes(n)) coveredNames.push(n);
     }
   } else if (openShiftId) {
-    coveredNames.push("General shift");
+    coveredNames.push(t("generalShift"));
   }
 
   // Clock in only on today's event pages when nothing else is open.
@@ -278,9 +278,9 @@ export default async function FieldStaffEventPage({
         <table className="w-full text-sm">
           <thead className="table-head">
             <tr>
-              <th className="px-4 py-2">Name</th>
-              <th className="px-4 py-2">Role</th>
-              <th className="px-4 py-2">Time</th>
+              <th className="px-4 py-2">{t("name")}</th>
+              <th className="px-4 py-2">{t("role")}</th>
+              <th className="px-4 py-2">{t("time")}</th>
             </tr>
           </thead>
           <tbody>
@@ -333,7 +333,7 @@ export default async function FieldStaffEventPage({
                 {r.quantity > 1 && <span className="text-zinc-500"> ×{r.quantity}</span>}
                 {r.notes && <span className="block text-xs text-zinc-500">{r.notes}</span>}
               </span>
-              <span className={`text-xs font-semibold ${r.packed ? "text-emerald-600" : "text-zinc-400"}`}>{r.packed ? t("packed") : "Not packed"}</span>
+              <span className={`text-xs font-semibold ${r.packed ? "text-emerald-600" : "text-zinc-400"}`}>{r.packed ? t("packed") : t("notPacked")}</span>
             </li>
           ))}
         </ul>
@@ -406,7 +406,7 @@ export default async function FieldStaffEventPage({
         <h2 className="card-title">Notes</h2>
         {canEdit && (
           <form action={addEventNote.bind(null, id)} className="mb-4 flex gap-2">
-            <input name="body" placeholder="Add a note…" className="input w-full" />
+            <input name="body" placeholder={t("addNote")} className="input w-full" />
             <button className="btn-primary px-5">Add</button>
           </form>
         )}
@@ -475,16 +475,16 @@ export default async function FieldStaffEventPage({
             {event.event_number && <span className="text-[10px] font-bold text-zinc-400 dark:text-zinc-600">EVENT ID: {event.event_number}</span>}
           </div>
           <dl className="space-y-1 text-sm">
-            <Row label="Type:">{event.event_type?.name ?? "—"}</Row>
-            <Row label="Setup:">{fmtTime(event.setup_time)}</Row>
-            <Row label="Times:">{fmtTime(event.start_time)} / {fmtTime(event.end_time)}</Row>
+            <Row label={`${t("type")}:`}>{event.event_type?.name ?? "—"}</Row>
+            <Row label={`${t("setup")}:`}>{fmtTime(event.setup_time)}</Row>
+            <Row label={`${t("times")}:`}>{fmtTime(event.start_time)} / {fmtTime(event.end_time)}</Row>
           </dl>
         </div>
         <div className="card p-4">
           <h2 className="card-title">Status Details</h2>
           <dl className="space-y-1 text-sm">
-            <Row label="Salesperson:">{event.salesperson ? `${event.salesperson.first_name} ${event.salesperson.last_name}` : "—"}</Row>
-            <Row label="Status:">{event.status?.name ?? "—"}</Row>
+            <Row label={`${t("salesperson")}:`}>{event.salesperson ? `${event.salesperson.first_name} ${event.salesperson.last_name}` : "—"}</Row>
+            <Row label={`${t("status")}:`}>{event.status?.name ?? "—"}</Row>
           </dl>
         </div>
       </div>

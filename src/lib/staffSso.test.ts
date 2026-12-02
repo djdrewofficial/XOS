@@ -76,14 +76,15 @@ describe("sign-in files", () => {
 
   it("shows Passkey, Email, Google, and Apple before the password form", () => {
     const passkey = login.indexOf("<PasskeyLogin");
-    const email = login.indexOf('label="Email"');
+    // Email label may be hardcoded or via next-intl auth.emailOrPhone.
+    const email = Math.max(login.indexOf('label="Email"'), login.indexOf('t("emailOrPhone")'), login.indexOf("emailOrPhone"));
     const google = login.indexOf('label="Google"');
     const apple = login.indexOf('label="Apple"');
     assert.ok(passkey > 0 && email > passkey && google > email && apple > google);
     assert.match(login, /username webauthn/);
-    assert.match(login, /Forgot password/);
+    assert.match(login, /forgotPassword|Forgot password/);
     assert.match(login, /signInWithOAuth/);
-    assert.match(login, /Back/);
+    assert.match(login, /Back|tCommon\(["']back["']\)|t\(["']back["']\)/);
     assert.doesNotMatch(login, /MFA_PASSKEY_COOKIE/);
   });
 

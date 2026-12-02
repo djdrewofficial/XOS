@@ -2,7 +2,17 @@
    and grouping rows into calendar months (or arbitrary period keys). */
 
 import { bcp47, type AppLocale } from "@/lib/locale";
-import { tMsg } from "@/lib/i18nMessages";
+
+const STATUS_LABELS: Record<string, { en: string; es: string }> = {
+  declined: { en: "Declined", es: "Rechazado" },
+  submitted: { en: "Submitted", es: "Enviado" },
+  pending: { en: "Pending", es: "Pendiente" },
+  approved: { en: "Approved", es: "Aprobado" },
+  paid: { en: "Paid", es: "Pagado" },
+  locked: { en: "Locked", es: "Bloqueado" },
+  open: { en: "Open", es: "Abierto" },
+  partial: { en: "Partial", es: "Parcial" },
+};
 
 export type PunchPairInput = {
   punch_type: string;
@@ -25,16 +35,17 @@ export function formatStatusLabel(
   status: string | null | undefined,
   locale: AppLocale | string = "en",
 ): string {
+  const lang = locale === "es" ? "es" : "en";
   const s = (status ?? "").toLowerCase();
-  if (s === "denied" || s === "declined") return tMsg(locale, "status.declined");
-  if (s === "pending") return tMsg(locale, "status.pending");
-  if (s === "submitted") return tMsg(locale, "status.submitted");
-  if (s === "approved") return tMsg(locale, "status.approved");
-  if (s === "paid") return tMsg(locale, "status.paid");
-  if (s === "locked") return tMsg(locale, "status.locked");
-  if (s === "open") return tMsg(locale, "status.open");
-  if (s === "partial") return tMsg(locale, "status.partial");
-  if (!s) return tMsg(locale, "common.none");
+  if (s === "denied" || s === "declined") return STATUS_LABELS.declined[lang];
+  if (s === "pending") return STATUS_LABELS.pending[lang];
+  if (s === "submitted") return STATUS_LABELS.submitted[lang];
+  if (s === "approved") return STATUS_LABELS.approved[lang];
+  if (s === "paid") return STATUS_LABELS.paid[lang];
+  if (s === "locked") return STATUS_LABELS.locked[lang];
+  if (s === "open") return STATUS_LABELS.open[lang];
+  if (s === "partial") return STATUS_LABELS.partial[lang];
+  if (!s) return "—";
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 

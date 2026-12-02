@@ -4,8 +4,9 @@
 
 import { bcp47, type AppLocale } from "@/lib/locale";
 import { tMsg } from "@/lib/i18nMessages";
+import { nyToday, STAFF_SCHEDULE_TZ } from "@/lib/staffTz";
 
-export const STAFF_SCHEDULE_TZ = "America/New_York";
+export { nyToday, STAFF_SCHEDULE_TZ };
 
 export type ScheduleStatusFlags = {
   counts_availability?: boolean | null;
@@ -63,16 +64,6 @@ export type ScheduleRecipientPreview = {
   emailBodyHtml: string;
   smsBody: string;
 };
-
-/** Calendar "today" in America/New_York as YYYY-MM-DD. */
-export function nyToday(now: Date = new Date()): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: STAFF_SCHEDULE_TZ,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(now);
-}
 
 /** Default window: today through six days later (the coming week) in NY. */
 export function defaultScheduleRange(today: string = nyToday()): { from: string; to: string } {

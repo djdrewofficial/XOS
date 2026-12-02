@@ -1,13 +1,26 @@
 /* Load staff message catalogs outside of next-intl (outbound email/SMS/push
-   and pure unit tests). Keep keys in sync with messages/en.json + es.json. */
+   and pure unit tests). Keep keys in sync with messages/en.json + es.json.
+   Uses readFileSync so Node's test runner (no JSON import attributes) works. */
 
-import en from "../../messages/en.json";
-import es from "../../messages/es.json";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { DEFAULT_LOCALE, parseAppLocale, type AppLocale } from "@/lib/locale";
 
-const catalogs: Record<AppLocale, typeof en> = { en, es };
+type Catalog = Record<string, unknown>;
 
-export function getCatalog(locale: AppLocale | string | null | undefined): typeof en {
+const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
+
+function loadCatalog(locale: AppLocale): Catalog {
+  return JSON.parse(readFileSync(join(root, `messages/${locale}.json`), "utf8")) as Catalog;
+}
+
+const catalogs: Record<AppLocale, Catalog> = {
+  en: loadCatalog("en"),
+  es: loadCatalog("es"),
+};
+
+export function getCatalog(locale: AppLocale | string | null | undefined): Catalog {
   return catalogs[parseAppLocale(locale)] ?? catalogs[DEFAULT_LOCALE];
 }
 
@@ -17,7 +30,7 @@ export function tMsg(
   path: string,
   vars?: Record<string, string | number>,
 ): string {
-  const cat = getCatalog(locale) as unknown as Record<string, unknown>;
+  const cat = getCatalog(locale);
   const parts = path.split(".");
   let cur: unknown = cat;
   for (const p of parts) {
@@ -42,16 +55,16 @@ export function notificationCopy(
   typeKey: string,
 ): { title: string; body: string } | null {
   const cat = getCatalog(locale);
-  const row = (cat.notifications as Record<string, { title?: string; body?: string } | undefined>)[typeKey];
+  const notifications = cat.notifications as
+    | Record<string, { title?: string; body?: string } | undefined>
+    | undefined;
+  const row = notifications?.[typeKey];
   if (!row?.title) return null;
   return { title: row.title, body: row.body ?? "" };
 }
 
 /** Flatten nested message objects to "a.b.c" keys (for parity tests). */
-export function flattenMessageKeys(
-  obj: Record<string, unknown>,
-  prefix = "",
-): string[] {
+export function flattenMessageKeys(obj: Record<string, unknown>, prefix = ""): string[] {
   const keys: string[] = [];
   for (const [k, v] of Object.entries(obj)) {
     if (k === "_glossary") continue;
