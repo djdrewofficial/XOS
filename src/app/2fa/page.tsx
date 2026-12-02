@@ -22,6 +22,7 @@ type PhoneFactor = { id: string; phone: string | null };
 export default function TwoFactorChallengePage() {
   const router = useRouter();
   const t = useTranslations("auth");
+  const tMfa = useTranslations("mfa");
   const tCommon = useTranslations("common");
   const supabaseRef = useRef<SupabaseClient | null>(null);
   function supabase() {
@@ -128,12 +129,12 @@ export default function TwoFactorChallengePage() {
       const { data, error: challengeErr } = await supabase().auth.mfa.challenge({ factorId: phoneId, channel: "sms" });
       setBusy(false);
       if (challengeErr || !data) {
-        setError(friendlySupabaseMfaError(challengeErr?.message ?? "Couldn't text a code."));
+        setError(friendlySupabaseMfaError(challengeErr?.message ?? tMfa("couldntText")));
         return;
       }
       setPhoneChallengeId(data.id);
       setSentAt(Date.now());
-      setInfo(`We sent a code to ${maskPhone(phoneNumber)}.`);
+      setInfo(tMfa("sentTo", { to: maskPhone(phoneNumber) }));
       return;
     }
     if (next === "email") {
@@ -144,7 +145,7 @@ export default function TwoFactorChallengePage() {
         return;
       }
       setSentAt(Date.now());
-      setInfo(`We sent a code to ${hint ?? "your email"}.`);
+      setInfo(tMfa("sentTo", { to: hint ?? tMfa("yourEmail") }));
       return;
     }
     setBusy(false);
@@ -163,7 +164,7 @@ export default function TwoFactorChallengePage() {
   async function resend() {
     if (!method || method === "totp") return;
     if (sentAt && Date.now() - sentAt < 60_000) {
-      setError("Wait a minute before sending another code.");
+      setError(t("waitBeforeResend"));
       return;
     }
     await deliver(method);
@@ -187,7 +188,7 @@ export default function TwoFactorChallengePage() {
     if (method === "phone") {
       if (!phone || !phoneChallengeId) {
         setBusy(false);
-        setError("Text yourself a code first.");
+        setError(t("textYourselfFirst"));
         return;
       }
       const { error: verifyErr } = await supabase().auth.mfa.verify({
@@ -231,17 +232,17 @@ export default function TwoFactorChallengePage() {
   }
 
   const methods = [
-    totpId ? { id: "totp" as const, label: "Authenticator app", detail: "6-digit code from the app" } : null,
-    phone ? { id: "phone" as const, label: "Text message", detail: maskPhone(phone.phone) } : null,
-    emailOn ? { id: "email" as const, label: "Email code", detail: emailHint ?? "Code sent to your login email" } : null,
+    totpId ? { id: "totp" as const, label: tMfa("authenticatorApp"), detail: t("authenticatorDetail") } : null,
+    phone ? { id: "phone" as const, label: tMfa("textMessage"), detail: maskPhone(phone.phone) } : null,
+    emailOn ? { id: "email" as const, label: tMfa("emailCode"), detail: emailHint ?? t("emailCodeDetail") } : null,
   ].filter((item): item is { id: MfaMethod; label: string; detail: string } => Boolean(item));
 
   const label =
     method === "phone"
-      ? "Enter the 6-digit code from the text message"
+      ? t("enterPhoneCode")
       : method === "email"
-        ? "Enter the 6-digit code from the email"
-        : "Enter the 6-digit code from your authenticator app";
+        ? t("enterEmailCode")
+        : t("enterTotpCode");
 
   return (
     <div

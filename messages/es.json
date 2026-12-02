@@ -28,6 +28,7 @@
     "back": "Volver",
     "signOut": "Cerrar sesión",
     "loading": "Cargando…",
+    "working": "Trabajando…",
     "none": "—",
     "optional": "opcional",
     "required": "obligatorio",
@@ -162,7 +163,7 @@
     "noVendors": "Sin proveedores en este evento.",
     "equipment": "Equipo",
     "noEquipment": "Sin equipo en la lista.",
-    "loadInDriving": "Carga y manejo",
+    "loadInDriving": "Carga y traslado",
     "loadIn": "Carga",
     "drivingNotes": "Notas de manejo",
     "venueNotes": "Notas del lugar",
@@ -335,7 +336,16 @@
     "passwordPolicy": "Usa al menos 8 caracteres.",
     "errorNotStaff": "Esa cuenta de Google o Apple no es un acceso de personal de XOS.",
     "errorSso": "El inicio de sesión con Google o Apple no se completó. Revisa la configuración del proveedor e inténtalo de nuevo.",
-    "invalidCredentials": "Correo o contraseña incorrectos."
+    "invalidCredentials": "Correo o contraseña incorrectos.",
+    "signInAria": "Iniciar sesión",
+    "ssoStartBlocked": "Esta dirección no puede iniciar sesión con Google o Apple.",
+    "waitBeforeResend": "Espera un minuto antes de enviar otro código.",
+    "textYourselfFirst": "Primero envíate un código por texto.",
+    "enterTotpCode": "Ingresa el código de 6 dígitos de tu app de autenticación",
+    "enterPhoneCode": "Ingresa el código de 6 dígitos del mensaje de texto",
+    "enterEmailCode": "Ingresa el código de 6 dígitos del correo",
+    "authenticatorDetail": "Código de 6 dígitos de la app",
+    "emailCodeDetail": "Código enviado a tu correo de acceso"
   },
   "employeeAdmin": {
     "language": "Language",
@@ -391,7 +401,7 @@
     },
     "unassigned_payment": {
       "title": "Pago sin asignar",
-      "body": "Asígnarlo a un evento."
+      "body": "Asignarlo a un evento."
     },
     "email_bounced": {
       "title": "Problema de entrega de correo",
@@ -481,6 +491,7 @@
     "columns": "Columnas",
     "search": "buscar…",
     "listSettings": "Configuración de la lista",
+    "noMatch": "Ningún evento coincide.",
     "done": "Listo",
     "add": "agregar",
     "everythingShown": "Todo está visible.",
@@ -515,6 +526,25 @@
     "couldntText": "No se pudo enviar el código por texto.",
     "sentTo": "Enviamos un código a {to}.",
     "yourEmail": "tu correo"
+  },
+  "planner": {
+    "notes": "Notas",
+    "notesHint": "La pareja, sus invitados con acceso a este momento y el personal pueden ver esto.",
+    "staffOnlyNotes": "Notas solo para el personal",
+    "staffOnlyHint": "Solo el personal puede ver esto.",
+    "playlists": "Listas de reproducción",
+    "playlistsIntro": "Momentos marcados como listas. Las parejas administran cada lista en la pestaña Música de la app.",
+    "songCount": "{count, plural, one {# canción} other {# canciones}}",
+    "noSongsYet": "Aún no hay canciones.",
+    "doNotPlay": "No reproducir",
+    "doNotPlayIntro": "Canciones a omitir, más cualquier otra cosa que la pareja quiera evitar.",
+    "songs": "Canciones",
+    "noDoNotPlaySongs": "No hay canciones en la lista de no reproducir.",
+    "alsoAvoid": "También evitar",
+    "alsoAvoidHint": "Artistas, géneros o estilos — por ejemplo, sin reggaetón antes de las 10 p. m.",
+    "internalNotePlaceholder": "Nota interna para el equipo…",
+    "momentDetailsPlaceholder": "Detalles sobre este momento…",
+    "couldNotSave": "No se pudo guardar"
   },
   "password": {
     "title": "Cambiar contraseña",

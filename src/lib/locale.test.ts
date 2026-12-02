@@ -231,5 +231,8 @@ describe("merge tags + deploy-order safety", () => {
     assert.doesNotMatch(sync, /syncMyLocaleCookie\([^)]+/);
     assert.match(read("src/app/login/page.tsx"), /syncMyLocaleCookie/);
     assert.match(read("src/app/2fa/page.tsx"), /syncMyLocaleCookie/);
+    const callback = read("src/app/auth/callback/route.ts");
+    assert.match(callback, /writeLocaleCookie/);
+    assert.match(callback, /preferredLanguageFromRow|preferred_language/);
   });
 });

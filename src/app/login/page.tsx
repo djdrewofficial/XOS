@@ -92,7 +92,7 @@ export default function LoginPage() {
     const next = safeStaffNext(new URLSearchParams(window.location.search).get("next"));
     const redirectTo = staffCallbackUrl(window.location.origin, next);
     if (!redirectTo) {
-      setError("This address cannot start Google or Apple sign-in.");
+      setError(t("ssoStartBlocked"));
       setLoading(false);
       return;
     }
@@ -110,7 +110,7 @@ export default function LoginPage() {
   return (
     <AuthShell subtitle={t("brand")}>
       {step === "choices" ? (
-        <div className="space-y-3" role="group" aria-label="Sign in">
+        <div className="space-y-3" role="group" aria-label={t("signInAria")}>
           <PasskeyLogin choice onSignedIn={afterPasskey} />
           <ChoiceButton label={t("emailOrPhone")} onClick={() => { setError(null); setStep("email"); }} />
           <ChoiceButton label="Google" icon={faGoogle} disabled={loading} onClick={() => void startSso("google")} />

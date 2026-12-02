@@ -2,6 +2,11 @@ import { NextResponse } from "next/server";
 import { isOwnerEmail } from "@/lib/permissions";
 import { createClient } from "@/lib/supabase/server";
 import { safeStaffNext, ssoNeedsStaffGate, staffIdentityAllowed } from "@/lib/staffSso";
+import { writeLocaleCookie } from "@/lib/localeCookie";
+import {
+  preferredLanguageFromRow,
+  withPreferredLanguageFallback,
+} from "@/lib/preferredLanguageColumn";
 
 /* Google and Apple return here after Supabase finishes the browser OAuth code
    exchange. A client or guest login is signed out of this browser only.
@@ -34,10 +39,15 @@ export async function GET(request: Request) {
   } = await supabase.auth.getUser();
   if (!user) return loginRedirect(request, "sso");
 
-  const [{ data: acct }, { data: emp }] = await Promise.all([
+  const [{ data: acct }, empResult] = await Promise.all([
     supabase.from("accounts").select("account_type").eq("auth_user_id", user.id).maybeSingle(),
-    supabase.from("employees").select("id").eq("auth_user_id", user.id).maybeSingle(),
+    withPreferredLanguageFallback<{ id: string; preferred_language?: string | null }>({
+      withLang: () =>
+        supabase.from("employees").select("id, preferred_language").eq("auth_user_id", user.id).maybeSingle(),
+      withoutLang: () => supabase.from("employees").select("id").eq("auth_user_id", user.id).maybeSingle(),
+    }),
   ]);
+  const emp = empResult.data;
   const allowed = staffIdentityAllowed({
     accountType: (acct?.account_type as string | null) ?? null,
     employeeLinked: Boolean(emp?.id),
@@ -46,6 +56,11 @@ export async function GET(request: Request) {
   if (!allowed) {
     await supabase.auth.signOut({ scope: "local" });
     return loginRedirect(request, "not-staff");
+  }
+
+  // Stamp locale cookie from employee preference (same as password/passkey/2FA paths).
+  if (emp?.id) {
+    await writeLocaleCookie(preferredLanguageFromRow(emp)).catch(() => null);
   }
 
   const next = safeStaffNext(url.searchParams.get("next"));

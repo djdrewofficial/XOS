@@ -259,7 +259,7 @@ export default function EventsGrid({ rows, moneyFree = false }: { rows: GridRow[
             {filtered.length === 0 && (
               <tr>
                 <td colSpan={cols.length} className="px-4 py-10 text-center text-zinc-500">
-                  No events match.
+                  {t("noMatch")}
                 </td>
               </tr>
             )}

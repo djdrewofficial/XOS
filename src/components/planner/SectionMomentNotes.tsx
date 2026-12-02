@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useTransition } from "react";
+import { useTranslations } from "next-intl";
 import { PLANNING_NOTE_MAX } from "@/lib/planningNotes";
 import { saveDoNotPlayNotes, saveSectionClientNotes, saveSectionStaffNotes } from "@/app/portal/plan/[eventId]/actions";
 
@@ -24,13 +25,14 @@ export default function SectionMomentNotes({
   canEditNotes: boolean;
   showStaffNotes: boolean;
 }) {
+  const t = useTranslations("planner");
   if (!showNotes && !showStaffNotes) return null;
   return (
     <div className="mb-5 space-y-3">
       {showNotes && (
         <NoteField
-          label="Notes"
-          hint="The couple, their guests with access to this moment, and staff can see this."
+          label={t("notes")}
+          hint={t("notesHint")}
           value={notes}
           canEdit={canEditNotes}
           onSave={(draft) => saveSectionClientNotes(eventId, sectionId, draft)}
@@ -38,8 +40,8 @@ export default function SectionMomentNotes({
       )}
       {showStaffNotes && (
         <NoteField
-          label="Staff only notes"
-          hint="Only staff can see this."
+          label={t("staffOnlyNotes")}
+          hint={t("staffOnlyHint")}
           value={staffNotes}
           canEdit={canEditNotes}
           staff
@@ -88,24 +90,23 @@ export function EventPlaylistsPanel({
 }: {
   playlists: { id: string; title: string; songs: { id: string; title: string; artist: string | null }[] }[];
 }) {
+  const t = useTranslations("planner");
   if (!playlists.length) return null;
   return (
     <div className="card p-5">
-      <h2 className="card-title">Playlists</h2>
-      <p className="mb-3 text-xs text-zinc-500">
-        Moments marked as playlist moments. Couples manage each list on the Music tab in the app.
-      </p>
+      <h2 className="card-title">{t("playlists")}</h2>
+      <p className="mb-3 text-xs text-zinc-500">{t("playlistsIntro")}</p>
       <div className="space-y-4">
         {playlists.map((pl) => (
           <div key={pl.id}>
             <h3 className="mb-1.5 text-sm font-semibold text-zinc-800 dark:text-zinc-100">
               {pl.title}
               <span className="ml-2 text-xs font-normal text-zinc-400">
-                {pl.songs.length} song{pl.songs.length === 1 ? "" : "s"}
+                {t("songCount", { count: pl.songs.length })}
               </span>
             </h3>
             {pl.songs.length === 0 ? (
-              <p className="text-sm text-zinc-500">No songs yet.</p>
+              <p className="text-sm text-zinc-500">{t("noSongsYet")}</p>
             ) : (
               <ol className="list-decimal space-y-1 pl-5 text-sm">
                 {pl.songs.map((song) => (
@@ -135,15 +136,16 @@ export function DoNotPlayPanel({
   songs: { id: string; title: string; artist: string | null }[];
   canEdit: boolean;
 }) {
+  const t = useTranslations("planner");
   return (
     <div className="card p-5">
-      <h2 className="card-title">Do not play</h2>
-      <p className="mb-3 text-xs text-zinc-500">Songs to skip, plus anything else the couple wants avoided.</p>
+      <h2 className="card-title">{t("doNotPlay")}</h2>
+      <p className="mb-3 text-xs text-zinc-500">{t("doNotPlayIntro")}</p>
       <div className="grid gap-4 md:grid-cols-2">
         <div>
-          <h3 className="mb-2 text-[11px] font-bold uppercase tracking-wider text-zinc-400">Songs</h3>
+          <h3 className="mb-2 text-[11px] font-bold uppercase tracking-wider text-zinc-400">{t("songs")}</h3>
           {songs.length === 0 ? (
-            <p className="text-sm text-zinc-500">No songs on the do-not-play list.</p>
+            <p className="text-sm text-zinc-500">{t("noDoNotPlaySongs")}</p>
           ) : (
             <ul className="space-y-1.5 text-sm">
               {songs.map((song) => (
@@ -171,10 +173,11 @@ export function DoNotPlayText({
   text: string | null;
   canEdit: boolean;
 }) {
+  const t = useTranslations("planner");
   return (
     <NoteField
-      label="Also avoid"
-      hint="Artists, genres, or styles — for example, no reggaeton before 10pm."
+      label={t("alsoAvoid")}
+      hint={t("alsoAvoidHint")}
       value={text}
       canEdit={canEdit}
       onSave={(draft) => saveDoNotPlayNotes(eventId, draft)}
@@ -197,6 +200,8 @@ function NoteField({
   staff?: boolean;
   onSave: (draft: string) => Promise<{ ok: boolean; error?: string } | void>;
 }) {
+  const t = useTranslations("planner");
+  const tCommon = useTranslations("common");
   const [draft, setDraft] = useState(value ?? "");
   const [err, setErr] = useState<string | null>(null);
   const [pending, start] = useTransition();
@@ -221,7 +226,7 @@ function NoteField({
         value={draft}
         maxLength={PLANNING_NOTE_MAX}
         rows={2}
-        placeholder={staff ? "Internal note for the team…" : "Details about this moment…"}
+        placeholder={staff ? t("internalNotePlaceholder") : t("momentDetailsPlaceholder")}
         onChange={(e) => setDraft(e.target.value)}
         onBlur={() => {
           if (draft.trim() === stored.trim()) return;
@@ -229,16 +234,16 @@ function NoteField({
           start(async () => {
             try {
               const res = await onSave(draft);
-              if (res && res.ok === false) setErr(res.error || "Could not save");
+              if (res && res.ok === false) setErr(res.error || t("couldNotSave"));
             } catch {
-              setErr("Could not save");
+              setErr(t("couldNotSave"));
             }
           });
         }}
         className={`input mt-1 min-h-[52px] w-full text-sm ${staff ? "border-amber-300/80 bg-amber-50/70 dark:border-amber-400/30 dark:bg-amber-400/5" : ""}`}
       />
       <span className="mt-1 block text-[11px] text-zinc-400">
-        {pending ? "Saving…" : hint}
+        {pending ? tCommon("saving") : hint}
       </span>
       {err && <span className="mt-0.5 block text-[11px] text-red-500">{err}</span>}
     </label>
