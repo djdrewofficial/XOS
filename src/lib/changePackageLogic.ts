@@ -168,3 +168,49 @@ export function packageOverrideOnPackageChange(opts: {
   const n = Number(opts.packagePriceOverride ?? 0);
   return Math.max(0, Number.isFinite(n) ? n : 0);
 }
+
+/** Catalog addon ids staff confirmed for removal — never re-add as new package defaults. */
+export function confirmedRemovalAddonIds(opts: {
+  removeEventAddonIds: Iterable<string>;
+  removableAddons: { eventAddonId: string; addonId: string }[];
+}): Set<string> {
+  const remove = new Set(opts.removeEventAddonIds);
+  return new Set(
+    opts.removableAddons.filter((a) => remove.has(a.eventAddonId)).map((a) => a.addonId),
+  );
+}
+
+/** New package default add-on lines that should actually be inserted after removals. */
+export function filterNewDefaultAddonLines(opts: {
+  newDefaults: { addon_id: string; quantity: number }[];
+  remainingAddonIds: Set<string>;
+  skipReaddAddonIds: Set<string>;
+  priceById: Map<string, number>;
+}): { quantity: number; unitPrice: number; addonId: string }[] {
+  return opts.newDefaults
+    .filter((a) => !opts.remainingAddonIds.has(a.addon_id) && !opts.skipReaddAddonIds.has(a.addon_id))
+    .map((a) => ({
+      addonId: a.addon_id,
+      quantity: Number(a.quantity) || 1,
+      unitPrice: opts.priceById.get(a.addon_id) ?? 0,
+    }));
+}
+
+export function confirmedRemovalEquipmentKeys(opts: {
+  removeEventEquipmentIds: Iterable<string>;
+  removableEquipment: {
+    eventEquipmentId: string;
+    itemId: string | null;
+    systemId: string | null;
+  }[];
+}): { itemIds: Set<string>; systemIds: Set<string> } {
+  const remove = new Set(opts.removeEventEquipmentIds);
+  const itemIds = new Set<string>();
+  const systemIds = new Set<string>();
+  for (const row of opts.removableEquipment) {
+    if (!remove.has(row.eventEquipmentId)) continue;
+    if (row.itemId) itemIds.add(row.itemId);
+    if (row.systemId) systemIds.add(row.systemId);
+  }
+  return { itemIds, systemIds };
+}

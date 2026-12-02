@@ -1,6 +1,7 @@
 import type { XEvent } from "@/lib/types";
 import SaveButton from "@/components/SaveButton";
 import EntityPicker from "@/components/EntityPicker";
+import EventPackageFields from "@/components/EventPackageFields";
 
 type Option = { id: string; name: string };
 type ClientOption = { id: string; first_name: string; last_name: string };
@@ -132,19 +133,13 @@ export default function EventForm({
           Financials
         </h2>
         <div className="grid gap-4 md:grid-cols-3">
-          <div>
-            <label className={label}>Package</label>
-            <select name="package_id" defaultValue={event?.package_id ?? ""} className={input}>
-              <option value="">—</option>
-              {packages.map((o) => (
-                <option key={o.id} value={o.id}>{o.name}</option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className={label}>Package Price Override ($)</label>
-            <input type="number" step="0.01" name="package_price_override" defaultValue={event?.package_price_override ?? ""} className={input} placeholder="blank = package default" />
-          </div>
+          <EventPackageFields
+            packageId={event?.package_id ?? ""}
+            packagePriceOverride={event?.package_price_override}
+            packages={packages}
+            inputClass={input}
+            labelClass={label}
+          />
           <div>
             <label className={label}>Deposit ($)</label>
             <input type="number" step="0.01" name="deposit_value" defaultValue={event?.deposit_value ?? 0} className={input} />

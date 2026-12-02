@@ -253,19 +253,39 @@ export async function updateEvent(id: string, formData: FormData) {
   const supabase = await createClient();
   const { data: before } = await supabase
     .from("events")
-    .select("package_id")
+    .select("package_id, deposit_value")
     .eq("id", id)
     .single();
   const payload = eventPayload(formData);
+  const packageChanged =
+    !!payload.package_id && payload.package_id !== before?.package_id;
+  // Legacy /events/[id]/edit form pre-fills the old override. On package change,
+  // clear it (and the description override) so pricing matches Change Package.
+  if (packageChanged) {
+    payload.package_price_override = null;
+    (payload as Record<string, unknown>).package_description_override = null;
+  }
   const { error } = await supabase.from("events").update(payload).eq("id", id);
   if (error) throw new Error(error.message);
-  if (payload.package_id && payload.package_id !== before?.package_id) {
+  if (packageChanged && payload.package_id) {
+    const { data: pays } = await supabase
+      .from("payments")
+      .select("status")
+      .eq("event_id", id)
+      .is("deleted_at", null);
+    const hasApprovedPayments = (pays ?? []).some((p) => p.status !== "pending");
+    const { shouldApplyDepositDefault } = await import("@/lib/changePackageLogic");
+    const skipDeposit = !shouldApplyDepositDefault({
+      hasApprovedPayments,
+      currentDeposit: Number(before?.deposit_value ?? 0),
+    });
     await applyPackageSelection(
       supabase,
       id,
       payload.package_id,
       payload.event_date,
-      payload.package_price_override != null
+      false,
+      { skipDeposit },
     );
   }
   revalidatePath(`/events/${id}`);

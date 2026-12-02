@@ -4,6 +4,8 @@ import {
   buildRemovableAddons,
   buildRemovableEquipment,
   computeProjectedTotal,
+  confirmedRemovalAddonIds,
+  filterNewDefaultAddonLines,
   formatPackageChangeLog,
   hasSignedOrSentAgreement,
   packageOverrideOnPackageChange,
@@ -84,7 +86,7 @@ describe("computeProjectedTotal", () => {
     assert.equal(total, 3800);
   });
 
-  it("dedupes conceptually: removed add-ons are omitted from remaining", () => {
+  it("omits confirmed removals from remaining and does not re-add them as new defaults", () => {
     const before = computeProjectedTotal({
       newPackagePrice: 2450,
       overtimeFee: 0,
@@ -98,6 +100,8 @@ describe("computeProjectedTotal", () => {
       ],
       newDefaultAddonLines: [],
     });
+    // Both old defaults removed; new package also lists $200 as a default —
+    // confirmed removal must stay gone (no re-add line).
     const afterRemoval = computeProjectedTotal({
       newPackagePrice: 3200,
       overtimeFee: 0,
@@ -106,10 +110,42 @@ describe("computeProjectedTotal", () => {
       discount2: 0,
       venueSetupFee: 0,
       remainingAddonLines: [],
-      newDefaultAddonLines: [{ quantity: 1, unitPrice: 200 }],
+      newDefaultAddonLines: [],
     });
     assert.equal(before, 4750);
-    assert.equal(afterRemoval, 3400);
+    assert.equal(afterRemoval, 3200);
+  });
+});
+
+describe("confirmed removals stay gone", () => {
+  it("maps checked event_addon rows to catalog ids to skip on re-add", () => {
+    const skip = confirmedRemovalAddonIds({
+      removeEventAddonIds: ["ea1", "ea2"],
+      removableAddons: [
+        { eventAddonId: "ea1", addonId: "a1" },
+        { eventAddonId: "ea2", addonId: "a2" },
+        { eventAddonId: "ea3", addonId: "a3" },
+      ],
+    });
+    assert.deepEqual([...skip].sort(), ["a1", "a2"]);
+  });
+
+  it("filterNewDefaultAddonLines skips remaining and confirmed-removal catalog ids", () => {
+    const lines = filterNewDefaultAddonLines({
+      newDefaults: [
+        { addon_id: "a1", quantity: 1 },
+        { addon_id: "a2", quantity: 1 },
+        { addon_id: "a9", quantity: 2 },
+      ],
+      remainingAddonIds: new Set(["a1"]),
+      skipReaddAddonIds: new Set(["a2"]),
+      priceById: new Map([
+        ["a1", 100],
+        ["a2", 200],
+        ["a9", 50],
+      ]),
+    });
+    assert.deepEqual(lines, [{ addonId: "a9", quantity: 2, unitPrice: 50 }]);
   });
 });
 

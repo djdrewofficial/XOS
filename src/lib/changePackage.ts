@@ -5,13 +5,15 @@
    client and handle auth (requireModule events edit + officeOnly). */
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { applyPackageSelection } from "@/lib/packageSelection";
+import { assignAddonSections } from "@/lib/planning";
 import { resolvePackagePrice, type PackageDatePriceRow, type PackagePriceInput } from "@/lib/packagePricing";
 import {
   buildRemovableAddons,
   buildRemovableEquipment,
   computeProjectedTotal,
+  confirmedRemovalAddonIds,
   effectiveLinePrice,
+  filterNewDefaultAddonLines,
   formatPackageChangeLog,
   hasSignedOrSentAgreement,
   shouldApplyDepositDefault,
@@ -28,7 +30,10 @@ export {
   buildRemovableAddons,
   buildRemovableEquipment,
   computeProjectedTotal,
+  confirmedRemovalAddonIds,
+  confirmedRemovalEquipmentKeys,
   effectiveLinePrice,
+  filterNewDefaultAddonLines,
   formatPackageChangeLog,
   hasSignedOrSentAgreement,
   packageOverrideOnPackageChange,
@@ -175,25 +180,32 @@ export async function previewPackageChange(
     newDefaults: newEquipDefs.data ?? [],
   });
 
+  // Default preview assumes every removable line is removed (matches dialog pre-check).
   const removeSet = new Set(opts?.removeEventAddonIds ?? removableAddons.map((a) => a.eventAddonId));
   const remaining = eventAddons.filter((a) => !removeSet.has(a.id));
   const remainingIds = new Set(remaining.map((a) => a.addon_id));
+  const skipReaddAddonIds = confirmedRemovalAddonIds({
+    removeEventAddonIds: removeSet,
+    removableAddons,
+  });
 
-  const newDefaultRows = (newAddonDefs.data ?? []).filter((a) => !remainingIds.has(a.addon_id));
+  const newDefaultCandidates = newAddonDefs.data ?? [];
   let newDefaultLines: { quantity: number; unitPrice: number }[] = [];
-  if (newDefaultRows.length) {
+  if (newDefaultCandidates.length) {
     const { data: catalog } = await supabase
       .from("addons")
       .select("id, default_price")
       .in(
         "id",
-        newDefaultRows.map((a) => a.addon_id),
+        newDefaultCandidates.map((a) => a.addon_id),
       );
     const priceById = new Map((catalog ?? []).map((a) => [a.id as string, Number(a.default_price)]));
-    newDefaultLines = newDefaultRows.map((a) => ({
-      quantity: Number(a.quantity) || 1,
-      unitPrice: priceById.get(a.addon_id) ?? 0,
-    }));
+    newDefaultLines = filterNewDefaultAddonLines({
+      newDefaults: newDefaultCandidates,
+      remainingAddonIds: remainingIds,
+      skipReaddAddonIds,
+      priceById,
+    });
   }
 
   const oldPrice =
@@ -253,7 +265,9 @@ export async function previewPackageChange(
   };
 }
 
-/** Apply a confirmed package change. Never touches payment rows. */
+/** Apply a confirmed package change via the atomic change_event_package RPC.
+    Never touches payment rows. Confirmed removals stay removed (not re-added
+    as new package defaults). */
 export async function changeEventPackage(
   supabase: SupabaseClient,
   input: ChangePackageInput,
@@ -269,8 +283,8 @@ export async function changeEventPackage(
     throw new Error("That package is already on this event.");
   }
 
-  const removeAddonIds = new Set(input.removeEventAddonIds ?? []);
-  const removeEquipIds = new Set(input.removeEventEquipmentIds ?? []);
+  const removeAddonIds = [...(input.removeEventAddonIds ?? [])];
+  const removeEquipIds = [...(input.removeEventEquipmentIds ?? [])];
 
   const allowedAddonIds = new Set(preview.removableAddons.map((a) => a.eventAddonId));
   const allowedEquipIds = new Set(preview.removableEquipment.map((e) => e.eventEquipmentId));
@@ -282,71 +296,67 @@ export async function changeEventPackage(
   }
 
   const removedAddonNames = preview.removableAddons
-    .filter((a) => removeAddonIds.has(a.eventAddonId))
+    .filter((a) => removeAddonIds.includes(a.eventAddonId))
     .map((a) => a.name);
 
   const custom =
     input.customPrice != null && Number.isFinite(Number(input.customPrice))
       ? Math.max(0, Number(input.customPrice))
       : null;
-  const manualOverride = custom != null;
-
-  const { data: before } = await supabase
-    .from("events")
-    .select("deposit_value, event_date")
-    .eq("id", eventId)
-    .single();
-  if (!before) throw new Error("Event not found.");
-
-  const patch: Record<string, unknown> = {
-    package_id: newPackageId,
-    package_price_override: manualOverride ? custom : null,
-    package_description_override: null,
-  };
-  const { error: updErr } = await supabase.from("events").update(patch).eq("id", eventId);
-  if (updErr) throw new Error(updErr.message);
-
-  if (removeAddonIds.size) {
-    await supabase.from("event_addons").delete().eq("event_id", eventId).in("id", [...removeAddonIds]);
-  }
-  if (removeEquipIds.size) {
-    await supabase.from("event_equipment").delete().eq("event_id", eventId).in("id", [...removeEquipIds]);
-  }
+  const newPrice = custom ?? preview.newPackage.price;
 
   const skipDeposit = !shouldApplyDepositDefault({
     hasApprovedPayments: preview.hasApprovedPayments,
-    currentDeposit: Number(before.deposit_value ?? 0),
+    currentDeposit: preview.currentDeposit,
   });
-  await applyPackageSelection(
-    supabase,
-    eventId,
-    newPackageId,
-    (before.event_date as string | null) ?? null,
-    manualOverride,
-    { skipDeposit },
-  );
 
   const log = formatPackageChangeLog({
     oldPackageName: preview.oldPackage.name,
     oldPrice: preview.oldPackage.price,
     newPackageName: preview.newPackage.name,
-    newPrice: manualOverride ? custom! : preview.newPackage.price,
+    newPrice,
     removedAddonNames,
   });
-  await supabase.from("event_logs").insert({
-    event_id: eventId,
-    actor: input.actor ?? "system",
-    action: log,
+
+  const { data, error } = await supabase.rpc("change_event_package", {
+    p_event_id: eventId,
+    p_new_package_id: newPackageId,
+    p_custom_price: custom,
+    p_remove_event_addon_ids: removeAddonIds,
+    p_remove_event_equipment_ids: removeEquipIds,
+    p_skip_deposit: skipDeposit,
+    p_actor: input.actor ?? null,
+    p_log_action: log,
   });
+  if (error) throw new Error(error.message || "Could not change the package.");
+
+  const result = (data ?? {}) as {
+    ok?: boolean;
+    old_package_name?: string;
+    old_price?: number;
+    new_package_name?: string;
+    new_price?: number;
+    added_addon_ids?: string[];
+  };
+  if (!result.ok) throw new Error("Could not change the package.");
+
+  // Planner sections stay app-side (template seeding); money/logistics already committed atomically.
+  for (const addonId of result.added_addon_ids ?? []) {
+    try {
+      await assignAddonSections(eventId, addonId);
+    } catch {
+      // Non-fatal: package + fees already saved; planner can be reseeded later.
+    }
+  }
 
   return {
     ok: true,
     hasSignedOrSentAgreement: preview.hasSignedOrSentAgreement,
     agreementLabels: preview.agreementLabels,
-    oldPackageName: preview.oldPackage.name,
-    oldPrice: preview.oldPackage.price,
-    newPackageName: preview.newPackage.name,
-    newPrice: manualOverride ? custom! : preview.newPackage.price,
+    oldPackageName: result.old_package_name ?? preview.oldPackage.name,
+    oldPrice: Number(result.old_price ?? preview.oldPackage.price),
+    newPackageName: result.new_package_name ?? preview.newPackage.name,
+    newPrice: Number(result.new_price ?? newPrice),
     removedAddonNames,
   };
 }

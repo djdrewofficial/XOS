@@ -20,6 +20,12 @@ import { resolvePackagePrice, autoPackagePriceOverride } from "@/lib/packagePric
 export type ApplyPackageSelectionOptions = {
   /** When true, leave deposit_value untouched (e.g. approved payments already on the event). */
   skipDeposit?: boolean;
+  /** Catalog addon ids that must not be re-added as package defaults (confirmed removals). */
+  skipAddonIds?: Iterable<string>;
+  /** Equipment item ids that must not be re-added as package defaults. */
+  skipEquipmentItemIds?: Iterable<string>;
+  /** Equipment system ids that must not be re-added as package defaults. */
+  skipEquipmentSystemIds?: Iterable<string>;
 };
 
 // Resolve the package price for a date: Custom Date Range > weekday price > default.
@@ -87,24 +93,35 @@ export async function applyPackageSelection(
     }
   }
   if (Object.keys(updates).length) {
-    await supabase.from("events").update(updates).eq("id", eventId);
+    const { error: updErr } = await supabase.from("events").update(updates).eq("id", eventId);
+    if (updErr) throw new Error(updErr.message);
   }
 
-  // auto-assign the package's default add-ons (skip ones already on the event)
-  const { data: addonDefaults } = await supabase
+  const skipAddons = new Set(options.skipAddonIds ?? []);
+  const skipItems = new Set(options.skipEquipmentItemIds ?? []);
+  const skipSystems = new Set(options.skipEquipmentSystemIds ?? []);
+
+  // auto-assign the package's default add-ons (skip ones already on the event
+  // and any catalog ids the caller explicitly asked not to re-add)
+  const { data: addonDefaults, error: addonDefErr } = await supabase
     .from("package_addon_defaults")
     .select("addon_id, quantity")
     .eq("package_id", packageId);
+  if (addonDefErr) throw new Error(addonDefErr.message);
   if (addonDefaults?.length) {
-    const { data: existing } = await supabase
+    const { data: existing, error: existingErr } = await supabase
       .from("event_addons")
       .select("addon_id")
       .eq("event_id", eventId);
+    if (existingErr) throw new Error(existingErr.message);
     const have = new Set((existing ?? []).map((x) => x.addon_id));
     const rows = addonDefaults
-      .filter((a) => !have.has(a.addon_id))
+      .filter((a) => !have.has(a.addon_id) && !skipAddons.has(a.addon_id))
       .map((a) => ({ event_id: eventId, addon_id: a.addon_id, quantity: a.quantity }));
-    if (rows.length) await supabase.from("event_addons").insert(rows);
+    if (rows.length) {
+      const { error: insErr } = await supabase.from("event_addons").insert(rows);
+      if (insErr) throw new Error(insErr.message);
+    }
     // pull each auto-added add-on's equipment onto the logistics checklist too
     for (const r of rows) {
       await assignAddonEquipment(supabase, eventId, r.addon_id);
@@ -113,26 +130,35 @@ export async function applyPackageSelection(
   }
 
   // auto-assign the package's default equipment to the logistics checklist
-  const { data: equipDefaults } = await supabase
+  const { data: equipDefaults, error: equipDefErr } = await supabase
     .from("package_equipment_defaults")
     .select("item_id, system_id, quantity")
     .eq("package_id", packageId);
+  if (equipDefErr) throw new Error(equipDefErr.message);
   if (equipDefaults?.length) {
-    const { data: existing } = await supabase
+    const { data: existing, error: existingEquipErr } = await supabase
       .from("event_equipment")
       .select("item_id, system_id")
       .eq("event_id", eventId);
+    if (existingEquipErr) throw new Error(existingEquipErr.message);
     const haveItems = new Set((existing ?? []).map((x) => x.item_id).filter(Boolean));
     const haveSystems = new Set((existing ?? []).map((x) => x.system_id).filter(Boolean));
     const rows = equipDefaults
-      .filter((e) => (e.item_id ? !haveItems.has(e.item_id) : !haveSystems.has(e.system_id)))
+      .filter((e) => {
+        if (e.item_id) return !haveItems.has(e.item_id) && !skipItems.has(e.item_id);
+        if (e.system_id) return !haveSystems.has(e.system_id) && !skipSystems.has(e.system_id);
+        return false;
+      })
       .map((e) => ({
         event_id: eventId,
         item_id: e.item_id,
         system_id: e.system_id,
         quantity: e.quantity,
       }));
-    if (rows.length) await supabase.from("event_equipment").insert(rows);
+    if (rows.length) {
+      const { error: insEquipErr } = await supabase.from("event_equipment").insert(rows);
+      if (insEquipErr) throw new Error(insEquipErr.message);
+    }
   }
 }
 
