@@ -6,12 +6,15 @@ import ChangePasswordSection from "@/components/ChangePasswordSection";
 import AccountNav from "./AccountNav";
 import { updateMyProfile, uploadMyPhoto } from "./actions";
 import PhoneSyncNote from "@/components/PhoneSyncNote";
+import LanguageSelect from "@/components/LanguageSelect";
+import { getTranslations } from "next-intl/server";
 
 export const dynamic = "force-dynamic";
 
 export default async function AccountPage() {
   const supabase = await createClient();
   const me = await getMe(supabase);
+  const t = await getTranslations("account");
 
   const { data: emp } = me?.employeeId
     ? await supabase.from("employees").select("*").eq("id", me.employeeId).maybeSingle()
@@ -28,14 +31,13 @@ export default async function AccountPage() {
 
       {!emp ? (
         <div className="card p-8 text-center text-sm text-zinc-500">
-          Your login isn&apos;t linked to a staff profile yet, so there&apos;s nothing to edit here. You can still change
-          your password below, or ask an administrator to link your account.
+          {t("noProfile")}
         </div>
       ) : (
         <div className="grid gap-5 lg:grid-cols-3">
           {/* Photo */}
           <div className="card h-fit p-5">
-            <h2 className="card-title">Profile Photo</h2>
+            <h2 className="card-title">{t("profilePhoto")}</h2>
             <div className="mb-4 flex flex-col items-center gap-3">
               {photoUrl ? (
                 // eslint-disable-next-line @next/next/no-img-element
@@ -46,7 +48,7 @@ export default async function AccountPage() {
                   {emp.last_name?.[0]}
                 </div>
               )}
-              <p className="text-center text-xs text-zinc-500">Shown on your profile and Meet Your DJ emails.</p>
+              <p className="text-center text-xs text-zinc-500">{t("photoHelp")}</p>
             </div>
             <form action={uploadMyPhoto} className="space-y-2">
               <input
@@ -56,44 +58,44 @@ export default async function AccountPage() {
                 required
                 className="block w-full text-xs text-zinc-500 file:mr-3 file:rounded-lg file:border-0 file:bg-gradient-to-r file:from-brand file:to-brand-light file:px-4 file:py-2 file:text-xs file:font-semibold file:text-white hover:file:brightness-110"
               />
-              <button className="btn-ghost w-full px-4 py-1.5 text-xs">Upload new photo</button>
+              <button className="btn-ghost w-full px-4 py-1.5 text-xs">{t("uploadPhoto")}</button>
             </form>
           </div>
 
           {/* Profile fields */}
           <div className="card p-5 lg:col-span-2">
-            <h2 className="card-title">My Profile</h2>
+            <h2 className="card-title">{t("myProfile")}</h2>
             <form action={updateMyProfile} className="grid grid-cols-2 gap-3">
               <div>
-                <label className="label-xs">First Name</label>
+                <label className="label-xs">{t("firstName")}</label>
                 <input name="first_name" defaultValue={emp.first_name ?? ""} required className="input w-full" />
               </div>
               <div>
-                <label className="label-xs">Last Name</label>
+                <label className="label-xs">{t("lastName")}</label>
                 <input name="last_name" defaultValue={emp.last_name ?? ""} className="input w-full" />
               </div>
               <div>
-                <label className="label-xs">Middle Name</label>
+                <label className="label-xs">{t("middleName")}</label>
                 <input name="middle_name" defaultValue={emp.middle_name ?? ""} className="input w-full" />
               </div>
               <div>
-                <label className="label-xs">Stage Name</label>
+                <label className="label-xs">{t("stageName")}</label>
                 <input name="stage_name" defaultValue={emp.stage_name ?? ""} className="input w-full" placeholder="DJ Drew" />
               </div>
               <div>
-                <label className="label-xs">Phone</label>
+                <label className="label-xs">{t("phone")}</label>
                 <input name="phone" defaultValue={emp.phone ?? ""} className="input w-full" />
               </div>
               <div>
-                <label className="label-xs">Birthday</label>
+                <label className="label-xs">{t("birthday")}</label>
                 <input type="date" name="birthday" defaultValue={emp.birthday ?? ""} className="input w-full" />
               </div>
               <div>
-                <label className="label-xs">Website</label>
+                <label className="label-xs">{t("website")}</label>
                 <input name="website" defaultValue={emp.website ?? ""} className="input w-full" placeholder="https://…" />
               </div>
               <div>
-                <label className="label-xs">Booking / Calendar Link</label>
+                <label className="label-xs">{t("bookingLink")}</label>
                 <input
                   name="planning_meeting_url"
                   defaultValue={emp.planning_meeting_url ?? ""}
@@ -102,20 +104,26 @@ export default async function AccountPage() {
                 />
               </div>
               <div className="col-span-2">
-                <label className="label-xs">Address</label>
+                <LanguageSelect
+                  defaultValue={emp.preferred_language ?? "en"}
+                  helpKey="account.languageHelp"
+                />
+              </div>
+              <div className="col-span-2">
+                <label className="label-xs">{t("address")}</label>
                 <input name="address" defaultValue={emp.address ?? ""} className="input w-full" />
               </div>
               <div className="col-span-2">
-                <label className="label-xs">Emergency Contact</label>
+                <label className="label-xs">{t("emergencyContact")}</label>
                 <input
                   name="emergency_contact"
                   defaultValue={emp.emergency_contact ?? ""}
                   className="input w-full"
-                  placeholder="Name · relationship · phone"
+                  placeholder={t("emergencyPlaceholder")}
                 />
               </div>
               <div className="col-span-2">
-                <label className="label-xs">Bio</label>
+                <label className="label-xs">{t("bio")}</label>
                 <textarea
                   name="bio"
                   rows={3}

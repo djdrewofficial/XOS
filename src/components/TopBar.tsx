@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
+import { useTranslations } from "next-intl";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import type { IconDefinition } from "@fortawesome/fontawesome-svg-core";
 import NotificationBell from "@/components/NotificationBell";
@@ -48,6 +49,7 @@ export default function TopBar({
 }) {
   const pathname = usePathname();
   const router = useRouter();
+  const tTop = useTranslations("topBar");
   const [q, setQ] = useState("");
   const [results, setResults] = useState<SearchResult[]>([]);
   const [open, setOpen] = useState(false);
@@ -202,7 +204,7 @@ export default function TopBar({
         </div>
       ) : (
         <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-semibold text-zinc-700 dark:text-zinc-200">Employee hub</p>
+          <p className="truncate text-sm font-semibold text-zinc-700 dark:text-zinc-200">{tTop("employeeHub")}</p>
         </div>
       )}
 

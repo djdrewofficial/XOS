@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useTranslations } from "next-intl";
 import AuthShell from "@/components/AuthShell";
 import MfaPasswordStep, { type MfaPasswordSelection } from "@/components/MfaPasswordStep";
 import PasswordChecklist from "@/components/PasswordChecklist";
@@ -65,6 +66,8 @@ function hashParams(): URLSearchParams {
 
 export default function SetPasswordPage() {
   const router = useRouter();
+  const t = useTranslations("auth");
+  const tCommon = useTranslations("common");
   const [status, setStatus] = useState<"loading" | "ready" | "invalid">("loading");
   const [pw, setPw] = useState("");
   const [pw2, setPw2] = useState("");
@@ -212,11 +215,11 @@ export default function SetPasswordPage() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!passwordMeetsPolicy(pw)) {
-      setError("Your password doesn't meet all the requirements below.");
+      setError(t("passwordPolicy"));
       return;
     }
     if (pw !== pw2) {
-      setError("Passwords don't match.");
+      setError(t("passwordMismatch"));
       return;
     }
     setSaving(true);
@@ -320,24 +323,24 @@ export default function SetPasswordPage() {
     (!needsNonce || nonce.trim().length > 0);
 
   return (
-    <AuthShell subtitle="XOS · Set Your Password">
-      {status === "loading" && <p className="text-sm text-zinc-500">Verifying your link…</p>}
+    <AuthShell subtitle={t("setPasswordTitle")}>
+      {status === "loading" && <p className="text-sm text-zinc-500">{tCommon("loading")}</p>}
 
       {status === "invalid" && (
         <div className="text-sm text-zinc-600 dark:text-zinc-400">
-          <p className="mb-4">This link is invalid or has expired. Request a new reset email and try again.</p>
+          <p className="mb-4">{t("invalidLink")}</p>
           <Link href="/auth/forgot-password" className="btn-primary mb-3 w-full">
-            Request a new email
+            {t("sendReset")}
           </Link>
           <Link href="/login" className="block w-full text-center text-xs text-zinc-500 hover:underline">
-            Back to sign in
+            {t("backToSignIn")}
           </Link>
         </div>
       )}
 
       {status === "ready" && !done && (
         <form onSubmit={handleSubmit}>
-          <label className="label-xs">New password</label>
+          <label className="label-xs">{t("newPassword")}</label>
           <input
             type="password"
             required
@@ -347,7 +350,7 @@ export default function SetPasswordPage() {
             autoComplete="new-password"
           />
           <PasswordChecklist password={pw} />
-          <label className="label-xs">Confirm password</label>
+          <label className="label-xs">{t("confirmPassword")}</label>
           <input
             type="password"
             required
@@ -357,15 +360,15 @@ export default function SetPasswordPage() {
             autoComplete="new-password"
           />
           {pw2.length > 0 && pw !== pw2 && (
-            <p className="mb-3 text-xs text-red-600 dark:text-red-400">Passwords don&apos;t match.</p>
+            <p className="mb-3 text-xs text-red-600 dark:text-red-400">{t("passwordMismatch")}</p>
           )}
           <p className="mb-4 mt-2 text-[11px] leading-snug text-zinc-400 dark:text-zinc-500">
-            For your security, passwords found in known data breaches can&apos;t be used.
+            {t("passwordPolicy")}
           </p>
           {needsMfa && <MfaPasswordStep code={code} onCode={setCode} onSelection={onSelection} />}
           {needsNonce && (
             <div className="mb-4">
-              <label className="label-xs">Confirmation code</label>
+              <label className="label-xs">{t("verify")}</label>
               <input
                 type="text"
                 inputMode="numeric"
@@ -373,7 +376,7 @@ export default function SetPasswordPage() {
                 value={nonce}
                 onChange={(e) => setNonce(e.target.value.trim())}
                 className="input w-full"
-                placeholder="Code from your email"
+                placeholder={t("verify")}
               />
             </div>
           )}
@@ -384,14 +387,14 @@ export default function SetPasswordPage() {
           )}
           {error && <p className="mb-3 text-sm text-red-600 dark:text-red-400">{error}</p>}
           <button type="submit" disabled={saving || !canSubmit} className="btn-primary w-full disabled:opacity-50">
-            {saving ? "Saving…" : "Set Password & Sign In"}
+            {saving ? tCommon("saving") : t("setPassword")}
           </button>
         </form>
       )}
 
       {done && (
         <p className="text-sm font-semibold text-green-600 dark:text-green-400">
-          Password updated. Signing you in…
+          {t("signingIn")}
         </p>
       )}
     </AuthShell>

@@ -6,6 +6,7 @@
 
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { getLocale, getTranslations } from "next-intl/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Me } from "@/lib/auth";
 import { money } from "@/lib/types";
@@ -17,6 +18,8 @@ import { DemoModeBanner } from "@/components/EventDemoMode";
 import { addEventNote } from "../actions";
 import {
   findOpenPunch,
+  formatHm,
+  formatNyDateLong,
   nyToday,
   openPunchInAt,
   pickClockInAssignment,
@@ -24,14 +27,6 @@ import {
 } from "@/lib/staffHome";
 import { loadOwnPunches } from "@/lib/loadOwnPunches";
 import { FIELD_STAFF_TABS, loadFieldStaffEvent, type FieldStaffTab } from "./fieldStaffLoader";
-
-const fmtTime = (t: string | null) => {
-  if (!t) return "—";
-  const [h, m] = t.split(":").map(Number);
-  const ampm = h >= 12 ? "PM" : "AM";
-  const hh = h % 12 === 0 ? 12 : h % 12;
-  return `${hh}:${String(m).padStart(2, "0")} ${ampm}`;
-};
 
 /** Catalog descriptions may be rich text — show them as plain text (no raw HTML). */
 const plain = (html: string | null | undefined) =>
@@ -64,9 +59,12 @@ export default async function FieldStaffEventPage({
     : "client";
   const data = await loadFieldStaffEvent(supabase, me, id, activeTab);
   if (!data) notFound();
+  const t = await getTranslations("fieldEvent");
+  const locale = await getLocale();
+  const fmtTime = (time: string | null) => formatHm(time, locale) || "—";
   const { event, clients, staff, addons, vendors, equipment, notes, files, planner } = data;
   const canEdit = me.can.events === "edit";
-  const dateObj = event.event_date ? new Date(`${event.event_date}T12:00:00`) : null;
+  const dateLabel = event.event_date ? formatNyDateLong(event.event_date, locale) : t("dateNotSet");
   const mine = staff.filter((s) => s.employee_id === me.employeeId);
   const internalNotes = notes.filter((n) => n.kind !== "logistics");
   const logisticsNotes = notes.filter((n) => n.kind === "logistics");
@@ -109,7 +107,7 @@ export default async function FieldStaffEventPage({
         <dl className="space-y-1 text-sm">
           <Row label="Type">{event.event_type?.name ?? "—"}</Row>
           <Row label="Name">{event.name || "—"}</Row>
-          <Row label="Date">{dateObj ? dateObj.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" }) : "—"}</Row>
+          <Row label="Date">{event.event_date ? dateLabel : "—"}</Row>
           <Row label="Setup">{fmtTime(event.setup_time)}</Row>
           <Row label="Start / End">{fmtTime(event.start_time)} / {fmtTime(event.end_time)}</Row>
           <Row label="Guests">{event.guest_count ?? "—"}</Row>
@@ -247,14 +245,16 @@ export default async function FieldStaffEventPage({
     <div className="space-y-5">
       {mine.length > 0 && (
         <div className="card p-5">
-          <h2 className="card-title">My Assignment</h2>
+          <h2 className="card-title">{t("myAssignment")}</h2>
           <ul className="mb-4 space-y-3 text-sm">
             {mine.map((s) => (
               <li key={s.id}>
                 <div className="font-semibold">{s.role ?? "Staff"}</div>
                 <div className="text-xs text-zinc-500">
                   {fmtTime(s.start_time ?? event.start_time)} – {fmtTime(s.end_time ?? event.end_time)}
-                  {s.flat_wage != null && Number(s.flat_wage) > 0 && <> · Wage {money(Number(s.flat_wage))}</>}
+                  {s.flat_wage != null && Number(s.flat_wage) > 0 && (
+                    <> · {t("wage")} {money(Number(s.flat_wage), locale)}</>
+                  )}
                   {s.pay_type === "hourly" && s.hourly_rate_override != null && (
                     <> · ${Number(s.hourly_rate_override).toFixed(2)}/hr</>
                   )}
@@ -333,7 +333,7 @@ export default async function FieldStaffEventPage({
                 {r.quantity > 1 && <span className="text-zinc-500"> ×{r.quantity}</span>}
                 {r.notes && <span className="block text-xs text-zinc-500">{r.notes}</span>}
               </span>
-              <span className={`text-xs font-semibold ${r.packed ? "text-emerald-600" : "text-zinc-400"}`}>{r.packed ? "Packed" : "Not packed"}</span>
+              <span className={`text-xs font-semibold ${r.packed ? "text-emerald-600" : "text-zinc-400"}`}>{r.packed ? t("packed") : "Not packed"}</span>
             </li>
           ))}
         </ul>
@@ -443,8 +443,8 @@ export default async function FieldStaffEventPage({
               )}
             </h1>
             <p className="text-xs text-zinc-500">
-              {dateObj ? dateObj.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" }) : "Date not set"}
-              {" · "}Client: <span className="text-zinc-700 dark:text-zinc-300">{primary ? `${primary.first_name} ${primary.last_name}`.trim() : "—"}</span>
+              {dateLabel}
+              {" · "}{t("client")}: <span className="text-zinc-700 dark:text-zinc-300">{primary ? `${primary.first_name} ${primary.last_name}`.trim() : "—"}</span>
               {" · "}Venue: <span className="text-zinc-700 dark:text-zinc-300">{venue?.name ?? "—"}</span>
             </p>
           </div>
@@ -493,19 +493,19 @@ export default async function FieldStaffEventPage({
         active={activeTab}
         basePath={`/events/${id}`}
         tabs={[
-          { id: "client", label: "Client", badge: clientList.length, content: clientTab },
-          { id: "details", label: "Details", content: detailsTab },
-          { id: "financials", label: "Inclusions", content: financialsTab },
-          { id: "staff", label: "Staff", badge: staff.length, content: staffTab },
-          { id: "vendors", label: "Vendors", badge: vendors.length, content: vendorsTab },
-          { id: "logistics", label: "Logistics", content: logisticsTab },
-          { id: "documents", label: "Documents", content: documentsTab },
-          { id: "notes", label: "Planning / Notes", content: notesTab },
+          { id: "client", label: t("client"), badge: clientList.length, content: clientTab },
+          { id: "details", label: t("details"), content: detailsTab },
+          { id: "financials", label: t("inclusions"), content: financialsTab },
+          { id: "staff", label: t("staff"), badge: staff.length, content: staffTab },
+          { id: "vendors", label: t("vendors"), badge: vendors.length, content: vendorsTab },
+          { id: "logistics", label: t("logistics"), content: logisticsTab },
+          { id: "documents", label: t("documents"), content: documentsTab },
+          { id: "notes", label: t("notes"), content: notesTab },
         ]}
       />
 
       <p className="mt-8 text-xs text-zinc-400">
-        <Link href="/events" className="hover:underline">← My events</Link>
+        <Link href="/events" className="hover:underline">{t("backMyEvents")}</Link>
       </p>
     </div>
   );

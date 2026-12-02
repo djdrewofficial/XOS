@@ -3,6 +3,7 @@
    "Today" is always America/New_York (see nyToday). */
 
 import { nyToday, STAFF_SCHEDULE_TZ } from "@/lib/staffSchedule";
+import { bcp47, type AppLocale } from "@/lib/locale";
 
 export { nyToday, STAFF_SCHEDULE_TZ };
 
@@ -47,8 +48,11 @@ export function plainText(html: string | null | undefined): string {
     .trim();
 }
 
-export function formatNyDateLong(isoDate: string): string {
-  return new Date(`${isoDate}T12:00:00Z`).toLocaleDateString("en-US", {
+export function formatNyDateLong(
+  isoDate: string,
+  locale: AppLocale | string = "en",
+): string {
+  return new Date(`${isoDate}T12:00:00Z`).toLocaleDateString(bcp47(locale), {
     timeZone: "UTC",
     weekday: "long",
     month: "long",
@@ -57,9 +61,12 @@ export function formatNyDateLong(isoDate: string): string {
   });
 }
 
-export function formatClockTime(iso: string | null | undefined): string {
+export function formatClockTime(
+  iso: string | null | undefined,
+  locale: AppLocale | string = "en",
+): string {
   if (!iso) return "";
-  return new Date(iso).toLocaleString("en-US", {
+  return new Date(iso).toLocaleString(bcp47(locale), {
     timeZone: STAFF_SCHEDULE_TZ,
     hour: "numeric",
     minute: "2-digit",
@@ -75,15 +82,21 @@ export function formatDurationHoursMinutes(ms: number): string {
   return `${h}h ${m}m`;
 }
 
-export function formatHm(t: string | null | undefined): string {
+export function formatHm(
+  t: string | null | undefined,
+  locale: AppLocale | string = "en",
+): string {
   if (!t) return "";
   const [hRaw, mRaw] = t.split(":");
   const h = Number(hRaw);
   const m = Number(mRaw) || 0;
   if (!Number.isFinite(h)) return t.slice(0, 5);
-  const ampm = h >= 12 ? "PM" : "AM";
-  const hh = h % 12 === 0 ? 12 : h % 12;
-  return `${hh}:${String(m).padStart(2, "0")} ${ampm}`;
+  const d = new Date(Date.UTC(1970, 0, 1, h, m, 0));
+  return d.toLocaleTimeString(bcp47(locale), {
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: "UTC",
+  });
 }
 
 /** Google Maps search link for a venue address (link only, no embed). */
@@ -296,8 +309,14 @@ export function buildDayShiftHandoffPunches(input: {
 
 /** Whether a second Clock in should be refused given any open unmatched punch
     (event assignment or general shift — only one open Clock in per person). */
-export function refuseSecondOpenClockIn(punches: PunchRowLite[]): string | null {
+export function refuseSecondOpenClockIn(
+  punches: PunchRowLite[],
+  locale: AppLocale | string = "en",
+): string | null {
   const open = findOpenPunch(punches);
   if (!open) return null;
-  return "You're already on the clock. Clock out first.";
+  // Keep message catalog import lazy-free for pure tests: inline both locales.
+  return locale === "es"
+    ? "Ya estás en turno. Marca salida primero."
+    : "You're already on the clock. Clock out first.";
 }

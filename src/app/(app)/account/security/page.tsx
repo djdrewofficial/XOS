@@ -1,3 +1,4 @@
+import { getTranslations } from "next-intl/server";
 import PasskeyManager from "@/components/PasskeyManager";
 import TwoFactorSetup from "@/components/TwoFactorSetup";
 import ChangePasswordSection from "@/components/ChangePasswordSection";
@@ -15,6 +16,7 @@ export const dynamic = "force-dynamic";
 
 export default async function AccountSecurityPage() {
   const supabase = await createClient();
+  const t = await getTranslations("security");
   const {
     data: { user },
   } = await supabase.auth.getUser();
@@ -42,15 +44,15 @@ export default async function AccountSecurityPage() {
     <div className="max-w-2xl space-y-5">
       <AccountNav active="security" />
       <div className="card p-6">
-        <h2 className="card-title mb-1">Passkeys</h2>
+        <h2 className="card-title mb-1">{t("passkeys")}</h2>
         <PasskeyManager ready={passkeys.ready} passkeys={passkeys.passkeys} />
       </div>
       <div className="card p-6">
-        <h2 className="card-title mb-1">Remembered devices</h2>
+        <h2 className="card-title mb-1">{t("trustedDevices")}</h2>
         <TrustedDevicesManager ready={trusted.ready} devices={trusted.devices} />
       </div>
       <div className="card p-6">
-        <h2 className="card-title mb-1">Two-Factor Authentication</h2>
+        <h2 className="card-title mb-1">{t("twoFactor")}</h2>
         <TwoFactorSetup
           required={required}
           suggestedPhone={preferred?.e164 ?? null}

@@ -39,6 +39,8 @@ export type Me = {
       own wage. Mirrors the database's xos_is_field_staff() (migration 00217);
       office tiers (master_admin / admin / salesperson) are false. */
   fieldStaff: boolean;
+  /** Staff UI + outbound staff-message language (en | es). Null when no employee row. */
+  preferredLanguage: "en" | "es" | null;
 };
 
 export { OFFICE_ROLES, isFieldStaffRole } from "@/lib/fieldStaffRole";
@@ -92,13 +94,14 @@ async function resolveMe(sb: Client, user: { id: string; email?: string }): Prom
       can: NO_ACCESS,
       landing: "/portal",
       fieldStaff: false,
+      preferredLanguage: null,
     };
   }
 
   // Staff: resolve the employee + tier.
   const empQuery = account?.employee_id
-    ? sb.from("employees").select("id, permission_tier, landing_page").eq("id", account.employee_id)
-    : sb.from("employees").select("id, permission_tier, landing_page").eq("auth_user_id", user.id);
+    ? sb.from("employees").select("id, permission_tier, landing_page, preferred_language").eq("id", account.employee_id)
+    : sb.from("employees").select("id, permission_tier, landing_page, preferred_language").eq("auth_user_id", user.id);
   const { data: emp } = await empQuery.maybeSingle();
 
   // No employee row → this user has no staff identity. DENY by default. The one
@@ -114,6 +117,7 @@ async function resolveMe(sb: Client, user: { id: string; email?: string }): Prom
         can: resolveAccessMap("master_admin", [], []),
         landing: DEFAULT_LANDING.master_admin,
         fieldStaff: false,
+        preferredLanguage: null,
       };
     }
     return {
@@ -124,11 +128,16 @@ async function resolveMe(sb: Client, user: { id: string; email?: string }): Prom
       can: DENY_ALL_ACCESS,
       landing: "/no-access",
       fieldStaff: false,
+      preferredLanguage: null,
     };
   }
 
   const role = emp.permission_tier as Role;
   const employeeId = emp.id as string;
+  const preferredLanguage =
+    emp.preferred_language === "es" || emp.preferred_language === "en"
+      ? (emp.preferred_language as "en" | "es")
+      : ("en" as const);
 
   if (role === "master_admin") {
     return {
@@ -139,6 +148,7 @@ async function resolveMe(sb: Client, user: { id: string; email?: string }): Prom
       can: resolveAccessMap(role, [], []),
       landing: emp?.landing_page || DEFAULT_LANDING.master_admin,
       fieldStaff: false,
+      preferredLanguage,
     };
   }
 
@@ -156,7 +166,16 @@ async function resolveMe(sb: Client, user: { id: string; email?: string }): Prom
   );
 
   const landing = await resolveLanding(sb, role, emp?.landing_page ?? null);
-  return { userId: user.id, accountType: "staff", employeeId, role, can, landing, fieldStaff: isFieldStaffRole(role) };
+  return {
+    userId: user.id,
+    accountType: "staff",
+    employeeId,
+    role,
+    can,
+    landing,
+    fieldStaff: isFieldStaffRole(role),
+    preferredLanguage,
+  };
 }
 
 /** Per-user override → role default → hardcoded fallback. */

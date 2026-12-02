@@ -44,7 +44,7 @@ export async function loadScheduleAssignments(
   const [{ data: emps }, { data: rows }] = await Promise.all([
     supabase
       .from("employees")
-      .select("id, first_name, last_name, stage_name, email, phone, is_active")
+      .select("id, first_name, last_name, stage_name, email, phone, is_active, preferred_language")
       .eq("is_active", true)
       .order("first_name"),
     eventIds.length

@@ -1,6 +1,9 @@
 /* Pure helpers for the field-staff My Hours hub: status labels, punch hours,
    and grouping rows into calendar months (or arbitrary period keys). */
 
+import { bcp47, type AppLocale } from "@/lib/locale";
+import { tMsg } from "@/lib/i18nMessages";
+
 export type PunchPairInput = {
   punch_type: string;
   punched_at: string;
@@ -18,15 +21,20 @@ export type PeriodBucket<T> = {
 
 /** Staff-facing status copy. TCR uses denied; reimbursements use declined — both
     show as "Declined". */
-export function formatStatusLabel(status: string | null | undefined): string {
+export function formatStatusLabel(
+  status: string | null | undefined,
+  locale: AppLocale | string = "en",
+): string {
   const s = (status ?? "").toLowerCase();
-  if (s === "denied" || s === "declined") return "Declined";
-  if (s === "pending" || s === "submitted") return s === "submitted" ? "Submitted" : "Pending";
-  if (s === "approved") return "Approved";
-  if (s === "paid") return "Paid";
-  if (s === "locked") return "Locked";
-  if (s === "open") return "Open";
-  if (!s) return "—";
+  if (s === "denied" || s === "declined") return tMsg(locale, "status.declined");
+  if (s === "pending") return tMsg(locale, "status.pending");
+  if (s === "submitted") return tMsg(locale, "status.submitted");
+  if (s === "approved") return tMsg(locale, "status.approved");
+  if (s === "paid") return tMsg(locale, "status.paid");
+  if (s === "locked") return tMsg(locale, "status.locked");
+  if (s === "open") return tMsg(locale, "status.open");
+  if (s === "partial") return tMsg(locale, "status.partial");
+  if (!s) return tMsg(locale, "common.none");
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
@@ -72,11 +80,11 @@ export function monthKeyFromInstant(isoOrDate: string, timeZone = "America/New_Y
   return `${y}-${m}`;
 }
 
-export function monthLabel(key: string): string {
+export function monthLabel(key: string, locale: AppLocale | string = "en"): string {
   const [y, m] = key.split("-");
   if (!y || !m) return key;
   const d = new Date(Date.UTC(Number(y), Number(m) - 1, 1));
-  return d.toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
+  return d.toLocaleDateString(bcp47(locale), { month: "long", year: "numeric", timeZone: "UTC" });
 }
 
 export function monthBounds(key: string): { start: string; end: string } {
@@ -102,7 +110,11 @@ export type HoursRow = {
 };
 
 /** Group hours rows by calendar month (newest first). */
-export function groupHoursByMonth(rows: HoursRow[], timeZone = "America/New_York"): PeriodBucket<HoursRow>[] {
+export function groupHoursByMonth(
+  rows: HoursRow[],
+  timeZone = "America/New_York",
+  locale: AppLocale | string = "en",
+): PeriodBucket<HoursRow>[] {
   const map = new Map<string, HoursRow[]>();
   for (const row of rows) {
     const key = monthKeyFromInstant(row.dateKey, timeZone);
@@ -116,7 +128,7 @@ export function groupHoursByMonth(rows: HoursRow[], timeZone = "America/New_York
       const bounds = monthBounds(key);
       return {
         key,
-        label: monthLabel(key),
+        label: monthLabel(key, locale),
         start: bounds.start,
         end: bounds.end,
         items: items.slice().sort((a, b) => b.dateKey.localeCompare(a.dateKey)),

@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
+import { useTranslations } from "next-intl";
 import { createClient } from "@/lib/supabase/client";
 import ThemeToggle from "@/components/ThemeToggle";
 import { useMobileNav } from "@/components/MobileNav";
@@ -202,6 +203,7 @@ export default function Sidebar({
   const pathname = usePathname();
   const router = useRouter();
   const { open, setOpen } = useMobileNav();
+  const tNav = useTranslations("nav");
 
   async function signOut() {
     const supabase = createClient();
@@ -304,7 +306,7 @@ export default function Sidebar({
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src="/logo-dark.png" alt="Xpress Entertainment" className="hidden w-40 dark:block" />
         <div className="mt-2 text-[10px] font-bold uppercase tracking-[0.3em] text-zinc-400 dark:text-zinc-600">
-          {fieldStaff ? "XOS · Staff" : "XOS · Beta"}
+          {fieldStaff ? tNav("staffBrand") : tNav("officeBrand")}
         </div>
       </div>
 
@@ -312,14 +314,14 @@ export default function Sidebar({
         {hubItems ? (
           <div>
             <div className="mb-1.5 px-3 text-[10px] font-bold uppercase tracking-[0.22em] text-zinc-400 dark:text-zinc-600">
-              Employee hub
+              {tNav("employeeHub")}
             </div>
             <div className="space-y-0.5">
               {hubItems.map((item) => (
                 <NavLink
                   key={item.href}
                   href={item.href}
-                  label={item.label}
+                  label={tNav(item.labelKey)}
                   icon={HUB_ICONS[item.icon]}
                 />
               ))}
@@ -367,7 +369,7 @@ export default function Sidebar({
             className="block w-full rounded-lg px-3 py-2 text-left text-sm font-medium text-zinc-500 transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.06] hover:text-zinc-900 dark:hover:text-white"
           >
             <FontAwesomeIcon icon={faIdBadge} className="mr-2 text-xs" />
-            My Account
+            {tNav("myAccount")}
           </Link>
         )}
         <button
@@ -375,7 +377,7 @@ export default function Sidebar({
           className="w-full rounded-lg px-3 py-2 text-left text-sm font-medium text-zinc-500 transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.06] hover:text-zinc-900 dark:hover:text-white"
         >
           <FontAwesomeIcon icon={faPowerOff} className="mr-2 text-xs" />
-          Sign Out
+          {tNav("signOut")}
         </button>
       </div>
       </aside>

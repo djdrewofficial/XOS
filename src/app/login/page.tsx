@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useTranslations } from "next-intl";
 import { faApple, faGoogle } from "@fortawesome/free-brands-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import AuthShell from "@/components/AuthShell";
@@ -20,6 +21,8 @@ const ERRORS: Record<string, string> = {
 
 export default function LoginPage() {
   const router = useRouter();
+  const t = useTranslations("auth");
+  const tCommon = useTranslations("common");
   const [step, setStep] = useState<Step>("choices");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -101,22 +104,22 @@ export default function LoginPage() {
   }
 
   return (
-    <AuthShell subtitle="XOS · Xpress Operating System">
+    <AuthShell subtitle={t("brand")}>
       {step === "choices" ? (
         <div className="space-y-3" role="group" aria-label="Sign in">
           <PasskeyLogin choice onSignedIn={afterPasskey} />
-          <ChoiceButton label="Email" onClick={() => { setError(null); setStep("email"); }} />
+          <ChoiceButton label={t("emailOrPhone")} onClick={() => { setError(null); setStep("email"); }} />
           <ChoiceButton label="Google" icon={faGoogle} disabled={loading} onClick={() => void startSso("google")} />
           <ChoiceButton label="Apple" icon={faApple} disabled={loading} onClick={() => void startSso("apple")} />
           {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
-          <p className="text-center text-xs text-zinc-500">Staff sign-in. A passkey finishes on its own. Google and Apple ask for your passkey or code unless this device is remembered.</p>
+          <p className="text-center text-xs text-zinc-500">{t("staffSignIn")}</p>
         </div>
       ) : (
         <form onSubmit={handleSubmit}>
           <button type="button" onClick={goChoices} className="mb-4 text-sm font-semibold text-brand hover:underline dark:text-brand-lighter">
-            Back
+            {tCommon("back")}
           </button>
-          <label className="label-xs" htmlFor="staff-email">Email</label>
+          <label className="label-xs" htmlFor="staff-email">{t("emailOrPhone")}</label>
           <input
             id="staff-email"
             type="email"
@@ -126,7 +129,7 @@ export default function LoginPage() {
             onChange={(e) => setEmail(e.target.value)}
             className="input mb-4 w-full"
           />
-          <label className="label-xs" htmlFor="staff-password">Password</label>
+          <label className="label-xs" htmlFor="staff-password">{t("password")}</label>
           <input
             id="staff-password"
             type="password"
@@ -138,10 +141,10 @@ export default function LoginPage() {
           />
           {error && <p className="mb-3 text-sm text-red-600 dark:text-red-400">{error}</p>}
           <button type="submit" disabled={loading} className="btn-primary w-full disabled:opacity-50">
-            {loading ? "Signing in…" : "Log On"}
+            {loading ? t("signingIn") : t("logOn")}
           </button>
           <Link href="/auth/forgot-password" className="mt-4 block w-full text-center text-xs text-zinc-500 hover:underline">
-            Forgot password?
+            {t("forgotPassword")}
           </Link>
         </form>
       )}

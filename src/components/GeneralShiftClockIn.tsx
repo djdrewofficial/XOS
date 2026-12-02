@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
+import { useTranslations } from "next-intl";
 import { selfPunchGeneralShift } from "@/app/(app)/time-clock/actions";
 import type { StaffHomeWorkType } from "@/lib/staffHomeLoader";
 
@@ -46,23 +47,24 @@ export default function GeneralShiftClockIn({
   onCancel?: () => void;
 }) {
   const router = useRouter();
+  const t = useTranslations("generalShift");
+  const tClock = useTranslations("clock");
   const [workTypeId, setWorkTypeId] = useState(workTypes[0]?.id ?? "");
   const [note, setNote] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [pending, start] = useTransition();
 
   if (!enabled) {
-    return <p className="text-sm text-zinc-500">Time clock off</p>;
+    return <p className="text-sm text-zinc-500">{t("timeClockOff")}</p>;
   }
 
   if (!workTypesAvailable) {
     return (
       <div className="rounded-xl border border-dashed border-zinc-300 p-4 text-sm text-zinc-600 dark:border-white/15 dark:text-zinc-300">
-        Warehouse and errands clock-in is not set up yet. Ask the office if you need it — you can still
-        clock in for events from Home.
+        {t("warehouseNotSetup")}
         {onCancel && (
           <button type="button" onClick={onCancel} className="mt-2 block text-xs underline">
-            Back to event clock-in
+            {t("backToEvent")}
           </button>
         )}
       </div>
@@ -72,14 +74,14 @@ export default function GeneralShiftClockIn({
   if (workTypes.length === 0) {
     return (
       <div className="rounded-xl border border-dashed border-zinc-300 p-4 text-sm text-zinc-600 dark:border-white/15">
-        No work types are set up yet. Ask the office to add Warehouse / Errands in Settings → Work Types.
+        {t("noWorkTypes")}
       </div>
     );
   }
 
   function onPunch() {
     if (!workTypeId) {
-      setErr("Pick what you are working on.");
+      setErr(t("pickWorkType"));
       return;
     }
     setErr(null);
@@ -97,7 +99,7 @@ export default function GeneralShiftClockIn({
         await selfPunchGeneralShift(fd);
         router.refresh();
       } catch (e) {
-        setErr(e instanceof Error ? e.message : "Punch failed.");
+        setErr(e instanceof Error ? e.message : tClock("punchFailed"));
       }
     });
   }
@@ -105,7 +107,7 @@ export default function GeneralShiftClockIn({
   return (
     <div className="space-y-3 rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm dark:border-white/10 dark:bg-zinc-950">
       <div>
-        <p className="text-[10px] font-bold uppercase tracking-wide text-zinc-500">What are you working on?</p>
+        <p className="text-[10px] font-bold uppercase tracking-wide text-zinc-500">{t("whatWorkingOn")}</p>
         <div className="mt-2 flex flex-wrap gap-2">
           {workTypes.map((wt) => {
             const active = wt.id === workTypeId;
@@ -127,11 +129,11 @@ export default function GeneralShiftClockIn({
         </div>
       </div>
       <label className="block">
-        <span className="text-[10px] font-bold uppercase tracking-wide text-zinc-500">Note (optional)</span>
+        <span className="text-[10px] font-bold uppercase tracking-wide text-zinc-500">{t("noteOptional")}</span>
         <input
           value={note}
           onChange={(e) => setNote(e.target.value)}
-          placeholder="e.g. buying dry ice"
+          placeholder={t("notePlaceholder")}
           className="input mt-1 w-full py-2 text-sm"
           maxLength={200}
         />
@@ -142,11 +144,11 @@ export default function GeneralShiftClockIn({
         onClick={onPunch}
         className="w-full rounded-xl bg-emerald-600 px-4 py-4 text-base font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
       >
-        {pending ? "Clocking in…" : "Clock in"}
+        {pending ? t("clockingIn") : t("clockIn")}
       </button>
       {onCancel && (
         <button type="button" onClick={onCancel} className="w-full text-center text-xs text-zinc-500 underline">
-          Back to event clock-in
+          {t("backToEvent")}
         </button>
       )}
       {err && <p className="text-sm text-red-600 dark:text-red-400">{err}</p>}

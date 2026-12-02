@@ -2,6 +2,9 @@
    per-person message bodies, and send-preview recipient selection.
    Pure where possible so tests never touch Mailgun / HighLevel. */
 
+import { bcp47, type AppLocale } from "@/lib/locale";
+import { tMsg } from "@/lib/i18nMessages";
+
 export const STAFF_SCHEDULE_TZ = "America/New_York";
 
 export type ScheduleStatusFlags = {
@@ -34,6 +37,7 @@ export type ScheduleEmployee = {
   email: string | null;
   phone: string | null;
   is_active: boolean;
+  preferred_language?: string | null;
 };
 
 export type ScheduleLine = {
@@ -133,15 +137,18 @@ export function displayName(emp: ScheduleEmployee): string {
   return full || emp.stage_name || "Staff";
 }
 
-export function formatScheduleTime(t: string | null | undefined): string {
+export function formatScheduleTime(
+  t: string | null | undefined,
+  locale: AppLocale | string = "en",
+): string {
   if (!t) return "";
   const d = new Date(`1970-01-01T${t}`);
   if (Number.isNaN(d.getTime())) return t.slice(0, 5);
-  return d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  return d.toLocaleTimeString(bcp47(locale), { hour: "numeric", minute: "2-digit" });
 }
 
-export function formatScheduleDate(iso: string): string {
-  return new Date(`${iso}T12:00:00`).toLocaleDateString("en-US", {
+export function formatScheduleDate(iso: string, locale: AppLocale | string = "en"): string {
+  return new Date(`${iso}T12:00:00`).toLocaleDateString(bcp47(locale), {
     weekday: "short",
     month: "short",
     day: "numeric",
@@ -151,10 +158,10 @@ export function formatScheduleDate(iso: string): string {
 const esc = (s: string) =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-export function formatLinePlain(line: ScheduleLine): string {
-  const time = formatScheduleTime(line.startTime);
+export function formatLinePlain(line: ScheduleLine, locale: AppLocale | string = "en"): string {
+  const time = formatScheduleTime(line.startTime, locale);
   const parts = [
-    formatScheduleDate(line.eventDate),
+    formatScheduleDate(line.eventDate, locale),
     time || null,
     line.eventName,
     line.venueName,
@@ -168,22 +175,24 @@ export function buildScheduleEmail(opts: {
   from: string;
   to: string;
   lines: ScheduleLine[];
+  locale?: AppLocale | string;
 }): { subject: string; bodyHtml: string } {
+  const locale = opts.locale ?? "en";
   const rangeLabel =
     opts.from === opts.to
-      ? formatScheduleDate(opts.from)
-      : `${formatScheduleDate(opts.from)} – ${formatScheduleDate(opts.to)}`;
-  const subject = `Your schedule · ${rangeLabel}`;
+      ? formatScheduleDate(opts.from, locale)
+      : `${formatScheduleDate(opts.from, locale)} – ${formatScheduleDate(opts.to, locale)}`;
+  const subject = tMsg(locale, "outbound.scheduleEmailSubject", { range: rangeLabel });
   const list = opts.lines.length
     ? `<ul>${opts.lines
-        .map((l) => `<li>${esc(formatLinePlain(l))}</li>`)
+        .map((l) => `<li>${esc(formatLinePlain(l, locale))}</li>`)
         .join("")}</ul>`
-    : "<p>No events assigned to you in this date range.</p>";
+    : `<p>${esc(tMsg(locale, "outbound.scheduleEmailEmpty"))}</p>`;
   const bodyHtml = [
-    `<p>Hi ${esc(opts.firstName)},</p>`,
-    `<p>Here is your schedule for ${esc(rangeLabel)}:</p>`,
+    `<p>${esc(tMsg(locale, "outbound.scheduleEmailHi", { firstName: opts.firstName }))}</p>`,
+    `<p>${esc(tMsg(locale, "outbound.scheduleEmailIntro", { range: rangeLabel }))}</p>`,
     list,
-    `<p style="color:#888;font-size:12px">Questions? Reply to this email or text the office.</p>`,
+    `<p style="color:#888;font-size:12px">${esc(tMsg(locale, "outbound.scheduleEmailFooter"))}</p>`,
   ].join("");
   return { subject, bodyHtml };
 }
@@ -193,17 +202,25 @@ export function buildScheduleSms(opts: {
   from: string;
   to: string;
   lines: ScheduleLine[];
+  locale?: AppLocale | string;
 }): string {
+  const locale = opts.locale ?? "en";
   const rangeLabel =
     opts.from === opts.to
-      ? formatScheduleDate(opts.from)
-      : `${formatScheduleDate(opts.from)} - ${formatScheduleDate(opts.to)}`;
+      ? formatScheduleDate(opts.from, locale)
+      : `${formatScheduleDate(opts.from, locale)} - ${formatScheduleDate(opts.to, locale)}`;
   if (opts.lines.length === 0) {
-    return `Hi ${opts.firstName}, you have no events on the schedule for ${rangeLabel}.`;
+    return tMsg(locale, "outbound.scheduleSmsEmpty", {
+      firstName: opts.firstName,
+      range: rangeLabel,
+    });
   }
-  const body = opts.lines.map((l) => formatLinePlain(l)).join("\n");
+  const body = opts.lines.map((l) => formatLinePlain(l, locale)).join("\n");
   // Keep SMS short; truncate gracefully if many gigs.
-  const header = `Hi ${opts.firstName}, your schedule (${rangeLabel}):\n`;
+  const header = tMsg(locale, "outbound.scheduleSmsHeader", {
+    firstName: opts.firstName,
+    range: rangeLabel,
+  });
   const full = header + body;
   if (full.length <= 1400) return full;
   return `${header}${body.slice(0, 1300)}…`;
@@ -240,7 +257,9 @@ export function buildScheduleSendPreview(opts: {
     if (lines.length === 0) continue;
 
     const name = displayName(emp);
-    const firstName = emp.first_name || emp.stage_name || "there";
+    const locale = emp.preferred_language === "es" ? "es" : "en";
+    const firstName =
+      emp.first_name || emp.stage_name || tMsg(locale, "outbound.thereFallback");
     const email = emp.email?.trim() || null;
     const phone = emp.phone?.trim() || null;
     const phoneStopped = opts.phoneOptedOutIds?.has(emp.id) ?? false;
@@ -268,8 +287,20 @@ export function buildScheduleSendPreview(opts: {
     // If both channels work, clear soft skip notes so the UI stays clean.
     if (willEmail && willSms) skipReason = null;
 
-    const emailMsg = buildScheduleEmail({ firstName, from: opts.from, to: opts.to, lines });
-    const smsBody = buildScheduleSms({ firstName, from: opts.from, to: opts.to, lines });
+    const emailMsg = buildScheduleEmail({
+      firstName,
+      from: opts.from,
+      to: opts.to,
+      lines,
+      locale,
+    });
+    const smsBody = buildScheduleSms({
+      firstName,
+      from: opts.from,
+      to: opts.to,
+      lines,
+      locale,
+    });
 
     out.push({
       employeeId: emp.id,

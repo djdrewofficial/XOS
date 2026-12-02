@@ -22,6 +22,9 @@ import { deliverPasswordReset } from "@/lib/sendPasswordReset";
 import { syncEmployeeLoginPhone } from "@/lib/loginPhoneAdmin";
 import { flashPhoneNotice } from "@/lib/phoneNotice";
 import { revokeAllTrustedDevicesForUser } from "@/lib/trustedDeviceServer";
+import { assertNotImpersonating } from "@/lib/impersonationServer";
+import { isAppLocale, type AppLocale } from "@/lib/locale";
+import { setLocaleCookie } from "@/lib/localeCookie";
 import type { PasswordChangeResult } from "./passwordChangeResult";
 
 async function revokeTrustAfterPasswordChange(userId: string): Promise<void> {
@@ -51,10 +54,13 @@ async function myEmployeeId(): Promise<string> {
 }
 
 export async function updateMyProfile(formData: FormData) {
+  await assertNotImpersonating();
   const id = await myEmployeeId();
   const admin = createAdminClient();
   const { data: before } = await admin.from("employees").select("phone").eq("id", id).maybeSingle();
   const phone = clean(formData.get("phone"));
+  const langRaw = clean(formData.get("preferred_language")) ?? "en";
+  const preferred_language: AppLocale = isAppLocale(langRaw) ? langRaw : "en";
   const { error } = await admin
     .from("employees")
     .update({
@@ -69,12 +75,15 @@ export async function updateMyProfile(formData: FormData) {
       address: clean(formData.get("address")),
       emergency_contact: clean(formData.get("emergency_contact")),
       birthday: clean(formData.get("birthday")),
+      preferred_language,
     })
     .eq("id", id);
   if (error) throw new Error(error.message);
+  await setLocaleCookie(preferred_language);
   const sync = await syncEmployeeLoginPhone(id, phone, before?.phone ?? null);
   if (sync.notice) await flashPhoneNotice(sync.notice);
   revalidatePath("/account");
+  revalidatePath("/");
 }
 
 export async function uploadMyPhoto(formData: FormData) {

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useTranslations } from "next-intl";
 import {
   cancelPasskeyCeremony,
   conditionalPasskeysAvailable,
@@ -20,6 +21,7 @@ export default function PasskeyLogin({
   onSignedIn: () => Promise<void>;
   choice?: boolean;
 }) {
+  const t = useTranslations("auth");
   const [supported, setSupported] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -76,7 +78,7 @@ export default function PasskeyLogin({
   return (
     <div className="mb-5">
       <button type="button" onClick={click} disabled={busy} className={`${choice ? "btn-ghost" : "btn-primary"} w-full disabled:opacity-50`}>
-        {busy ? "Waiting for the passkey…" : choice ? "Passkey" : "Sign in with a passkey"}
+        {busy ? t("passkeyWaiting") : choice ? t("passkeyShort") : t("passkey")}
       </button>
       <label className="mt-3 flex items-start gap-2 text-xs text-zinc-600 dark:text-zinc-400">
         <input
@@ -86,18 +88,16 @@ export default function PasskeyLogin({
           onChange={(e) => setRememberDevice(e.target.checked)}
           disabled={busy}
         />
-        <span>Remember this device for {rememberDays} days</span>
+        <span>{t("rememberDevice", { days: rememberDays })}</span>
       </label>
       {choice ? null : (
-        <p className="mt-2 text-center text-xs text-zinc-500">
-          Face ID, Touch ID, a device PIN, or a passkey in 1Password or iCloud Keychain.
-        </p>
+        <p className="mt-2 text-center text-xs text-zinc-500">{t("passkeyHelp")}</p>
       )}
       {error && <p className="mt-2 text-sm text-red-600 dark:text-red-400">{error}</p>}
       {choice ? null : (
         <div className="mt-5 flex items-center gap-3">
           <div className="h-px flex-1 bg-zinc-200 dark:bg-white/10" />
-          <span className="text-[10px] font-bold uppercase tracking-[0.2em] text-zinc-400">or</span>
+          <span className="text-[10px] font-bold uppercase tracking-[0.2em] text-zinc-400">{t("or")}</span>
           <div className="h-px flex-1 bg-zinc-200 dark:bg-white/10" />
         </div>
       )}

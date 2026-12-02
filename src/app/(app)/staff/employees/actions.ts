@@ -2,14 +2,16 @@
 
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
-import { requireModule } from "@/lib/auth";
+import { getMe, requireModule } from "@/lib/auth";
 import { sendAccountInvite, sendPasswordReset } from "@/lib/accounts";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { syncStaffToHighLevel } from "@/lib/highlevel";
 import { syncEmployeeLoginPhone } from "@/lib/loginPhoneAdmin";
 import { flashPhoneNotice } from "@/lib/phoneNotice";
 import { adminAddTimeOff, adminSetTimeOffStatus, deleteTimeOffRow } from "@/lib/timeOffService";
-import { impersonationBlockResult } from "@/lib/impersonationServer";
+import { assertNotImpersonating, impersonationBlockResult } from "@/lib/impersonationServer";
+import { isAppLocale, type AppLocale } from "@/lib/locale";
+import { setLocaleCookie } from "@/lib/localeCookie";
 
 /** Keep the staff member's HighLevel contact in step (best-effort, never blocks a save). */
 async function syncStaffContact(id: string) {
@@ -85,7 +87,10 @@ export async function createEmployee(formData: FormData) {
 
 export async function updateEmployeeGeneral(id: string, formData: FormData) {
   await requireModule("employees", "edit", { mode: "throw" });
+  await assertNotImpersonating();
   const supabase = await createClient();
+  const langRaw = clean(formData.get("preferred_language")) ?? "en";
+  const preferred_language: AppLocale = isAppLocale(langRaw) ? langRaw : "en";
   const { error } = await supabase
     .from("employees")
     .update({
@@ -103,9 +108,13 @@ export async function updateEmployeeGeneral(id: string, formData: FormData) {
       bio: clean(formData.get("bio")),
       notes: clean(formData.get("notes")),
       is_active: formData.get("is_active") === "on",
+      preferred_language,
     })
     .eq("id", id);
   if (error) throw new Error(error.message);
+  // If an admin edits their own language, refresh the cookie for this session.
+  const me = await getMe(supabase);
+  if (me?.employeeId === id) await setLocaleCookie(preferred_language);
   revalidatePath(`/staff/employees/${id}`);
   revalidatePath("/staff/employees");
 }
