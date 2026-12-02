@@ -2,7 +2,13 @@
 
 import { useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { adminUpsertPunch, approveTimesheet, unlockTimesheet } from "@/app/(app)/time-clock/actions";
+import {
+  adminUpsertPunch,
+  approveStaffShift,
+  approveTimesheet,
+  unlockStaffShift,
+  unlockTimesheet,
+} from "@/app/(app)/time-clock/actions";
 
 export type PunchRow = {
   id: string;
@@ -35,16 +41,18 @@ function mapUrl(punches: PunchRow[]): string | null {
 
 export default function AdminPunchPanel({
   eventStaffId,
+  staffShiftId,
   punches,
-  payType,
+  payType = "hourly",
   timesheetStatus,
   timesheetHours,
   timesheetAmount,
   canEdit,
 }: {
-  eventStaffId: string;
+  eventStaffId?: string;
+  staffShiftId?: string;
   punches: PunchRow[];
-  payType: string;
+  payType?: string;
   timesheetStatus: string;
   timesheetHours: number | null;
   timesheetAmount: number | null;
@@ -56,6 +64,8 @@ export default function AdminPunchPanel({
   const [reason, setReason] = useState("");
   const live = useMemo(() => punches.filter((p) => !p.deleted_at).sort((a, b) => a.punched_at.localeCompare(b.punched_at)), [punches]);
   const osm = mapUrl(live);
+  const isShift = Boolean(staffShiftId);
+  const parentReady = Boolean(eventStaffId || staffShiftId);
 
   function run(fn: () => Promise<void>) {
     setErr(null);
@@ -75,7 +85,7 @@ export default function AdminPunchPanel({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="font-semibold text-zinc-800 dark:text-zinc-200">
           Punches
-          {payType === "hourly" && (
+          {(payType === "hourly" || isShift) && (
             <span className="ml-2 font-normal text-zinc-500">
               · {timesheetStatus}
               {timesheetHours != null ? ` · ${Number(timesheetHours).toFixed(2)}h` : ""}
@@ -137,7 +147,7 @@ export default function AdminPunchPanel({
         {live.length === 0 && <li className="text-zinc-500">No punches yet.</li>}
       </ul>
 
-      {canEdit && (
+      {canEdit && parentReady && (
         <div className="space-y-2 border-t border-zinc-200 pt-2 dark:border-white/10">
           <label className="block">
             <span className="text-[10px] text-zinc-500">Reason (required for admin changes)</span>
@@ -152,7 +162,8 @@ export default function AdminPunchPanel({
                 run(async () => {
                   const fd = new FormData();
                   fd.set("action", "insert");
-                  fd.set("event_staff_id", eventStaffId);
+                  if (staffShiftId) fd.set("staff_shift_id", staffShiftId);
+                  else if (eventStaffId) fd.set("event_staff_id", eventStaffId);
                   fd.set("punch_type", "in");
                   fd.set("punched_at", new Date().toISOString());
                   fd.set("location_missing", "1");
@@ -171,7 +182,8 @@ export default function AdminPunchPanel({
                 run(async () => {
                   const fd = new FormData();
                   fd.set("action", "insert");
-                  fd.set("event_staff_id", eventStaffId);
+                  if (staffShiftId) fd.set("staff_shift_id", staffShiftId);
+                  else if (eventStaffId) fd.set("event_staff_id", eventStaffId);
                   fd.set("punch_type", "out");
                   fd.set("punched_at", new Date().toISOString());
                   fd.set("location_missing", "1");
@@ -182,7 +194,33 @@ export default function AdminPunchPanel({
             >
               Add Out
             </button>
-            {payType === "hourly" && timesheetStatus !== "locked" && timesheetStatus !== "paid" && (
+            {isShift && staffShiftId && (timesheetStatus === "open" || timesheetStatus === "submitted") && (
+              <button
+                type="button"
+                disabled={pending}
+                className="rounded-md bg-brand px-2 py-1 font-semibold text-white disabled:opacity-40"
+                onClick={() => run(() => approveStaffShift(staffShiftId))}
+              >
+                Approve & lock
+              </button>
+            )}
+            {isShift && staffShiftId && (timesheetStatus === "locked" || timesheetStatus === "approved") && (
+              <button
+                type="button"
+                disabled={pending || !reason.trim()}
+                className="rounded-md border border-zinc-300 px-2 py-1 font-semibold disabled:opacity-40 dark:border-white/20"
+                onClick={() =>
+                  run(async () => {
+                    const fd = new FormData();
+                    fd.set("reason", reason);
+                    await unlockStaffShift(staffShiftId, fd);
+                  })
+                }
+              >
+                Unlock
+              </button>
+            )}
+            {!isShift && eventStaffId && payType === "hourly" && timesheetStatus !== "locked" && timesheetStatus !== "paid" && (
               <button
                 type="button"
                 disabled={pending}
@@ -192,7 +230,7 @@ export default function AdminPunchPanel({
                 Approve & lock
               </button>
             )}
-            {payType === "hourly" && (timesheetStatus === "locked" || timesheetStatus === "approved") && (
+            {!isShift && eventStaffId && payType === "hourly" && (timesheetStatus === "locked" || timesheetStatus === "approved") && (
               <button
                 type="button"
                 disabled={pending || !reason.trim()}

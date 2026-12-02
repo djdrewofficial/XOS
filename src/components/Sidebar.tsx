@@ -6,6 +6,8 @@ import { usePathname, useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import ThemeToggle from "@/components/ThemeToggle";
 import { useMobileNav } from "@/components/MobileNav";
+import { employeeHubNavItems, type EmployeeHubItem } from "@/lib/employeeHub";
+import type { Access } from "@/lib/permissions";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import type { IconDefinition } from "@fortawesome/fontawesome-svg-core";
 import {
@@ -47,6 +49,8 @@ import {
   faCamera,
   faSun,
   faComments,
+  faHouse,
+  faWallet,
 } from "@fortawesome/free-solid-svg-icons";
 
 type NavItem = { href: string; label: string; icon: IconDefinition; module: string };
@@ -101,6 +105,7 @@ const SECTIONS: { heading: string; items: Entry[] }[] = [
       },
       { href: "/commissions", label: "Sales & Commissions", icon: faPercent, module: "commissions" },
       { href: "/payroll", label: "Payroll", icon: faMoneyCheckDollar, module: "payroll" },
+      { href: "/payroll/receipts", label: "Staff Receipts", icon: faReceipt, module: "payroll" },
     ],
   },
   {
@@ -119,6 +124,7 @@ const SECTIONS: { heading: string; items: Entry[] }[] = [
           { href: "/settings/permissions", label: "Permissions", icon: faLock, module: "settings" },
           { href: "/settings/mcp", label: "Agent Access", icon: faKey, module: "settings" },
           { href: "/settings/time-clock", label: "Time Clock", icon: faClock, module: "settings" },
+          { href: "/settings/work-types", label: "Work Types", icon: faSliders, module: "settings" },
           { href: "/settings/custom-fields", label: "Custom Fields", icon: faPenToSquare, module: "settings" },
           { href: "/settings/dashboard", label: "Dashboard Layout", icon: faTableColumns, module: "settings" },
         ],
@@ -167,6 +173,18 @@ const SECTIONS: { heading: string; items: Entry[] }[] = [
   },
 ];
 
+const HUB_ICONS: Record<EmployeeHubItem["icon"], IconDefinition> = {
+  home: faHouse,
+  events: faCalendarDays,
+  hours: faClock,
+  pay: faWallet,
+  receipts: faReceipt,
+  timeOff: faSun,
+  account: faIdBadge,
+  inbox: faInbox,
+  equipment: faSliders,
+};
+
 /** A user can see a nav entry when they have at least "view" on its module. */
 function canSee(can: Record<string, string> | undefined, module: string): boolean {
   if (!can) return true; // no map yet (e.g. pre-migration) → show everything
@@ -174,7 +192,13 @@ function canSee(can: Record<string, string> | undefined, module: string): boolea
   return a === "view" || a === "edit";
 }
 
-export default function Sidebar({ can }: { can?: Record<string, string> }) {
+export default function Sidebar({
+  can,
+  fieldStaff = false,
+}: {
+  can?: Record<string, Access | string>;
+  fieldStaff?: boolean;
+}) {
   const pathname = usePathname();
   const router = useRouter();
   const { open, setOpen } = useMobileNav();
@@ -189,17 +213,27 @@ export default function Sidebar({ can }: { can?: Record<string, string> }) {
   function isActive(href: string) {
     if (href === "/") return pathname === "/";
     if (href === "/events") return pathname === "/events" || /^\/events\/(?!new)/.test(pathname);
-    if (href === "/payments") return pathname === "/payments"; // has /payments/* siblings (Scheduled, Income & Expense)
-    // Staff / HR hub is exact; siblings live under /staff/employees, /staff/time-off, etc.
+    if (href === "/payments") return pathname === "/payments";
     if (href === "/staff") return pathname === "/staff";
+    if (href === "/account") return pathname === "/account";
     return pathname === href || pathname.startsWith(`${href}/`);
   }
 
-  function NavLink({ item, nested = false }: { item: NavItem; nested?: boolean }) {
-    const active = isActive(item.href);
+  function NavLink({
+    href,
+    label,
+    icon,
+    nested = false,
+  }: {
+    href: string;
+    label: string;
+    icon: IconDefinition;
+    nested?: boolean;
+  }) {
+    const active = isActive(href);
     return (
       <Link
-        href={item.href}
+        href={href}
         onClick={() => setOpen(false)}
         className={`group flex items-center gap-2.5 rounded-lg py-2 text-sm font-medium transition-all ${nested ? "pl-9 pr-3" : "px-3"} ${
           active
@@ -212,33 +246,33 @@ export default function Sidebar({ can }: { can?: Record<string, string> }) {
             active ? "text-white" : "text-zinc-400 dark:text-zinc-600 group-hover:text-brand dark:group-hover:text-brand-lighter"
           }`}
         >
-          <FontAwesomeIcon icon={item.icon} fixedWidth />
+          <FontAwesomeIcon icon={icon} fixedWidth />
         </span>
-        {item.label}
+        {label}
       </Link>
     );
   }
 
   function NavGroupBlock({ group }: { group: NavGroup }) {
     const hasActiveChild = group.items.some((i) => isActive(i.href));
-    const [open, setOpen] = useState(hasActiveChild);
+    const [groupOpen, setGroupOpen] = useState(hasActiveChild);
     return (
       <div>
         <button
           type="button"
-          onClick={() => setOpen((o) => !o)}
+          onClick={() => setGroupOpen((o) => !o)}
           className="group flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium text-zinc-600 transition-all hover:bg-black/[0.05] hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-white"
         >
           <span className="w-4 text-center text-xs text-zinc-400 group-hover:text-brand dark:text-zinc-600 dark:group-hover:text-brand-lighter">
             <FontAwesomeIcon icon={group.icon} fixedWidth />
           </span>
           {group.group}
-          <span className={`ml-auto text-[10px] text-zinc-400 transition-transform ${open ? "rotate-90" : ""}`}>▶</span>
+          <span className={`ml-auto text-[10px] text-zinc-400 transition-transform ${groupOpen ? "rotate-90" : ""}`}>▶</span>
         </button>
-        {open && (
+        {groupOpen && (
           <div className="mt-0.5 space-y-0.5">
             {group.items.map((item) => (
-              <NavLink key={item.href} item={item} nested />
+              <NavLink key={item.href} href={item.href} label={item.label} icon={item.icon} nested />
             ))}
           </div>
         )}
@@ -246,9 +280,12 @@ export default function Sidebar({ can }: { can?: Record<string, string> }) {
     );
   }
 
+  const hubItems = fieldStaff
+    ? employeeHubNavItems(can as Record<string, Access> | undefined)
+    : null;
+
   return (
     <>
-      {/* mobile backdrop — tap to close the drawer */}
       {open && (
         <div
           onClick={() => setOpen(false)}
@@ -267,53 +304,72 @@ export default function Sidebar({ can }: { can?: Record<string, string> }) {
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src="/logo-dark.png" alt="Xpress Entertainment" className="hidden w-40 dark:block" />
         <div className="mt-2 text-[10px] font-bold uppercase tracking-[0.3em] text-zinc-400 dark:text-zinc-600">
-          XOS · Beta
+          {fieldStaff ? "XOS · Staff" : "XOS · Beta"}
         </div>
       </div>
 
       <nav className="flex-1 space-y-5 overflow-y-auto px-3 pb-4">
-        {SECTIONS.map((section) => {
-          // Filter entries (and group children) by the user's effective access.
-          const visible = section.items
-            .map((entry) =>
-              isGroup(entry)
-                ? { ...entry, items: entry.items.filter((i) => canSee(can, i.module)) }
-                : entry
-            )
-            .filter((entry) =>
-              isGroup(entry)
-                ? canSee(can, entry.module) && entry.items.length > 0
-                : canSee(can, entry.module)
-            );
-          if (visible.length === 0) return null;
-          return (
-            <div key={section.heading}>
-              <div className="mb-1.5 px-3 text-[10px] font-bold uppercase tracking-[0.22em] text-zinc-400 dark:text-zinc-600">
-                {section.heading}
-              </div>
-              <div className="space-y-0.5">
-                {visible.map((entry) =>
-                  isGroup(entry) ? (
-                    <NavGroupBlock key={entry.group} group={entry} />
-                  ) : (
-                    <NavLink key={entry.href} item={entry} />
-                  )
-                )}
-              </div>
+        {hubItems ? (
+          <div>
+            <div className="mb-1.5 px-3 text-[10px] font-bold uppercase tracking-[0.22em] text-zinc-400 dark:text-zinc-600">
+              Employee hub
             </div>
-          );
-        })}
+            <div className="space-y-0.5">
+              {hubItems.map((item) => (
+                <NavLink
+                  key={item.href}
+                  href={item.href}
+                  label={item.label}
+                  icon={HUB_ICONS[item.icon]}
+                />
+              ))}
+            </div>
+          </div>
+        ) : (
+          SECTIONS.map((section) => {
+            const visible = section.items
+              .map((entry) =>
+                isGroup(entry)
+                  ? { ...entry, items: entry.items.filter((i) => canSee(can, i.module)) }
+                  : entry
+              )
+              .filter((entry) =>
+                isGroup(entry)
+                  ? canSee(can, entry.module) && entry.items.length > 0
+                  : canSee(can, entry.module)
+              );
+            if (visible.length === 0) return null;
+            return (
+              <div key={section.heading}>
+                <div className="mb-1.5 px-3 text-[10px] font-bold uppercase tracking-[0.22em] text-zinc-400 dark:text-zinc-600">
+                  {section.heading}
+                </div>
+                <div className="space-y-0.5">
+                  {visible.map((entry) =>
+                    isGroup(entry) ? (
+                      <NavGroupBlock key={entry.group} group={entry} />
+                    ) : (
+                      <NavLink key={entry.href} href={entry.href} label={entry.label} icon={entry.icon} />
+                    )
+                  )}
+                </div>
+              </div>
+            );
+          })
+        )}
       </nav>
 
       <div className="border-t border-zinc-200 dark:border-white/[0.06] p-3">
         <ThemeToggle />
-        <Link
-          href="/account"
-          className="block w-full rounded-lg px-3 py-2 text-left text-sm font-medium text-zinc-500 transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.06] hover:text-zinc-900 dark:hover:text-white"
-        >
-          <FontAwesomeIcon icon={faIdBadge} className="mr-2 text-xs" />
-          My Account
-        </Link>
+        {!fieldStaff && (
+          <Link
+            href="/account"
+            className="block w-full rounded-lg px-3 py-2 text-left text-sm font-medium text-zinc-500 transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.06] hover:text-zinc-900 dark:hover:text-white"
+          >
+            <FontAwesomeIcon icon={faIdBadge} className="mr-2 text-xs" />
+            My Account
+          </Link>
+        )}
         <button
           onClick={signOut}
           className="w-full rounded-lg px-3 py-2 text-left text-sm font-medium text-zinc-500 transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.06] hover:text-zinc-900 dark:hover:text-white"

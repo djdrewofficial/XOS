@@ -8,12 +8,11 @@ import { requireOffice } from "@/lib/fieldStaff";
 import { eventSource } from "@/lib/eventSource";
 import {
   buildDayShiftHandoffPunches,
-  findOpenPunchEventStaffId,
+  findOpenPunch,
   nyToday,
   openPunchInAt,
   pickClockInAssignment,
   refuseSecondOpenClockIn,
-  type PunchRowLite,
   type StaffHomeAssignment,
 } from "@/lib/staffHome";
 import {
@@ -25,6 +24,7 @@ import {
   payableHoursFromPunches,
   type TimeClockSettingsLite,
 } from "@/lib/timeClock";
+import { loadOwnPunches } from "@/lib/loadOwnPunches";
 
 function clean(v: FormDataEntryValue | null): string | null {
   const s = (v ?? "").toString().trim();
@@ -219,21 +219,19 @@ export async function selfPunch(eventStaffId: string, formData: FormData): Promi
   const dayShift = formData.get("day_shift") === "1" || formData.get("day_shift") === "true";
   const today = nyToday();
 
-  const { data: allPunches } = await supabase
-    .from("time_punches")
-    .select("event_staff_id, punch_type, punched_at, deleted_at")
-    .eq("employee_id", empId)
-    .is("deleted_at", null)
-    .order("punched_at");
-  const punches = (allPunches ?? []) as PunchRowLite[];
-  const openStaffId = findOpenPunchEventStaffId(punches);
+  const punches = await loadOwnPunches(supabase, empId);
+  const openRef = findOpenPunch(punches);
 
   let targetId = eventStaffId;
-  let punchType: "in" | "out" = openStaffId ? "out" : "in";
+  let punchType: "in" | "out" = openRef ? "out" : "in";
+  let openStaffShiftId: string | null = null;
 
-  if (openStaffId) {
+  if (openRef?.kind === "event") {
     // Always close the open punch, even if the UI passed a different assignment.
-    targetId = openStaffId;
+    targetId = openRef.eventStaffId;
+    punchType = "out";
+  } else if (openRef?.kind === "shift") {
+    openStaffShiftId = openRef.staffShiftId;
     punchType = "out";
   } else if (dayShift) {
     const todayAssignments = await loadTodayAssignmentsForEmployee(
@@ -255,6 +253,56 @@ export async function selfPunch(eventStaffId: string, formData: FormData): Promi
     if (refuse) throw new Error(refuse);
   }
 
+  const loc = locFromForm(formData);
+  if (loc.location_missing && !canPunchWithoutLocation(settings)) {
+    throw new Error("Location is required to punch. Enable location and try again.");
+  }
+
+  const clientPunchedAt = clean(formData.get("punched_at")) ?? new Date().toISOString();
+  // Field-staff INSERT trigger stamps now(); keep this for duration math / handoff window.
+  const realPunchAt = new Date().toISOString();
+
+  // ── Clock out a general staff_shift (no event handoff) ──
+  if (punchType === "out" && openStaffShiftId) {
+    const { data: shift } = await supabase
+      .from("staff_shifts")
+      .select("id, employee_id, status")
+      .eq("id", openStaffShiftId)
+      .maybeSingle();
+    if (!shift || shift.employee_id !== empId) throw new Error("Not authorized.");
+    if (shift.status === "approved" || shift.status === "locked" || shift.status === "paid") {
+      throw new Error("This timesheet is locked. Ask an admin to unlock it.");
+    }
+    const realInAt =
+      openPunchInAt(punches, { kind: "shift", staffShiftId: openStaffShiftId }) ?? realPunchAt;
+    const { error } = await supabase.from("time_punches").insert({
+      event_staff_id: null,
+      event_id: null,
+      staff_shift_id: openStaffShiftId,
+      employee_id: empId,
+      punch_type: "out",
+      punched_at: clientPunchedAt,
+      lat: loc.lat,
+      lng: loc.lng,
+      accuracy_m: loc.accuracy_m,
+      venue_lat: null,
+      venue_lng: null,
+      distance_m: null,
+      location_missing: loc.location_missing,
+      source: "self",
+      created_by: empId,
+    });
+    if (error) throw new Error(error.message);
+    revalidatePath("/");
+    revalidatePath("/my/hours");
+    revalidatePath("/staff");
+    return {
+      punchType: "out",
+      clockedOutAt: realPunchAt,
+      durationMs: Math.max(0, new Date(realPunchAt).getTime() - new Date(realInAt).getTime()),
+    };
+  }
+
   const { data: row } = await supabase
     .from("event_staff")
     .select("id, employee_id, event_id, timesheet_status")
@@ -265,19 +313,10 @@ export async function selfPunch(eventStaffId: string, formData: FormData): Promi
     throw new Error("This timesheet is locked. Ask an admin to unlock it.");
   }
 
-  const loc = locFromForm(formData);
-  if (loc.location_missing && !canPunchWithoutLocation(settings)) {
-    throw new Error("Location is required to punch. Enable location and try again.");
-  }
-
   const venue = await venueCoords(supabase, row.event_id as string);
   const capture = settings?.capture_distance !== false;
   const distance_m =
     capture && !loc.location_missing ? distanceMeters(loc.lat, loc.lng, venue.lat, venue.lng) : null;
-
-  const clientPunchedAt = clean(formData.get("punched_at")) ?? new Date().toISOString();
-  // Field-staff INSERT trigger stamps now(); keep this for duration math / handoff window.
-  const realPunchAt = new Date().toISOString();
 
   // ── Clock out with multi-event handoff ──
   if (punchType === "out") {
@@ -427,7 +466,157 @@ export async function selfPunch(eventStaffId: string, formData: FormData): Promi
   return { punchType: "in" };
 }
 
-/** Admin insert/update/soft-delete a punch. Reason required. Audited. */
+/**
+ * Clock in for a general (non-event) shift: create staff_shifts row, then punch In.
+ * Only one open Clock in per person across events and general shifts.
+ */
+export async function selfPunchGeneralShift(formData: FormData): Promise<SelfPunchResult> {
+  const { assertNotImpersonating } = await import("@/lib/impersonationServer");
+  await assertNotImpersonating();
+
+  await requireModule("events", "view", { mode: "throw" });
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) throw new Error("Not signed in.");
+
+  if (!(await featCheckInEnabled(supabase))) throw new Error("Check in/out is turned off.");
+  const settings = await loadSettings(supabase);
+  if (settings && settings.enabled === false) throw new Error("Time clock is turned off.");
+
+  const me = await getMe(supabase);
+  const empId = me?.employeeId ?? (await employeeIdForUser(supabase, user.id));
+  if (!empId) throw new Error("Not authorized.");
+
+  const workTypeId = clean(formData.get("work_type_id"));
+  if (!workTypeId) throw new Error("Pick what you are working on.");
+  const note = clean(formData.get("note"));
+
+  const { data: wt, error: wtErr } = await supabase
+    .from("work_types")
+    .select("id, active")
+    .eq("id", workTypeId)
+    .maybeSingle();
+  if (wtErr) throw new Error(wtErr.message);
+  if (!wt || wt.active === false) throw new Error("That work type is not available.");
+
+  const punches = await loadOwnPunches(supabase, empId);
+  const refuse = refuseSecondOpenClockIn(punches);
+  if (refuse) throw new Error(refuse);
+
+  const loc = locFromForm(formData);
+  if (loc.location_missing && !canPunchWithoutLocation(settings)) {
+    throw new Error("Location is required to punch. Enable location and try again.");
+  }
+
+  // Snapshot hourly rate at clock-in (same source payroll uses for general shifts).
+  const { data: emp } = await supabase
+    .from("employees")
+    .select("hourly_rate")
+    .eq("id", empId)
+    .maybeSingle();
+  const rate = Number(emp?.hourly_rate) || 0;
+
+  const { data: shift, error: shiftErr } = await supabase
+    .from("staff_shifts")
+    .insert({
+      employee_id: empId,
+      work_type_id: workTypeId,
+      note,
+      status: "open",
+      timesheet_rate: rate > 0 ? rate : null,
+    })
+    .select("id")
+    .single();
+  if (shiftErr) throw new Error(shiftErr.message);
+
+  const clientPunchedAt = clean(formData.get("punched_at")) ?? new Date().toISOString();
+  const { error } = await supabase.from("time_punches").insert({
+    event_staff_id: null,
+    event_id: null,
+    staff_shift_id: shift.id,
+    employee_id: empId,
+    punch_type: "in",
+    punched_at: clientPunchedAt,
+    lat: loc.lat,
+    lng: loc.lng,
+    accuracy_m: loc.accuracy_m,
+    venue_lat: null,
+    venue_lng: null,
+    distance_m: null,
+    location_missing: loc.location_missing,
+    source: "self",
+    created_by: empId,
+  });
+  if (error) {
+    // Field staff cannot delete shifts (RLS); service role cleans the empty row.
+    try {
+      const admin = createAdminClient();
+      await admin.from("staff_shifts").delete().eq("id", shift.id).eq("status", "open");
+    } catch {
+      /* best-effort */
+    }
+    throw new Error(error.message);
+  }
+
+  revalidatePath("/");
+  revalidatePath("/my/hours");
+  revalidatePath("/staff");
+  return { punchType: "in" };
+}
+
+async function unlockEventStaffOnPunchEdit(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  eventStaffId: string | null | undefined,
+) {
+  if (!eventStaffId) return;
+  await supabase
+    .from("event_staff")
+    .update({
+      timesheet_status: "open",
+      timesheet_approved_at: null,
+      timesheet_approved_by: null,
+      timesheet_locked_at: null,
+      timesheet_amount: null,
+      timesheet_hours: null,
+      timesheet_rate: null,
+    })
+    .eq("id", eventStaffId)
+    .in("timesheet_status", ["approved", "locked"]);
+}
+
+async function unlockStaffShiftOnPunchEdit(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  staffShiftId: string | null | undefined,
+) {
+  if (!staffShiftId) return;
+  const now = new Date().toISOString();
+  await supabase
+    .from("staff_shifts")
+    .update({
+      status: "open",
+      approved_at: null,
+      approved_by: null,
+      locked_at: null,
+      timesheet_amount: null,
+      timesheet_hours: null,
+      timesheet_rate: null,
+      updated_at: now,
+    })
+    .eq("id", staffShiftId)
+    .in("status", ["approved", "locked"]);
+}
+
+function revalidateShiftPaths() {
+  revalidatePath("/");
+  revalidatePath("/my/hours");
+  revalidatePath("/payroll");
+  revalidatePath("/staff");
+}
+
+/** Admin insert/update/soft-delete a punch (event assignment OR general staff_shift).
+    Reason required. Audited. Field staff cannot call this (requireOffice). */
 export async function adminUpsertPunch(formData: FormData) {
   await requireModule("payroll", "edit", { mode: "throw" });
   const supabase = await createClient();
@@ -448,6 +637,7 @@ export async function adminUpsertPunch(formData: FormData) {
   const action = clean(formData.get("action")) ?? "insert";
   const punchId = clean(formData.get("punch_id"));
   const eventStaffId = clean(formData.get("event_staff_id"));
+  const staffShiftId = clean(formData.get("staff_shift_id"));
 
   if (action === "delete") {
     if (!punchId) throw new Error("Missing punch.");
@@ -460,21 +650,10 @@ export async function adminUpsertPunch(formData: FormData) {
       p_reason: reason ?? "deleted",
     });
     if (error) throw new Error(error.message);
-    // unlock timesheet if it was approved on punch change
-    await supabase
-      .from("event_staff")
-      .update({
-        timesheet_status: "open",
-        timesheet_approved_at: null,
-        timesheet_approved_by: null,
-        timesheet_locked_at: null,
-        timesheet_amount: null,
-        timesheet_hours: null,
-        timesheet_rate: null,
-      })
-      .eq("id", before.event_staff_id)
-      .in("timesheet_status", ["approved", "locked"]);
-    revalidateStaff(before.event_id as string);
+    await unlockEventStaffOnPunchEdit(supabase, before.event_staff_id as string | null);
+    await unlockStaffShiftOnPunchEdit(supabase, before.staff_shift_id as string | null);
+    if (before.event_id) revalidateStaff(before.event_id as string);
+    else revalidateShiftPaths();
     return;
   }
 
@@ -485,7 +664,9 @@ export async function adminUpsertPunch(formData: FormData) {
     const loc = locFromForm(formData);
     const punched_at = clean(formData.get("punched_at")) ?? before.punched_at;
     const punch_type = clean(formData.get("punch_type")) ?? before.punch_type;
-    const venue = await venueCoords(supabase, before.event_id as string);
+    const venue = before.event_id
+      ? await venueCoords(supabase, before.event_id as string)
+      : { lat: null as number | null, lng: null as number | null };
     const distance_m =
       !loc.location_missing ? distanceMeters(loc.lat, loc.lng, venue.lat ?? before.venue_lat, venue.lng ?? before.venue_lng) : null;
     const patch = {
@@ -508,24 +689,63 @@ export async function adminUpsertPunch(formData: FormData) {
       p_reason: reason ?? "updated",
     });
     if (error) throw new Error(error.message);
-    await supabase
-      .from("event_staff")
-      .update({
-        timesheet_status: "open",
-        timesheet_approved_at: null,
-        timesheet_approved_by: null,
-        timesheet_locked_at: null,
-        timesheet_amount: null,
-        timesheet_hours: null,
-        timesheet_rate: null,
-      })
-      .eq("id", before.event_staff_id)
-      .in("timesheet_status", ["approved", "locked"]);
-    revalidateStaff(before.event_id as string);
+    await unlockEventStaffOnPunchEdit(supabase, before.event_staff_id as string | null);
+    await unlockStaffShiftOnPunchEdit(supabase, before.staff_shift_id as string | null);
+    if (before.event_id) revalidateStaff(before.event_id as string);
+    else revalidateShiftPaths();
     return;
   }
 
-  // insert
+  // insert — event assignment OR general staff_shift
+  if (staffShiftId) {
+    const { data: shift } = await supabase
+      .from("staff_shifts")
+      .select("id, employee_id, status")
+      .eq("id", staffShiftId)
+      .maybeSingle();
+    if (!shift) throw new Error("Shift not found.");
+    if (shift.status === "paid") throw new Error("This shift was already paid.");
+    const loc = locFromForm(formData);
+    const punch_type = clean(formData.get("punch_type")) ?? "in";
+    const punched_at = clean(formData.get("punched_at")) ?? new Date().toISOString();
+    const { data: after, error } = await supabase
+      .from("time_punches")
+      .insert({
+        staff_shift_id: staffShiftId,
+        event_staff_id: null,
+        event_id: null,
+        employee_id: shift.employee_id,
+        punch_type,
+        punched_at,
+        lat: loc.lat,
+        lng: loc.lng,
+        accuracy_m: loc.accuracy_m,
+        venue_lat: null,
+        venue_lng: null,
+        distance_m: null,
+        location_missing: loc.location_missing || loc.lat == null,
+        source: "admin",
+        note: clean(formData.get("note")),
+        created_by: editorId,
+      })
+      .select("*")
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    await supabase.from("time_punch_edits").insert({
+      punch_id: after?.id ?? null,
+      event_staff_id: null,
+      staff_shift_id: staffShiftId,
+      action: "insert",
+      before_row: null,
+      after_row: after,
+      reason: reason ?? "added",
+      edited_by: editorId,
+    });
+    await unlockStaffShiftOnPunchEdit(supabase, staffShiftId);
+    revalidateShiftPaths();
+    return;
+  }
+
   if (!eventStaffId) throw new Error("Missing assignment.");
   const { data: row } = await supabase
     .from("event_staff")
@@ -570,20 +790,47 @@ export async function adminUpsertPunch(formData: FormData) {
     reason: reason ?? "added",
     edited_by: editorId,
   });
-  await supabase
-    .from("event_staff")
-    .update({
-      timesheet_status: "open",
-      timesheet_approved_at: null,
-      timesheet_approved_by: null,
-      timesheet_locked_at: null,
-      timesheet_amount: null,
-      timesheet_hours: null,
-      timesheet_rate: null,
-    })
-    .eq("id", eventStaffId)
-    .in("timesheet_status", ["approved", "locked"]);
+  await unlockEventStaffOnPunchEdit(supabase, eventStaffId);
   revalidateStaff(row.event_id as string);
+}
+
+/**
+ * Office path: apply a timesheet change request to a general staff_shift by
+ * replacing only the requested punch side(s). Unlocks approved/locked first so
+ * sync recomputes hours. Field staff cannot call this.
+ */
+export async function applyStaffShiftTimesheetFix(input: {
+  staffShiftId: string;
+  requestedCheckIn: string | null;
+  requestedCheckOut: string | null;
+  reason: string;
+}) {
+  await requireModule("payroll", "edit", { mode: "throw" });
+  const supabase = await createClient();
+  requireOffice(await getMe(supabase));
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) throw new Error("Not signed in.");
+  const editorId = await employeeIdForUser(supabase, user.id);
+  if (!editorId) throw new Error("Your login is not linked to an employee profile.");
+
+  const { staffShiftId, requestedCheckIn, requestedCheckOut, reason } = input;
+  if (!requestedCheckIn && !requestedCheckOut) {
+    throw new Error("No times to apply.");
+  }
+
+  // User-session client so SQL authz sees the office login (not service_role).
+  // Editor identity is taken inside the RPC from xos_current_employee_id().
+  const { error } = await supabase.rpc("xos_apply_staff_shift_timesheet_fix", {
+    p_staff_shift_id: staffShiftId,
+    p_requested_check_in: requestedCheckIn,
+    p_requested_check_out: requestedCheckOut,
+    p_reason: reason,
+  });
+  if (error) throw new Error(error.message);
+
+  revalidateShiftPaths();
 }
 
 /** Approve + lock an hourly timesheet (required before payroll generate). */
@@ -631,6 +878,124 @@ export async function approveTimesheet(eventStaffId: string) {
     .eq("id", eventStaffId);
   if (error) throw new Error(error.message);
   revalidateStaff(row.event_id as string);
+}
+
+/** Approve + lock a general staff_shift (warehouse/errands) before payroll. */
+export async function approveStaffShift(staffShiftId: string) {
+  await requireModule("payroll", "edit", { mode: "throw" });
+  const supabase = await createClient();
+  requireOffice(await getMe(supabase));
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) throw new Error("Not signed in.");
+  const editorId = await employeeIdForUser(supabase, user.id);
+
+  const { data: row } = await supabase
+    .from("staff_shifts")
+    .select(
+      "id, employee_id, status, timesheet_hours, timesheet_rate, checked_in_at, checked_out_at, employee:employees!staff_shifts_employee_id_fkey(hourly_rate)",
+    )
+    .eq("id", staffShiftId)
+    .maybeSingle();
+  if (!row) throw new Error("Shift not found.");
+  if (row.status !== "open" && row.status !== "submitted") {
+    throw new Error("Only open or submitted shifts can be approved.");
+  }
+  if (editorId && row.employee_id === editorId) {
+    throw new Error("You can't approve your own shift.");
+  }
+
+  const { data: punches } = await supabase
+    .from("time_punches")
+    .select("punch_type, punched_at, deleted_at, staff_shift_id, event_staff_id")
+    .eq("staff_shift_id", staffShiftId)
+    .is("deleted_at", null);
+  const punchRows = (punches ?? []).map((p) => ({
+    punch_type: p.punch_type as string,
+    punched_at: p.punched_at as string,
+    deleted_at: (p.deleted_at as string | null) ?? null,
+    staff_shift_id: (p.staff_shift_id as string | null) ?? null,
+    event_staff_id: (p.event_staff_id as string | null) ?? null,
+  }));
+  // Refuse unmatched In — stamps alone are not enough (punch sync can lag).
+  if (findOpenPunch(punchRows)) {
+    throw new Error("Clock out first before approving.");
+  }
+  if (!row.checked_out_at) throw new Error("Clock out first before approving.");
+
+  const settings = await loadSettings(supabase);
+  const hours = payableHoursFromPunches(punchRows, settings, 0);
+  const emp = row.employee as { hourly_rate?: number | null } | null;
+  // Rate from employees.hourly_rate only — never a staff-written timesheet_rate.
+  const rate = Number(emp?.hourly_rate) || 0;
+  const amount = hourlyAmount(hours, rate);
+  const now = new Date().toISOString();
+
+  const { error } = await supabase
+    .from("staff_shifts")
+    .update({
+      status: "locked",
+      timesheet_hours: hours,
+      timesheet_rate: rate,
+      timesheet_amount: amount,
+      approved_by: editorId,
+      approved_at: now,
+      locked_at: now,
+      updated_at: now,
+    })
+    .eq("id", staffShiftId);
+  if (error) throw new Error(error.message);
+  revalidateShiftPaths();
+}
+
+export async function unlockStaffShift(staffShiftId: string, formData?: FormData) {
+  await requireModule("payroll", "edit", { mode: "throw" });
+  const supabase = await createClient();
+  requireOffice(await getMe(supabase));
+  const reason = clean(formData?.get("reason") ?? null);
+  if (!reason) throw new Error("A reason is required to unlock.");
+
+  const { data: row } = await supabase
+    .from("staff_shifts")
+    .select("id, status")
+    .eq("id", staffShiftId)
+    .maybeSingle();
+  if (!row) throw new Error("Shift not found.");
+  if (row.status === "paid") throw new Error("This shift was already paid.");
+
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  const editorId = user ? await employeeIdForUser(supabase, user.id) : null;
+
+  const now = new Date().toISOString();
+  const { error } = await supabase
+    .from("staff_shifts")
+    .update({
+      status: "open",
+      approved_at: null,
+      approved_by: null,
+      locked_at: null,
+      payable_id: null,
+      updated_at: now,
+    })
+    .eq("id", staffShiftId);
+  if (error) throw new Error(error.message);
+
+  if (editorId) {
+    await supabase.from("time_punch_edits").insert({
+      punch_id: null,
+      event_staff_id: null,
+      staff_shift_id: staffShiftId,
+      action: "update",
+      before_row: { status: row.status },
+      after_row: { status: "open", unlock_reason: reason },
+      reason,
+      edited_by: editorId,
+    });
+  }
+  revalidateShiftPaths();
 }
 
 export async function unlockTimesheet(eventStaffId: string, formData?: FormData) {

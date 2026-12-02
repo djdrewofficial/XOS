@@ -45,7 +45,7 @@ export default async function AppLayout({
       <AutoCompleteControl enabled={Boolean(cs?.browser_autocomplete)} />
       <MobileNavProvider>
         <div className="print:hidden">
-          <Sidebar can={me?.can} />
+          <Sidebar can={me?.can} fieldStaff={!!me?.fieldStaff} />
         </div>
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="sticky top-0 z-40 print:hidden">
@@ -55,7 +55,7 @@ export default async function AppLayout({
                 actorLabel={impersonation.actorLabel}
               />
             )}
-            <TopBar />
+            <TopBar can={me?.can} fieldStaff={!!me?.fieldStaff} />
           </div>
           <main className="min-w-0 flex-1 p-4 md:p-6 print:p-0">{children}</main>
         </div>

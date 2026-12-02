@@ -12,6 +12,7 @@ import {
 } from "@/lib/staffSchedule";
 import { loadScheduleAssignments, previewStaffScheduleSend } from "@/lib/staffScheduleSend";
 import SendSchedulePanel from "@/components/SendSchedulePanel";
+import OnTheClockNow from "@/components/OnTheClockNow";
 
 export const dynamic = "force-dynamic";
 
@@ -121,6 +122,8 @@ export default async function StaffHrDashboardPage({
           sampleSms={sample?.smsBody ?? "No sample yet."}
         />
       )}
+
+      <OnTheClockNow meEmployeeId={me?.employeeId ?? null} fieldStaff={!!me?.fieldStaff} />
 
       <div className="space-y-4">
         {grouped.length === 0 && (

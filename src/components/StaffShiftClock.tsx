@@ -4,7 +4,7 @@ import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import PendingSubmit from "@/components/PendingSubmit";
 import { selfPunch } from "@/app/(app)/time-clock/actions";
-import { requestTimesheetChange } from "@/app/(app)/events/actions";
+import { requestHoursChange } from "@/app/(app)/my/hours/actions";
 import {
   formatClockTime,
   formatDurationHoursMinutes,
@@ -41,17 +41,19 @@ function readGeo(): Promise<LocPayload> {
 /**
  * Large one-tap day-shift clock for field staff home and the event Staff tab.
  * No confirm sheet. While GPS waits: "Clocking in…" / "Clocking out…".
+ * Supports event assignments and general staff_shifts (clock out / fix request).
  */
 export default function StaffShiftClock({
-  eventStaffId,
+  eventStaffId = null,
+  staffShiftId = null,
   mode,
   enabled = true,
   clockedInAt = null,
   coveredEventNames = [],
   showFixLink = true,
 }: {
-  /** Assignment to punch (clock-in target, or open punch's assignment). */
-  eventStaffId: string | null;
+  eventStaffId?: string | null;
+  staffShiftId?: string | null;
   mode: "in" | "out" | "none";
   enabled?: boolean;
   clockedInAt?: string | null;
@@ -64,6 +66,8 @@ export default function StaffShiftClock({
   const [pending, start] = useTransition();
   const [summary, setSummary] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const punchTarget = eventStaffId || staffShiftId;
 
   useEffect(() => {
     if (mode !== "out" || !clockedInAt) return;
@@ -78,7 +82,7 @@ export default function StaffShiftClock({
       : null;
 
   function onPunch() {
-    if (!eventStaffId || mode === "none") return;
+    if (!punchTarget || mode === "none") return;
     setErr(null);
     setSummary(null);
     start(async () => {
@@ -91,7 +95,9 @@ export default function StaffShiftClock({
         fd.set("location_missing", geo.location_missing);
         fd.set("punched_at", new Date().toISOString());
         fd.set("day_shift", "1");
-        const result = await selfPunch(eventStaffId, fd);
+        if (staffShiftId) fd.set("staff_shift_id", staffShiftId);
+        // selfPunch closes any open punch (event or shift). For clock-in it needs an event assignment.
+        const result = await selfPunch(eventStaffId ?? staffShiftId ?? "", fd);
         if (result && typeof result === "object" && "clockedOutAt" in result && result.clockedOutAt) {
           const outAt = result.clockedOutAt as string;
           const ms = Number(result.durationMs ?? 0);
@@ -107,7 +113,7 @@ export default function StaffShiftClock({
   }
 
   const fixForm =
-    showFixLink && eventStaffId ? (
+    showFixLink && (eventStaffId || staffShiftId) ? (
       <div>
         <button
           type="button"
@@ -118,7 +124,13 @@ export default function StaffShiftClock({
         </button>
         {fixing && (
           <form
-            action={requestTimesheetChange.bind(null, eventStaffId)}
+            action={async (fd) => {
+              if (eventStaffId) fd.set("event_staff_id", eventStaffId);
+              if (staffShiftId) fd.set("staff_shift_id", staffShiftId);
+              await requestHoursChange(fd);
+              setFixing(false);
+              router.refresh();
+            }}
             className="mt-2 space-y-2 rounded-lg border border-zinc-200 bg-white p-3 dark:border-white/10 dark:bg-zinc-900"
           >
             <label className="block">
@@ -157,7 +169,7 @@ export default function StaffShiftClock({
     );
   }
 
-  if (mode === "none" || !eventStaffId) {
+  if (mode === "none" || !punchTarget) {
     return (
       <div className="space-y-2">
         {summary && <p className="text-sm text-zinc-600 dark:text-zinc-300">{summary}</p>}

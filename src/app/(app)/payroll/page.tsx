@@ -5,6 +5,7 @@ import { money } from "@/lib/types";
 import { staffHours, staffCost, payPeriodFor, fmtPeriod } from "@/lib/payroll";
 import { effectiveHourlyRate, isMissedPunch } from "@/lib/timeClock";
 import { approveTimesheet, unlockTimesheet } from "@/app/(app)/time-clock/actions";
+import GeneralShiftsApproval from "@/components/GeneralShiftsApproval";
 import {
   savePayrollSettings,
   generatePayables,
@@ -369,6 +370,9 @@ export default async function PayrollPage({ searchParams }: { searchParams: Prom
           <button className="btn-ghost px-3 py-2 text-xs">Add payable</button>
         </form>
       </div>
+
+      {/* ---- general staff shifts awaiting approval ---- */}
+      <GeneralShiftsApproval />
 
       {/* ---- timesheet change requests ---- */}
       {(changeReqs ?? []).length > 0 && (
