@@ -1,1 +1,5 @@
-export { applyPackageSelection, assignAddonEquipment } from "@/lib/eventCreate";
+export {
+  applyPackageSelection,
+  assignAddonEquipment,
+  type ApplyPackageSelectionOptions,
+} from "@/lib/eventCreate";

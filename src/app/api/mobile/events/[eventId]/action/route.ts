@@ -10,7 +10,7 @@ import { dispatchNotification } from "@/lib/notify";
 import { helperAllowedForEventType, helperAllowedForRole } from "@/lib/helperAccess";
 import { canTouchEvent } from "@/lib/fieldStaff";
 import { isUuid } from "@/lib/mobileCouple";
-import { applyPackageSelection, assignAddonEquipment } from "@/lib/eventCreate";
+import { assignAddonEquipment } from "@/lib/eventCreate";
 import { assignAddonSections, reseedEventPlanning } from "@/lib/planning";
 import { autoNameEvent } from "@/lib/eventName";
 import { findOrCreateClient } from "@/lib/clients";
@@ -412,61 +412,39 @@ async function handle(
       return {};
     }
     case "update_financials": {
-      // updateEventFinancials (incl. the total-floor discount clamp + package defaults)
+      // Same path as web updateEventFinancialsRecord (discount clamp + package defaults).
+      // Prefer the shared helper so package-change override clearing stays in sync.
       office(me);
-      const { data: before } = await supabase.from("events").select("package_id, event_date, venue_id").eq("id", eventId).single();
+      const { updateEventFinancialsRecord } = await import("@/lib/eventFinancials");
       const newPackageId = id(body.package_id, "package", false);
-      const overrideSubmitted = body.package_price_override !== null && body.package_price_override !== undefined && body.package_price_override !== "";
+      const overrideSubmitted =
+        body.package_price_override !== null &&
+        body.package_price_override !== undefined &&
+        body.package_price_override !== "";
       const nn = (v: unknown) => Math.max(0, num(v));
-      const override = overrideSubmitted ? nn(body.package_price_override) : null;
-      const overtime = nn(body.overtime_fee);
-      const travel = nn(body.travel_fee);
-      let discount1 = nn(body.discount1_amount);
-      let discount2 = nn(body.discount2_amount);
-      const pkgId = newPackageId ?? before?.package_id ?? null;
-      let pkgPrice = override ?? 0;
-      if (override == null && pkgId) {
-        const { data: pkg } = await supabase.from("packages").select("default_price").eq("id", pkgId).maybeSingle();
-        pkgPrice = Number(pkg?.default_price ?? 0);
-      }
-      const [{ data: eAddons }, venueRes] = await Promise.all([
-        supabase.from("event_addons").select("quantity, price_override, price_locked, addon:addons(default_price)").eq("event_id", eventId),
-        before?.venue_id
-          ? supabase.from("venues").select("setup_fee").eq("id", before.venue_id).maybeSingle()
-          : Promise.resolve({ data: null }),
-      ]);
-      const addonsTotal = (eAddons ?? []).reduce((s, a) => {
-        const unit = a.price_override ?? a.price_locked ?? (a.addon as { default_price?: number } | null)?.default_price ?? 0;
-        return s + Number(a.quantity) * Number(unit);
-      }, 0);
-      const venueSetup = Number((venueRes.data as { setup_fee?: number } | null)?.setup_fee ?? 0);
-      const subtotal = pkgPrice + overtime + travel + addonsTotal + venueSetup;
-      if (subtotal > 0) {
-        discount1 = Math.min(discount1, subtotal);
-        discount2 = Math.min(discount2, Math.max(0, subtotal - discount1));
-      }
-      const patch: Record<string, unknown> = {
-        package_id: newPackageId,
-        package_price_override: override,
-        deposit_value: nn(body.deposit_value),
-        overtime_fee: overtime,
-        travel_fee: travel,
-        discount1_amount: discount1,
-        discount2_amount: discount2,
-      };
-      // null / "" clears the per-event overtime $/hr override (fall back to package default)
-      if ("overtime_hourly" in body) {
-        patch.overtime_hourly =
-          body.overtime_hourly === null || body.overtime_hourly === undefined || body.overtime_hourly === ""
-            ? null
-            : nn(body.overtime_hourly);
-      }
+      await updateEventFinancialsRecord(supabase, eventId, {
+        packageId: newPackageId,
+        packagePriceOverride: overrideSubmitted ? nn(body.package_price_override) : null,
+        overrideSubmitted,
+        deposit: nn(body.deposit_value),
+        overtime: nn(body.overtime_fee),
+        travel: nn(body.travel_fee),
+        discount1: nn(body.discount1_amount),
+        discount2: nn(body.discount2_amount),
+        overtimeHourlyProvided: "overtime_hourly" in body,
+        overtimeHourly:
+          "overtime_hourly" in body
+            ? body.overtime_hourly === null || body.overtime_hourly === undefined || body.overtime_hourly === ""
+              ? null
+              : nn(body.overtime_hourly)
+            : undefined,
+      });
       // labels live next to the amounts on the event row (web edits them in the same form)
-      if ("discount1_label" in body) patch.discount1_label = text(body.discount1_label, 120);
-      if ("discount2_label" in body) patch.discount2_label = text(body.discount2_label, 120);
-      check((await supabase.from("events").update(patch).eq("id", eventId)).error);
-      if (newPackageId && newPackageId !== before?.package_id) {
-        await applyPackageSelection(supabase, eventId, newPackageId, (before?.event_date as string | null) ?? null, overrideSubmitted);
+      if ("discount1_label" in body || "discount2_label" in body) {
+        const labelPatch: Record<string, unknown> = {};
+        if ("discount1_label" in body) labelPatch.discount1_label = text(body.discount1_label, 120);
+        if ("discount2_label" in body) labelPatch.discount2_label = text(body.discount2_label, 120);
+        check((await supabase.from("events").update(labelPatch).eq("id", eventId)).error);
       }
       return {};
     }
