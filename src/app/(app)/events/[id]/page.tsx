@@ -58,7 +58,7 @@ import {
 import { generateDocument, setDocumentVisibility } from "@/app/(app)/documents/actions";
 import InlineEditCard from "@/components/InlineEditCard";
 import ChangePackageDialog from "@/components/ChangePackageDialog";
-import { effectiveOvertimeHourly } from "@/lib/eventFinancials";
+import { catalogOvertimeHourly, effectiveOvertimeHourly } from "@/lib/eventFinancials";
 import EventFilesSection from "@/components/EventFilesSection";
 import SpotifyExport from "@/components/SpotifyExport";
 import { DoNotPlayPanel, EventPlaylistsPanel, EventSectionNotes } from "@/components/planner/SectionMomentNotes";
@@ -1463,11 +1463,11 @@ export default async function EventDetailPage({
   const netProfit = total - wages - expensesTotal;
   const totalMiles = (trips ?? []).reduce((s, t) => s + Number(t.miles), 0);
   const pkgPrice = event.package_price_override ?? event.package_price_locked ?? event.package?.default_price ?? 0;
-  const pkgOvertimeHourly = Number(event.package?.overtime_hourly ?? 0);
+  const pkgLiveOvertimeHourly = Number(event.package?.overtime_hourly ?? 0);
   const eventOvertimeHourly = (event as { overtime_hourly?: number | null }).overtime_hourly ?? null;
-  const overtimeHourlyRate = effectiveOvertimeHourly(eventOvertimeHourly, pkgOvertimeHourly);
-  // description pinned to the version the event was sold with (falls back to live package)
+  // description + overtime pinned to the version the event was sold with (falls back to live package)
   let pkgDescription = (event.package as unknown as { description?: string | null } | null)?.description;
+  let pkgVersionOvertimeHourly: number | null = null;
   const pinnedVersionNo = (event as { package_version_no?: number | null }).package_version_no;
   if (event.package_id && pinnedVersionNo != null) {
     const { data: pinnedVersion } = await supabase
@@ -1476,9 +1476,15 @@ export default async function EventDetailPage({
       .eq("package_id", event.package_id)
       .eq("version_no", pinnedVersionNo)
       .maybeSingle();
-    const snapDesc = (pinnedVersion?.snapshot as { description?: string | null } | undefined)?.description;
-    if (snapDesc !== undefined) pkgDescription = snapDesc;
+    const snap = pinnedVersion?.snapshot as { description?: string | null; overtime_hourly?: number | string | null } | undefined;
+    if (snap?.description !== undefined) pkgDescription = snap.description;
+    if (snap && snap.overtime_hourly != null && snap.overtime_hourly !== "") {
+      const n = Number(snap.overtime_hourly);
+      if (Number.isFinite(n)) pkgVersionOvertimeHourly = n;
+    }
   }
+  const pkgOvertimeHourly = catalogOvertimeHourly(pkgVersionOvertimeHourly, pkgLiveOvertimeHourly);
+  const overtimeHourlyRate = effectiveOvertimeHourly(eventOvertimeHourly, pkgOvertimeHourly);
   // this event's own wording (Financials tab) wins over the catalog/snapshot
   const pkgBaseDescription = pkgDescription ?? "";
   const pkgDescOverride = (event as { package_description_override?: string | null }).package_description_override ?? null;

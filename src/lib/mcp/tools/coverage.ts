@@ -39,6 +39,7 @@ import {
   type EditorDb,
 } from "@/lib/officeEdits";
 import { updateVendor } from "../vendorOps";
+import { logPackageFieldChanges } from "@/lib/packageAudit";
 import type { LiveTool } from "../protocol";
 import { McpScopeError, type ToolContext } from "../types";
 import type { JsonSchema } from "../validate";
@@ -483,7 +484,9 @@ export const coverageTools: LiveTool[] = [
   },
   {
     name: "packages_update",
-    description: "Update a package name, price, deposit, and hours, then snapshot the current version or start a new version.",
+    description:
+      "Update a package name, price, deposit, hours, and overtime rates, then snapshot the current version or start a new version. " +
+      "Overtime changes on Create New Version leave existing events on their pinned version rate; Update Current Version rewrites the latest snapshot in place.",
     scopes: ["write.catalog"],
     confirm: true,
     inputSchema: obj({
@@ -493,18 +496,40 @@ export const coverageTools: LiveTool[] = [
       default_price: { type: "number", minimum: 0 },
       deposit_value: { type: "number", minimum: 0 },
       included_hours: { type: "number", minimum: 0 },
+      overtime_hourly: { type: "number", minimum: 0 },
+      overtime_half_hourly: { type: "number", minimum: 0 },
       is_active: { type: "boolean" },
       version_mode: { type: "string", enum: ["current", "new"] },
     }, ["package_id"]),
     async execute(args, ctx) {
       const admin = adminOf(ctx);
+      const packageId = s(args, "package_id")!;
+      const { data: before, error: beforeError } = await admin
+        .from("packages")
+        .select("overtime_hourly, overtime_half_hourly")
+        .eq("id", packageId)
+        .maybeSingle();
+      if (beforeError) throw new Error(beforeError.message);
+      if (!before) throw new Error("Package not found.");
       const patch: Record<string, unknown> = {};
       for (const key of ["name", "description", "default_price", "deposit_value", "included_hours", "is_active"]) {
         if (key in args) patch[key] = args[key];
       }
-      const { error } = await admin.from("packages").update(patch).eq("id", s(args, "package_id"));
+      if ("overtime_hourly" in args) {
+        const v = n(args, "overtime_hourly");
+        if (v == null || v < 0) throw new Error("overtime_hourly must be a non-negative number.");
+        patch.overtime_hourly = v;
+      }
+      if ("overtime_half_hourly" in args) {
+        const v = n(args, "overtime_half_hourly");
+        if (v == null || v < 0) throw new Error("overtime_half_hourly must be a non-negative number.");
+        patch.overtime_half_hourly = v;
+      }
+      if (!Object.keys(patch).length) throw new Error("No package fields to update.");
+      const { error } = await admin.from("packages").update(patch).eq("id", packageId);
       if (error) throw new Error(error.message);
-      await snapshotVersion(admin, "packages", s(args, "package_id")!, s(args, "version_mode") ?? "current");
+      await logPackageFieldChanges(admin, packageId, `agent:${ctx.token.name}`, before, patch);
+      await snapshotVersion(admin, "packages", packageId, s(args, "version_mode") ?? "current");
       return { ok: true };
     },
   },

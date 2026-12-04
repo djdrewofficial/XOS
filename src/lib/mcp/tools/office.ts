@@ -6,7 +6,7 @@ import { RESET_APPROVAL_BODY } from "@/lib/oneTimeLink";
 import { findOrCreateClient } from "@/lib/clients";
 import { generateDocumentRow, loadEventBundle } from "@/lib/documentRender";
 import { anonymizeClientRecord } from "@/lib/anonymizeClient";
-import { effectiveOvertimeHourly, updateEventFinancialsRecord } from "@/lib/eventFinancials";
+import { effectiveOvertimeHourly, loadCatalogOvertimeHourly, updateEventFinancialsRecord } from "@/lib/eventFinancials";
 import { archiveEventRecord, assertEventDeletable, unarchiveEventRecord } from "@/lib/eventLifecycle";
 import { syncStaffToHighLevel, processSmsOutbox } from "@/lib/highlevel";
 import { processOutbox } from "@/lib/mailgun";
@@ -334,7 +334,7 @@ export const officeTools: LiveTool[] = [
   },
   {
     name: "events_get",
-    description: "Get one event with its client memberships (event_clients), venue, status, package, add-ons, staff, and payment totals. Memberships include event_client_id for events_set_contract_holder, plus role/primary/holder flags and has_email/has_phone. With the money scope, also returns fee fields and effective_overtime_hourly (event override or package default).",
+    description: "Get one event with its client memberships (event_clients), venue, status, package, add-ons, staff, and payment totals. Memberships include event_client_id for events_set_contract_holder, plus role/primary/holder flags and has_email/has_phone. With the money scope, also returns fee fields and effective_overtime_hourly (event override, else pinned package version, else live package).",
     scopes: ["read.events"],
     confirm: false,
     inputSchema: obj({ event_id: UUID }, ["event_id"]),
@@ -349,7 +349,7 @@ export const officeTools: LiveTool[] = [
         : "id, employee_id, role, confirmed_at, declined_at";
       const money = ctx.token.scopes.includes("money");
       const eventCols = money
-        ? `id, name, event_number, event_date, setup_time, start_time, end_time, guest_count, status_id, event_type_id, venue_id, package_id, client_id, archived_at, comms_paused, demo_mode, package_price_override, package_price_locked, deposit_value, overtime_hourly, overtime_fee, travel_fee, discount1_amount, discount2_amount, client:clients(${clientCols}), venue:venues(id, name, city), status:event_statuses(id, name), package:packages(id, name, default_price, deposit_value, overtime_hourly)`
+        ? `id, name, event_number, event_date, setup_time, start_time, end_time, guest_count, status_id, event_type_id, venue_id, package_id, client_id, archived_at, comms_paused, demo_mode, package_price_override, package_price_locked, package_version_no, deposit_value, overtime_hourly, overtime_fee, travel_fee, discount1_amount, discount2_amount, client:clients(${clientCols}), venue:venues(id, name, city), status:event_statuses(id, name), package:packages(id, name, default_price, deposit_value, overtime_hourly)`
         : `id, name, event_number, event_date, setup_time, start_time, end_time, guest_count, status_id, event_type_id, venue_id, package_id, client_id, archived_at, comms_paused, demo_mode, client:clients(${clientCols}), venue:venues(id, name, city), status:event_statuses(id, name)`;
       const [event, addons, staff, payments, schedule, notes, memberships] = await Promise.all([
         query(admin.from("events").select(eventCols).eq("id", id).maybeSingle()),
@@ -377,9 +377,11 @@ export const officeTools: LiveTool[] = [
       if (money) {
         const row = event as {
           overtime_hourly?: number | null;
-          package?: { overtime_hourly?: number | null } | null;
+          package_id?: string | null;
+          package_version_no?: number | null;
         };
-        out.effective_overtime_hourly = effectiveOvertimeHourly(row.overtime_hourly, row.package?.overtime_hourly);
+        const catalogOt = await loadCatalogOvertimeHourly(admin, row.package_id, row.package_version_no);
+        out.effective_overtime_hourly = effectiveOvertimeHourly(row.overtime_hourly, catalogOt);
       }
       return out;
     },
@@ -715,7 +717,7 @@ export const officeTools: LiveTool[] = [
   },
   {
     name: "events_update_financials",
-    description: "Update package, deposit, fees, discounts, and overtime_hourly. Pass overtime_hourly as a number to set a per-event override, or null to clear it (fall back to the package default). Discounts are clamped so the investment cannot go negative. Changing the package applies its date price and defaults. Returns effective_overtime_hourly.",
+    description: "Update package, deposit, fees, discounts, and overtime_hourly. Pass overtime_hourly as a number to set a per-event override, or null to clear it (fall back to the pinned package version, then live package). Discounts are clamped so the investment cannot go negative. Changing the package applies its date price and defaults. Returns effective_overtime_hourly.",
     scopes: ["write.events", "money"],
     confirm: true,
     inputSchema: obj({
@@ -769,19 +771,21 @@ export const officeTools: LiveTool[] = [
             : n(args, "overtime_hourly")
           : undefined,
       });
-      const pkgId = nextPackageId ?? null;
-      const [{ data: after }, pkgRes] = await Promise.all([
-        admin.from("events").select("overtime_hourly, package_id").eq("id", id).maybeSingle(),
-        pkgId
-          ? admin.from("packages").select("overtime_hourly").eq("id", pkgId).maybeSingle()
-          : Promise.resolve({ data: null }),
-      ]);
+      const { data: after } = await admin
+        .from("events")
+        .select("overtime_hourly, package_id, package_version_no")
+        .eq("id", id)
+        .maybeSingle();
       const override = after?.overtime_hourly as number | null | undefined;
-      const pkgOt = (pkgRes.data as { overtime_hourly?: number | null } | null)?.overtime_hourly;
+      const catalogOt = await loadCatalogOvertimeHourly(
+        admin,
+        after?.package_id as string | null | undefined,
+        after?.package_version_no as number | null | undefined,
+      );
       return {
         ok: true,
         overtime_hourly: override ?? null,
-        effective_overtime_hourly: effectiveOvertimeHourly(override, pkgOt),
+        effective_overtime_hourly: effectiveOvertimeHourly(override, catalogOt),
       };
     },
   },

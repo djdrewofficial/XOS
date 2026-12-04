@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { requireModule } from "@/lib/auth";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import { logPackageFieldChanges, nonNegativeMoney } from "@/lib/packageAudit";
 
 function clean(v: FormDataEntryValue | null): string | null {
   const s = (v ?? "").toString().trim();
@@ -12,6 +13,19 @@ function clean(v: FormDataEntryValue | null): string | null {
 function num(v: FormDataEntryValue | null): number {
   const n = parseFloat((v ?? "0").toString());
   return Number.isFinite(n) ? n : 0;
+}
+
+async function actorName(supabase: Awaited<ReturnType<typeof createClient>>): Promise<string> {
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return "system";
+  const { data: emp } = await supabase
+    .from("employees")
+    .select("first_name, last_name")
+    .eq("auth_user_id", user.id)
+    .maybeSingle();
+  return emp ? `${emp.first_name} ${emp.last_name}`.trim() : (user.email ?? "user");
 }
 
 /* After a catalog save: "new" bumps current_version and snapshots it (events keep the
@@ -303,26 +317,34 @@ export async function updatePackageFinancials(id: string, formData: FormData) {
   }
 
   const depositMode = formData.get("deposit_mode")?.toString() ?? "fixed";
+  const overtimeHourly = nonNegativeMoney(formData.get("overtime_hourly"), "Overtime / hour");
+  const overtimeHalfHourly = nonNegativeMoney(formData.get("overtime_half_hourly"), "Overtime / half hour");
 
-  const { error } = await supabase
+  const { data: before } = await supabase
     .from("packages")
-    .update({
-      is_taxable: formData.get("is_taxable") === "on",
-      is_hourly: formData.get("is_hourly") === "on",
-      hourly_rate: num(formData.get("hourly_rate")),
-      default_price: num(formData.get("default_price")),
-      included_hours: num(formData.get("included_hours")),
-      overtime_hourly: num(formData.get("overtime_hourly")),
-      overtime_half_hourly: num(formData.get("overtime_half_hourly")),
-      deposit_value: depositMode === "fixed" ? num(formData.get("deposit_value")) : 0,
-      deposit_pct: depositMode === "pct" ? num(formData.get("deposit_pct")) : null,
-      weekday_prices: weekday,
-      allowed_splits: splits.length ? splits : [1, 2, 3],
-      payment_terms: terms === "net_days_after" ? "net_days_after" : "days_before",
-      payment_terms_days: parseInt(formData.get("payment_terms_days")?.toString() ?? "30") || 30,
-    })
-    .eq("id", id);
+    .select("overtime_hourly, overtime_half_hourly")
+    .eq("id", id)
+    .maybeSingle();
+
+  const patch = {
+    is_taxable: formData.get("is_taxable") === "on",
+    is_hourly: formData.get("is_hourly") === "on",
+    hourly_rate: num(formData.get("hourly_rate")),
+    default_price: num(formData.get("default_price")),
+    included_hours: num(formData.get("included_hours")),
+    overtime_hourly: overtimeHourly,
+    overtime_half_hourly: overtimeHalfHourly,
+    deposit_value: depositMode === "fixed" ? num(formData.get("deposit_value")) : 0,
+    deposit_pct: depositMode === "pct" ? num(formData.get("deposit_pct")) : null,
+    weekday_prices: weekday,
+    allowed_splits: splits.length ? splits : [1, 2, 3],
+    payment_terms: terms === "net_days_after" ? "net_days_after" : "days_before",
+    payment_terms_days: parseInt(formData.get("payment_terms_days")?.toString() ?? "30") || 30,
+  };
+
+  const { error } = await supabase.from("packages").update(patch).eq("id", id);
   if (error) throw new Error(error.message);
+  await logPackageFieldChanges(supabase, id, await actorName(supabase), before, patch);
   await snapshotVersion(supabase, "packages", id, clean(formData.get("version_mode")));
   revalidatePath(`/packages/${id}`);
   revalidatePath("/packages");

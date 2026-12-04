@@ -21,17 +21,62 @@ export type EventFinancialInput = {
   overtimeHourlyProvided?: boolean;
 };
 
-/** Effective overtime $/hr: event override when set, else package default (else 0). */
+function finiteMoney(value: number | string | null | undefined): number | null {
+  if (value == null || value === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * Effective overtime $/hr: event override when set, else catalog default (else 0).
+ * Pass the catalog rate already resolved as
+ * package_versions.snapshot.overtime_hourly ?? packages.overtime_hourly
+ * so booked events keep the rate on their pinned version.
+ */
 export function effectiveOvertimeHourly(
   eventOvertimeHourly: number | string | null | undefined,
-  packageOvertimeHourly: number | string | null | undefined,
+  catalogOvertimeHourly: number | string | null | undefined,
 ): number {
-  if (eventOvertimeHourly != null && eventOvertimeHourly !== "") {
-    const n = Number(eventOvertimeHourly);
-    if (Number.isFinite(n)) return n;
-  }
-  const pkg = Number(packageOvertimeHourly ?? 0);
-  return Number.isFinite(pkg) ? pkg : 0;
+  const fromEvent = finiteMoney(eventOvertimeHourly);
+  if (fromEvent != null) return fromEvent;
+  return finiteMoney(catalogOvertimeHourly) ?? 0;
+}
+
+/** Catalog overtime for an event: pinned version snapshot, then live package. */
+export function catalogOvertimeHourly(
+  packageVersionOvertimeHourly: number | string | null | undefined,
+  packageLiveOvertimeHourly: number | string | null | undefined,
+): number {
+  return finiteMoney(packageVersionOvertimeHourly) ?? finiteMoney(packageLiveOvertimeHourly) ?? 0;
+}
+
+/** Read overtime_hourly from a package_versions.snapshot jsonb object. */
+export function overtimeFromPackageSnapshot(snapshot: unknown): number | null {
+  if (!snapshot || typeof snapshot !== "object") return null;
+  return finiteMoney((snapshot as { overtime_hourly?: number | string | null }).overtime_hourly);
+}
+
+/** Load catalog overtime for an event (pinned version, then live package). */
+export async function loadCatalogOvertimeHourly(
+  supabase: SupabaseClient,
+  packageId: string | null | undefined,
+  packageVersionNo: number | null | undefined,
+): Promise<number> {
+  if (!packageId) return 0;
+  const [pkgRes, verRes] = await Promise.all([
+    supabase.from("packages").select("overtime_hourly").eq("id", packageId).maybeSingle(),
+    packageVersionNo != null
+      ? supabase
+          .from("package_versions")
+          .select("snapshot")
+          .eq("package_id", packageId)
+          .eq("version_no", packageVersionNo)
+          .maybeSingle()
+      : Promise.resolve({ data: null }),
+  ]);
+  const live = (pkgRes.data as { overtime_hourly?: number | null } | null)?.overtime_hourly;
+  const versionOt = overtimeFromPackageSnapshot(verRes.data?.snapshot);
+  return catalogOvertimeHourly(versionOt, live);
 }
 
 /** Financials tab save: non-negative money fields, discounts clamped so the

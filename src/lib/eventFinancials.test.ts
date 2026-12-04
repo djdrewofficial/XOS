@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { effectiveOvertimeHourly, updateEventFinancialsRecord } from "./eventFinancials.ts";
+import {
+  catalogOvertimeHourly,
+  effectiveOvertimeHourly,
+  overtimeFromPackageSnapshot,
+  updateEventFinancialsRecord,
+} from "./eventFinancials.ts";
 
 describe("effectiveOvertimeHourly", () => {
   it("uses the event override when set", () => {
@@ -9,17 +14,35 @@ describe("effectiveOvertimeHourly", () => {
     assert.equal(effectiveOvertimeHourly("180.5", 250), 180.5);
   });
 
-  it("falls back to the package default when the event override is null/undefined/blank", () => {
+  it("falls back to the catalog rate when the event override is null/undefined/blank", () => {
     assert.equal(effectiveOvertimeHourly(null, 250), 250);
     assert.equal(effectiveOvertimeHourly(undefined, 366), 366);
     assert.equal(effectiveOvertimeHourly("", 550), 550);
     assert.equal(effectiveOvertimeHourly(null, "125"), 125);
   });
 
-  it("returns 0 when neither override nor package default is set", () => {
+  it("returns 0 when neither override nor catalog rate is set", () => {
     assert.equal(effectiveOvertimeHourly(null, null), 0);
     assert.equal(effectiveOvertimeHourly(undefined, undefined), 0);
     assert.equal(effectiveOvertimeHourly(null, "nope"), 0);
+  });
+});
+
+describe("catalogOvertimeHourly", () => {
+  it("prefers the pinned version snapshot over the live package rate", () => {
+    assert.equal(catalogOvertimeHourly(250, 350), 250);
+    assert.equal(catalogOvertimeHourly(0, 350), 0);
+    assert.equal(catalogOvertimeHourly(null, 350), 350);
+    assert.equal(catalogOvertimeHourly(undefined, null), 0);
+  });
+});
+
+describe("overtimeFromPackageSnapshot", () => {
+  it("reads overtime_hourly from a version snapshot", () => {
+    assert.equal(overtimeFromPackageSnapshot({ overtime_hourly: 250 }), 250);
+    assert.equal(overtimeFromPackageSnapshot({ overtime_hourly: "350.00" }), 350);
+    assert.equal(overtimeFromPackageSnapshot({}), null);
+    assert.equal(overtimeFromPackageSnapshot(null), null);
   });
 });
 
