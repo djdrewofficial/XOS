@@ -14,31 +14,55 @@ import { zonedParts } from "@/lib/scheduledComms";
 import {
   APP_NOTIF_TABS,
   applyDjMergeTags,
+  applyManualNotifPrefs,
   appNotifTargetDate,
   deepLinkForMessage,
   deepLinkForScreen,
   deepLinkForTab,
   originsFromHtml,
   pickPrimaryDjRow,
+  renderManualTextWithoutEvent,
+  resolveManualAudienceFromFacts,
   shouldSendAppNotifications,
+  stripUnresolvedMergeTags,
   type AppNotifAudience,
   type AppNotifEmbedSource,
+  type AppNotifSource,
   type AppNotifTab,
   type AppNotifTapAction,
   type AppNotifTrigger,
   type AppScreenButton,
+  type EventGateFact,
+  type EventMemberFact,
+  type ManualAudienceSpec,
+  type ManualNotifPref,
+  type ManualRecipient,
 } from "@/lib/appNotificationsLogic";
 
 export {
   APP_NOTIF_TABS,
   applyDjMergeTags,
+  applyManualNotifPrefs,
   appNotifTargetDate,
   deepLinkForMessage,
   deepLinkForScreen,
   deepLinkForTab,
+  renderManualTextWithoutEvent,
+  resolveManualAudienceFromFacts,
   shouldSendAppNotifications,
+  stripUnresolvedMergeTags,
 };
-export type { AppNotifAudience, AppNotifEmbedSource, AppNotifTab, AppNotifTapAction, AppNotifTrigger, AppScreenButton };
+export type {
+  AppNotifAudience,
+  AppNotifEmbedSource,
+  AppNotifSource,
+  AppNotifTab,
+  AppNotifTapAction,
+  AppNotifTrigger,
+  AppScreenButton,
+  ManualAudienceSpec,
+  ManualRecipient,
+};
 
 export type AppNotificationScreen = {
   id: string;
@@ -267,6 +291,234 @@ export async function resolveAppNotifRecipients(
   return [...byUser.values()];
 }
 
+async function resolveCompanyDjDefaults(admin: SupabaseClient): Promise<PrimaryDj> {
+  const { data: company } = await admin
+    .from("company_settings")
+    .select("company_name, default_booking_url, default_booking_embed_html")
+    .eq("id", true)
+    .maybeSingle();
+  return {
+    employeeId: null,
+    name: (company?.company_name as string | null) ?? "Xpress Entertainment",
+    bookingUrl: (company?.default_booking_url as string | null) ?? "",
+    bookingEmbedHtml: (company?.default_booking_embed_html as string | null) ?? "",
+  };
+}
+
+/** Resolve a custom screen with optional event context (company defaults when none). */
+export async function resolveScreenOptionalEvent(
+  admin: SupabaseClient,
+  screenId: string,
+  eventId: string | null,
+): Promise<ResolvedScreen | null> {
+  if (eventId) return resolveScreenForEvent(admin, screenId, eventId);
+
+  const { data: screen } = await admin
+    .from("app_notification_screens")
+    .select("id, name, heading, body_html, buttons, embed_source, custom_embed_html, is_active")
+    .eq("id", screenId)
+    .maybeSingle();
+  if (!screen || !screen.is_active) return null;
+
+  const dj = await resolveCompanyDjDefaults(admin);
+  const heading = renderManualTextWithoutEvent(screen.heading ?? "", dj);
+  const body_html = renderManualTextWithoutEvent(screen.body_html ?? "", dj);
+
+  let embed_html: string | null = null;
+  if (screen.embed_source === "dj_booking_embed") {
+    embed_html = dj.bookingEmbedHtml || null;
+  } else if (screen.embed_source === "custom_html" && screen.custom_embed_html) {
+    embed_html = stripUnresolvedMergeTags(
+      applyDjMergeTags(screen.custom_embed_html, dj, { allowEmbed: true }),
+    );
+  }
+
+  const buttons = Array.isArray(screen.buttons) ? (screen.buttons as AppScreenButton[]) : [];
+  return {
+    id: screen.id,
+    name: screen.name,
+    heading,
+    body_html,
+    buttons,
+    embed_html,
+    dj: { name: dj.name, booking_url: dj.bookingUrl },
+    render: {
+      mode: "webview_sandbox",
+      allowed_origins: embed_html ? originsFromHtml(embed_html) : [],
+      open_links: "external",
+    },
+  };
+}
+
+async function loadDisplayNames(admin: SupabaseClient, authUserIds: string[]): Promise<Map<string, string>> {
+  const names = new Map<string, string>();
+  if (!authUserIds.length) return names;
+  const { data: accts } = await admin
+    .from("accounts")
+    .select("auth_user_id, account_type, client_id, employee_id, event_guest_id, email")
+    .in("auth_user_id", authUserIds);
+  const clientIds = new Set<string>();
+  const empIds = new Set<string>();
+  const guestIds = new Set<string>();
+  for (const a of accts ?? []) {
+    if (a.client_id) clientIds.add(a.client_id as string);
+    if (a.employee_id) empIds.add(a.employee_id as string);
+    if (a.event_guest_id) guestIds.add(a.event_guest_id as string);
+  }
+  const [{ data: clients }, { data: emps }, { data: guests }] = await Promise.all([
+    clientIds.size
+      ? admin.from("clients").select("id, first_name, last_name").in("id", [...clientIds])
+      : Promise.resolve({ data: [] as { id: string; first_name: string | null; last_name: string | null }[] }),
+    empIds.size
+      ? admin.from("employees").select("id, first_name, last_name, stage_name").in("id", [...empIds])
+      : Promise.resolve({
+          data: [] as { id: string; first_name: string | null; last_name: string | null; stage_name: string | null }[],
+        }),
+    guestIds.size
+      ? admin.from("event_guests").select("id, name").in("id", [...guestIds])
+      : Promise.resolve({ data: [] as { id: string; name: string | null }[] }),
+  ]);
+  const clientMap = new Map(
+    (clients ?? []).map((c) => [c.id, [c.first_name, c.last_name].filter(Boolean).join(" ").trim()]),
+  );
+  const empMap = new Map(
+    (emps ?? []).map((e) => [
+      e.id,
+      (e.stage_name && e.stage_name.trim()) || [e.first_name, e.last_name].filter(Boolean).join(" ").trim(),
+    ]),
+  );
+  const guestMap = new Map((guests ?? []).map((g) => [g.id, (g.name ?? "").trim()]));
+  for (const a of accts ?? []) {
+    let name = "";
+    if (a.account_type === "staff" && a.employee_id) name = empMap.get(a.employee_id as string) ?? "";
+    else if (a.account_type === "client" && a.client_id) name = clientMap.get(a.client_id as string) ?? "";
+    else if (a.account_type === "event_guest" && a.event_guest_id) name = guestMap.get(a.event_guest_id as string) ?? "";
+    if (!name && a.email) name = a.email as string;
+    if (name) names.set(a.auth_user_id as string, name);
+  }
+  return names;
+}
+
+/** DB-backed resolution for manual audience modes. */
+export async function resolveManualAppNotifRecipients(
+  admin: SupabaseClient,
+  spec: ManualAudienceSpec,
+): Promise<ManualRecipient[]> {
+  if (spec.mode === "all") {
+    const { data: tokens } = await admin.from("app_device_tokens").select("auth_user_id").eq("is_active", true);
+    const tokenUserIds = [...new Set(((tokens ?? []) as { auth_user_id: string }[]).map((t) => t.auth_user_id))];
+    const names = await loadDisplayNames(admin, tokenUserIds);
+    return resolveManualAudienceFromFacts(spec, { tokenUserIds, names });
+  }
+
+  if (spec.mode === "users" || spec.mode === "test_to_me") {
+    const ids = [...new Set((spec.authUserIds ?? []).filter(Boolean))];
+    const names = await loadDisplayNames(admin, ids);
+    return resolveManualAudienceFromFacts(spec, { authUserIds: ids, names });
+  }
+
+  // events / filter
+  let eventQuery = admin
+    .from("events")
+    .select(
+      "id, archived_at, demo_mode, status_id, event_date, event_statuses(name, is_lost_sale_group)",
+    )
+    .limit(2000);
+  if (spec.mode === "events" && spec.eventIds?.length) {
+    eventQuery = eventQuery.in("id", spec.eventIds);
+  } else if (spec.mode === "filter") {
+    eventQuery = eventQuery.is("archived_at", null);
+    if (spec.eventDateFrom) eventQuery = eventQuery.gte("event_date", spec.eventDateFrom);
+    if (spec.eventDateTo) eventQuery = eventQuery.lte("event_date", spec.eventDateTo);
+    if (spec.statusIds?.length) eventQuery = eventQuery.in("status_id", spec.statusIds);
+  }
+
+  const { data: eventRows } = await eventQuery;
+  const events: EventGateFact[] = ((eventRows ?? []) as {
+    id: string;
+    archived_at: string | null;
+    demo_mode: boolean | null;
+    status_id: string | null;
+    event_date: string | null;
+    event_statuses: { name?: string; is_lost_sale_group?: boolean } | { name?: string; is_lost_sale_group?: boolean }[] | null;
+  }[]).map((ev) => {
+    const st = Array.isArray(ev.event_statuses) ? ev.event_statuses[0] : ev.event_statuses;
+    return {
+      eventId: ev.id,
+      archived_at: ev.archived_at,
+      demo_mode: ev.demo_mode,
+      status_id: ev.status_id,
+      event_date: ev.event_date,
+      status_name: st?.name ?? null,
+      is_lost_sale_group: Boolean(st?.is_lost_sale_group),
+    };
+  });
+
+  const eventIds = events.map((e) => e.eventId);
+  if (!eventIds.length) return [];
+
+  const members: EventMemberFact[] = [];
+  // event_app_members
+  const { data: appMembers } = await admin
+    .from("event_app_members")
+    .select("event_id, auth_user_id, role")
+    .in("event_id", eventIds);
+  for (const m of (appMembers ?? []) as { event_id: string; auth_user_id: string; role: string }[]) {
+    if (m.role === "host" || m.role === "guest") {
+      members.push({ eventId: m.event_id, authUserId: m.auth_user_id, role: m.role });
+    }
+  }
+
+  // Client accounts as hosts (same as resolveAppNotifRecipients)
+  const membership = spec.membership ?? "hosts_and_guests";
+  if (membership === "hosts" || membership === "hosts_and_guests") {
+    const [{ data: evClients }, { data: ecs }] = await Promise.all([
+      admin.from("events").select("id, client_id").in("id", eventIds),
+      admin.from("event_clients").select("event_id, client_id").in("event_id", eventIds),
+    ]);
+    const clientsByEvent = new Map<string, Set<string>>();
+    for (const ev of evClients ?? []) {
+      if (!ev.client_id) continue;
+      const set = clientsByEvent.get(ev.id as string) ?? new Set();
+      set.add(ev.client_id as string);
+      clientsByEvent.set(ev.id as string, set);
+    }
+    for (const row of ecs ?? []) {
+      if (!row.client_id) continue;
+      const set = clientsByEvent.get(row.event_id as string) ?? new Set();
+      set.add(row.client_id as string);
+      clientsByEvent.set(row.event_id as string, set);
+    }
+    const allClientIds = [...new Set([...clientsByEvent.values()].flatMap((s) => [...s]))];
+    if (allClientIds.length) {
+      const { data: accts } = await admin
+        .from("accounts")
+        .select("auth_user_id, client_id")
+        .in("client_id", allClientIds)
+        .eq("account_type", "client");
+      const byClient = new Map<string, string[]>();
+      for (const a of (accts ?? []) as { auth_user_id: string; client_id: string }[]) {
+        const list = byClient.get(a.client_id) ?? [];
+        list.push(a.auth_user_id);
+        byClient.set(a.client_id, list);
+      }
+      for (const [eventId, clientSet] of clientsByEvent) {
+        for (const clientId of clientSet) {
+          for (const uid of byClient.get(clientId) ?? []) {
+            members.push({ eventId, authUserId: uid, role: "host" });
+          }
+        }
+      }
+    }
+  }
+
+  const userIds = [...new Set(members.map((m) => m.authUserId))];
+  const names = await loadDisplayNames(admin, userIds);
+  for (const m of members) m.displayName = names.get(m.authUserId);
+
+  return resolveManualAudienceFromFacts(spec, { events, members, names });
+}
+
 async function loadEventGate(admin: SupabaseClient, eventId: string) {
   const { data: ev } = await admin
     .from("events")
@@ -306,6 +558,8 @@ async function queueForRecipients(
     eventId: string;
     recipients: Recipient[];
     dedupePrefix: string;
+    source?: AppNotifSource;
+    sentByAuthUserId?: string | null;
   },
 ): Promise<{ queued: number; ids: string[] }> {
   const dj = await resolvePrimaryDj(admin, opts.eventId);
@@ -362,6 +616,8 @@ async function queueForRecipients(
       send_push: opts.template.send_push && pushOk,
       status: "queued",
       dedupe_key: `${opts.dedupePrefix}:${r.authUserId}`,
+      source: opts.source ?? "schedule",
+      sent_by_auth_user_id: opts.sentByAuthUserId ?? null,
     };
     const { error } = await admin.from("app_notification_log").insert(row);
     if (error) {
@@ -415,11 +671,24 @@ export async function queueAppNotificationTemplate(
     return { queued: 0, skipped: "no_recipients", ids: [] };
   }
 
+  const source: AppNotifSource = triggerKey.startsWith("helper:")
+    ? "helper"
+    : triggerKey.startsWith("status:")
+      ? "status_change"
+      : triggerKey.startsWith("mcp:")
+        ? "mcp"
+        : triggerKey.startsWith("staff_test:")
+          ? "staff_test"
+          : triggerKey.startsWith("manual:")
+            ? "manual"
+            : "schedule";
+
   const result = await queueForRecipients(admin, {
     template,
     eventId,
     recipients,
     dedupePrefix: `${templateId}:${eventId}:${triggerKey}`,
+    source,
   });
 
   await admin.from("app_notification_runs").upsert(
@@ -615,18 +884,53 @@ export async function processAppNotificationOutbox(
 }
 
 export async function listPendingAppMessages(admin: SupabaseClient, authUserId: string, eventId: string) {
-  const { data } = await admin
-    .from("app_notification_log")
-    .select(
-      "id, title, body, deep_link, tap_action, tap_tab, screen_id, show_as_popup, status, queued_at, sent_at, opened_at, dismissed_at",
-    )
-    .eq("auth_user_id", authUserId)
-    .eq("event_id", eventId)
-    .in("status", ["queued", "sent", "opened"])
-    .order("queued_at", { ascending: false })
-    .limit(50);
+  // Event-scoped messages plus global broadcasts (event_id is null).
+  const [{ data: eventRows }, { data: globalRows }] = await Promise.all([
+    admin
+      .from("app_notification_log")
+      .select(
+        "id, title, body, deep_link, tap_action, tap_tab, screen_id, show_as_popup, status, queued_at, sent_at, opened_at, dismissed_at, event_id",
+      )
+      .eq("auth_user_id", authUserId)
+      .eq("event_id", eventId)
+      .in("status", ["queued", "sent", "opened"])
+      .order("queued_at", { ascending: false })
+      .limit(50),
+    admin
+      .from("app_notification_log")
+      .select(
+        "id, title, body, deep_link, tap_action, tap_tab, screen_id, show_as_popup, status, queued_at, sent_at, opened_at, dismissed_at, event_id",
+      )
+      .eq("auth_user_id", authUserId)
+      .is("event_id", null)
+      .in("status", ["queued", "sent", "opened"])
+      .order("queued_at", { ascending: false })
+      .limit(50),
+  ]);
 
-  const messages = (data ?? []).map((r) => ({
+  type LogRow = {
+    id: string;
+    title: string;
+    body: string;
+    deep_link: string;
+    tap_action: string;
+    tap_tab: string | null;
+    screen_id: string | null;
+    show_as_popup: boolean;
+    status: string;
+    queued_at: string;
+    sent_at: string | null;
+    opened_at: string | null;
+    dismissed_at: string | null;
+    event_id: string | null;
+  };
+  const byId = new Map<string, LogRow>();
+  for (const row of [...(globalRows ?? []), ...(eventRows ?? [])] as LogRow[]) {
+    byId.set(row.id, row);
+  }
+  const data = [...byId.values()].sort((a, b) => String(b.queued_at).localeCompare(String(a.queued_at))).slice(0, 50);
+
+  const messages = data.map((r) => ({
     id: r.id as string,
     title: r.title as string,
     body: r.body as string,
@@ -638,11 +942,12 @@ export async function listPendingAppMessages(admin: SupabaseClient, authUserId: 
     status: r.status as string,
     queued_at: r.queued_at as string,
     sent_at: (r.sent_at as string | null) ?? null,
+    event_id: (r.event_id as string | null) ?? null,
   }));
 
   const popups = messages
     .filter((m) => {
-      const raw = (data ?? []).find((d) => d.id === m.id);
+      const raw = data.find((d) => d.id === m.id);
       return m.show_as_popup && (m.status === "sent" || m.status === "queued") && !raw?.dismissed_at && !raw?.opened_at;
     })
     .map((m) => ({
@@ -695,4 +1000,238 @@ export async function previewAppNotification(admin: SupabaseClient, templateId: 
       : null;
   const recipients = await resolveAppNotifRecipients(admin, eventId, template.audience);
   return { title, body, dj, screen, recipients, gate };
+}
+
+export type ManualNotifPayload = {
+  title: string;
+  body: string;
+  tap_action: AppNotifTapAction;
+  tap_tab?: string | null;
+  tap_screen_id?: string | null;
+  show_as_popup: boolean;
+  send_push: boolean;
+};
+
+async function loadPrefsForUsers(admin: SupabaseClient, authUserIds: string[]): Promise<ManualNotifPref[]> {
+  if (!authUserIds.length) return [];
+  const { data } = await admin
+    .from("app_notification_prefs")
+    .select("auth_user_id, push_enabled, popup_enabled")
+    .in("auth_user_id", authUserIds);
+  return ((data ?? []) as { auth_user_id: string; push_enabled: boolean; popup_enabled: boolean }[]).map((p) => ({
+    authUserId: p.auth_user_id,
+    pushEnabled: p.push_enabled,
+    popupEnabled: p.popup_enabled,
+  }));
+}
+
+async function renderManualCopy(
+  admin: SupabaseClient,
+  text: string,
+  eventId: string | null | undefined,
+  djCache: Map<string, PrimaryDj>,
+  companyDj: PrimaryDj,
+): Promise<string> {
+  if (!eventId) return renderManualTextWithoutEvent(text, companyDj);
+  let dj = djCache.get(eventId);
+  if (!dj) {
+    dj = await resolvePrimaryDj(admin, eventId);
+    djCache.set(eventId, dj);
+  }
+  const rendered = await renderAppNotifText(admin, eventId, text, dj);
+  return stripUnresolvedMergeTags(rendered);
+}
+
+/** Preview recipients + sample copy for a manual broadcast. Never queues. */
+export async function previewManualAppNotification(
+  admin: SupabaseClient,
+  payload: ManualNotifPayload,
+  audience: ManualAudienceSpec,
+): Promise<{
+  title: string;
+  body: string;
+  recipients: ManualRecipient[];
+  recipient_count: number;
+  sample_names: string[];
+  skipped_opt_out: number;
+  screen: ResolvedScreen | null;
+}> {
+  if (!payload.send_push && !payload.show_as_popup) {
+    throw new Error("Enable push and/or in-app popup.");
+  }
+  if (payload.tap_action === "tab") {
+    const tab = payload.tap_tab ?? "";
+    if (!(APP_NOTIF_TABS as readonly string[]).includes(tab)) throw new Error("Pick a valid app tab.");
+  }
+  if (payload.tap_action === "screen" && !payload.tap_screen_id) {
+    throw new Error("Pick a custom screen for the tap action.");
+  }
+
+  const raw = await resolveManualAppNotifRecipients(admin, audience);
+  const prefs = await loadPrefsForUsers(
+    admin,
+    raw.map((r) => r.authUserId),
+  );
+  const { kept, skippedOptOut } = applyManualNotifPrefs(raw, prefs, {
+    sendPush: payload.send_push,
+    showAsPopup: payload.show_as_popup,
+  });
+
+  const companyDj = await resolveCompanyDjDefaults(admin);
+  const djCache = new Map<string, PrimaryDj>();
+  const sampleEventId = kept.find((r) => r.eventId)?.eventId ?? null;
+  const title = await renderManualCopy(admin, payload.title, sampleEventId, djCache, companyDj);
+  const body = await renderManualCopy(admin, payload.body, sampleEventId, djCache, companyDj);
+  const screen =
+    payload.tap_action === "screen" && payload.tap_screen_id
+      ? await resolveScreenOptionalEvent(admin, payload.tap_screen_id, sampleEventId)
+      : null;
+
+  const sample_names = kept
+    .map((r) => r.displayName || r.authUserId.slice(0, 8))
+    .filter(Boolean)
+    .slice(0, 12);
+
+  return {
+    title,
+    body,
+    recipients: kept,
+    recipient_count: kept.length,
+    sample_names,
+    skipped_opt_out: skippedOptOut,
+    screen,
+  };
+}
+
+/**
+ * Queue a manual broadcast into app_notification_log.
+ * Caller must enforce admin permission + explicit confirm in UI/MCP.
+ */
+export async function queueManualAppNotification(
+  admin: SupabaseClient,
+  payload: ManualNotifPayload,
+  audience: ManualAudienceSpec,
+  opts: {
+    sentByAuthUserId?: string | null;
+    source: Extract<AppNotifSource, "manual" | "mcp" | "staff_test">;
+    /** Unique suffix for dedupe (e.g. ISO timestamp). */
+    triggerKey?: string;
+    drain?: boolean;
+  },
+): Promise<{
+  queued: number;
+  ids: string[];
+  broadcast_id: string;
+  recipient_count: number;
+  skipped_opt_out: number;
+  drain?: { sent: number; failed: number; error?: string };
+}> {
+  const preview = await previewManualAppNotification(admin, payload, audience);
+  const triggerKey = opts.triggerKey ?? `${opts.source}:${new Date().toISOString()}`;
+  const broadcastId = crypto.randomUUID();
+  const sentBy = opts.sentByAuthUserId ?? null;
+
+  const { error: bErr } = await admin.from("app_notification_broadcasts").insert({
+    id: broadcastId,
+    title: payload.title,
+    body: payload.body,
+    audience: audience as unknown as Record<string, unknown>,
+    recipient_count: preview.recipient_count,
+    sent_by_auth_user_id: sentBy,
+    source: opts.source,
+    tap_action: payload.tap_action,
+    tap_tab: payload.tap_tab ?? null,
+    tap_screen_id: payload.tap_screen_id ?? null,
+    show_as_popup: payload.show_as_popup,
+    send_push: payload.send_push,
+  });
+  if (bErr) throw new Error(bErr.message);
+
+  const companyDj = await resolveCompanyDjDefaults(admin);
+  const djCache = new Map<string, PrimaryDj>();
+  const prefs = await loadPrefsForUsers(
+    admin,
+    preview.recipients.map((r) => r.authUserId),
+  );
+  const prefMap = new Map(prefs.map((p) => [p.authUserId, p]));
+  const ids: string[] = [];
+
+  for (const r of preview.recipients) {
+    const pref = prefMap.get(r.authUserId);
+    const pushOk = pref?.pushEnabled !== false;
+    const popupOk = pref?.popupEnabled !== false;
+    const send_push = payload.send_push && pushOk;
+    const show_as_popup = payload.show_as_popup && popupOk;
+    if (!send_push && !show_as_popup) continue;
+
+    const title = await renderManualCopy(admin, payload.title, r.eventId, djCache, companyDj);
+    const body = await renderManualCopy(admin, payload.body, r.eventId, djCache, companyDj);
+    const id = crypto.randomUUID();
+    const deep_link =
+      payload.tap_action === "screen" && payload.tap_screen_id
+        ? deepLinkForScreen(payload.tap_screen_id)
+        : payload.tap_action === "tab" && payload.tap_tab
+          ? deepLinkForTab(payload.tap_tab)
+          : deepLinkForMessage(id);
+
+    const row = {
+      id,
+      template_id: null,
+      screen_id: payload.tap_screen_id ?? null,
+      event_id: r.eventId ?? null,
+      auth_user_id: r.authUserId,
+      audience_role: r.role,
+      title,
+      body,
+      tap_action: payload.tap_action,
+      tap_tab: payload.tap_tab ?? null,
+      deep_link,
+      show_as_popup,
+      send_push,
+      status: "queued",
+      dedupe_key: `broadcast:${broadcastId}:${triggerKey}:${r.authUserId}`,
+      source: opts.source,
+      sent_by_auth_user_id: sentBy,
+      broadcast_id: broadcastId,
+    };
+    const { error } = await admin.from("app_notification_log").insert(row);
+    if (error) {
+      if (/duplicate|unique/i.test(error.message)) continue;
+      throw new Error(error.message);
+    }
+    ids.push(id);
+  }
+
+  let drain: { sent: number; failed: number; error?: string } | undefined;
+  if (opts.drain) {
+    drain = await processAppNotificationOutbox(admin, Math.max(ids.length, 50));
+  }
+
+  return {
+    queued: ids.length,
+    ids,
+    broadcast_id: broadcastId,
+    recipient_count: preview.recipient_count,
+    skipped_opt_out: preview.skipped_opt_out,
+    drain,
+  };
+}
+
+/** Send a test push to one auth user's couple-app device tokens (typically the admin). */
+export async function queueAppNotificationTestToUser(
+  admin: SupabaseClient,
+  payload: ManualNotifPayload,
+  authUserId: string,
+  opts: { sentByAuthUserId?: string | null; source?: "staff_test" | "mcp"; drain?: boolean },
+) {
+  return queueManualAppNotification(
+    admin,
+    payload,
+    { mode: "test_to_me", authUserIds: [authUserId] },
+    {
+      sentByAuthUserId: opts.sentByAuthUserId ?? authUserId,
+      source: opts.source ?? "staff_test",
+      drain: opts.drain ?? true,
+    },
+  );
 }

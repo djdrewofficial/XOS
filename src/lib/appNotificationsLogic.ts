@@ -18,6 +18,9 @@ export type AppNotifAudience = "hosts" | "hosts_and_guests" | "guests";
 export type AppNotifTrigger = "schedule" | "status_change" | "helper";
 export type AppNotifTapAction = "tab" | "screen" | "none";
 export type AppNotifEmbedSource = "none" | "dj_booking_embed" | "custom_html";
+export type AppNotifSource = "schedule" | "status_change" | "helper" | "manual" | "mcp" | "staff_test";
+export type ManualAudienceMode = "all" | "events" | "users" | "test_to_me" | "filter";
+export type ManualRecipientRole = "host" | "guest" | "user";
 
 export type AppScreenButton = {
   label: string;
@@ -30,6 +33,54 @@ export type PrimaryDjLite = {
   name: string;
   bookingUrl: string;
   bookingEmbedHtml: string;
+};
+
+/** Targeting for an admin/MCP manual send. */
+export type ManualAudienceSpec = {
+  mode: ManualAudienceMode;
+  /** events mode — explicit event ids */
+  eventIds?: string[];
+  /** users / test_to_me — auth user ids */
+  authUserIds?: string[];
+  /** events / filter — hosts, guests, or both (default hosts_and_guests) */
+  membership?: AppNotifAudience;
+  /** When true, include cancelled/archived/lost-sale events the admin explicitly picked */
+  includeCancelledArchived?: boolean;
+  /** filter mode */
+  eventDateFrom?: string | null;
+  eventDateTo?: string | null;
+  statusIds?: string[];
+};
+
+export type ManualRecipient = {
+  authUserId: string;
+  role: ManualRecipientRole;
+  displayName?: string;
+  /** First matching event used for merge tags when present */
+  eventId?: string | null;
+};
+
+export type ManualNotifPref = {
+  authUserId: string;
+  pushEnabled: boolean;
+  popupEnabled: boolean;
+};
+
+export type EventMemberFact = {
+  eventId: string;
+  authUserId: string;
+  role: "host" | "guest";
+  displayName?: string;
+};
+
+export type EventGateFact = {
+  eventId: string;
+  archived_at?: string | null;
+  demo_mode?: boolean | null;
+  status_name?: string | null;
+  is_lost_sale_group?: boolean | null;
+  event_date?: string | null;
+  status_id?: string | null;
 };
 
 function addDays(isoDate: string, days: number): string {
@@ -131,4 +182,175 @@ export function pickPrimaryDjRow<T extends { role: string; stageName: string | n
 
 export function dedupeKeyFor(templateId: string, eventId: string, triggerKey: string, authUserId: string): string {
   return `${templateId}:${eventId}:${triggerKey}:${authUserId}`;
+}
+
+/** Merge tags are snake_case with an underscore — never collide with HTML like <div>/<span>. */
+const MERGE_TAG_TOKEN = "[a-z][a-z0-9]*_[a-z0-9_]+";
+
+/** Strip leftover merge tags (and HTML-escaped forms) when there is no event context. */
+export function stripUnresolvedMergeTags(text: string): string {
+  const escaped = new RegExp(`&lt;(${MERGE_TAG_TOKEN})&gt;`, "gi");
+  const plain = new RegExp(`<(${MERGE_TAG_TOKEN})>`, "gi");
+  return text
+    .replace(escaped, "")
+    .replace(plain, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/ *\n */g, "\n")
+    .trim();
+}
+
+/** Apply company/DJ defaults then strip any remaining tags (no SQL merge). */
+export function renderManualTextWithoutEvent(text: string, dj: PrimaryDjLite): string {
+  return stripUnresolvedMergeTags(applyDjMergeTags(text, dj, { allowEmbed: false }));
+}
+
+export function recipientsFromAuthUsers(
+  authUserIds: string[],
+  names?: Map<string, string>,
+): ManualRecipient[] {
+  const seen = new Set<string>();
+  const out: ManualRecipient[] = [];
+  for (const id of authUserIds) {
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      authUserId: id,
+      role: "user",
+      displayName: names?.get(id),
+      eventId: null,
+    });
+  }
+  return out;
+}
+
+export function recipientsFromTokenHolders(
+  tokenUserIds: string[],
+  names?: Map<string, string>,
+): ManualRecipient[] {
+  return recipientsFromAuthUsers(tokenUserIds, names);
+}
+
+/** Keep events that pass the automated gate, unless the admin opted into cancelled/archived. */
+export function filterEventsForManualAudience(
+  events: EventGateFact[],
+  opts: { includeCancelledArchived?: boolean; allowDemoMode?: boolean } = {},
+): EventGateFact[] {
+  if (opts.includeCancelledArchived) return events;
+  return events.filter((ev) => {
+    const gate = shouldSendAppNotifications({
+      archived_at: ev.archived_at,
+      demo_mode: ev.demo_mode,
+      status_name: ev.status_name,
+      is_lost_sale_group: ev.is_lost_sale_group,
+      allow_demo_mode: opts.allowDemoMode,
+    });
+    return gate.ok;
+  });
+}
+
+export function eventMatchesDateStatusFilter(
+  event: EventGateFact,
+  filter: { eventDateFrom?: string | null; eventDateTo?: string | null; statusIds?: string[] },
+): boolean {
+  const date = event.event_date?.slice(0, 10) ?? null;
+  if (filter.eventDateFrom && (!date || date < filter.eventDateFrom.slice(0, 10))) return false;
+  if (filter.eventDateTo && (!date || date > filter.eventDateTo.slice(0, 10))) return false;
+  if ((filter.statusIds?.length ?? 0) > 0) {
+    if (!event.status_id || !filter.statusIds!.includes(event.status_id)) return false;
+  }
+  return true;
+}
+
+/** Union hosts/guests across events; first event wins for merge-tag context. */
+export function recipientsFromEventMembers(
+  members: EventMemberFact[],
+  membership: AppNotifAudience = "hosts_and_guests",
+): ManualRecipient[] {
+  const wantHosts = membership === "hosts" || membership === "hosts_and_guests";
+  const wantGuests = membership === "guests" || membership === "hosts_and_guests";
+  const byUser = new Map<string, ManualRecipient>();
+  for (const m of members) {
+    if (m.role === "host" && !wantHosts) continue;
+    if (m.role === "guest" && !wantGuests) continue;
+    if (byUser.has(m.authUserId)) continue;
+    byUser.set(m.authUserId, {
+      authUserId: m.authUserId,
+      role: m.role,
+      displayName: m.displayName,
+      eventId: m.eventId,
+    });
+  }
+  return [...byUser.values()];
+}
+
+/**
+ * Apply push/popup prefs. Missing pref row = both enabled.
+ * Drops recipients who opted out of every channel the send uses.
+ */
+export function applyManualNotifPrefs(
+  recipients: ManualRecipient[],
+  prefs: ManualNotifPref[],
+  channels: { sendPush: boolean; showAsPopup: boolean },
+): { kept: ManualRecipient[]; skippedOptOut: number } {
+  const map = new Map(prefs.map((p) => [p.authUserId, p]));
+  let skippedOptOut = 0;
+  const kept: ManualRecipient[] = [];
+  for (const r of recipients) {
+    const pref = map.get(r.authUserId);
+    const pushOk = pref?.pushEnabled !== false;
+    const popupOk = pref?.popupEnabled !== false;
+    const wantPush = channels.sendPush && pushOk;
+    const wantPopup = channels.showAsPopup && popupOk;
+    if (!wantPush && !wantPopup) {
+      skippedOptOut++;
+      continue;
+    }
+    kept.push(r);
+  }
+  return { kept, skippedOptOut };
+}
+
+/** Resolve the recipient set for a manual audience from preloaded facts (pure / testable). */
+export function resolveManualAudienceFromFacts(
+  spec: ManualAudienceSpec,
+  facts: {
+    tokenUserIds?: string[];
+    authUserIds?: string[];
+    members?: EventMemberFact[];
+    events?: EventGateFact[];
+    names?: Map<string, string>;
+  },
+): ManualRecipient[] {
+  if (spec.mode === "all") {
+    return recipientsFromTokenHolders(facts.tokenUserIds ?? [], facts.names);
+  }
+  if (spec.mode === "users" || spec.mode === "test_to_me") {
+    const ids = spec.authUserIds?.length ? spec.authUserIds : facts.authUserIds ?? [];
+    return recipientsFromAuthUsers(ids, facts.names);
+  }
+
+  const membership = spec.membership ?? "hosts_and_guests";
+  let events = facts.events ?? [];
+  if (spec.mode === "filter") {
+    events = events.filter((ev) =>
+      eventMatchesDateStatusFilter(ev, {
+        eventDateFrom: spec.eventDateFrom,
+        eventDateTo: spec.eventDateTo,
+        statusIds: spec.statusIds,
+      }),
+    );
+    // Filters skip cancelled/archived/lost-sale/demo unless the admin opts in.
+    events = filterEventsForManualAudience(events, {
+      includeCancelledArchived: spec.includeCancelledArchived,
+      allowDemoMode: Boolean(spec.includeCancelledArchived),
+    });
+  } else if (spec.mode === "events" && spec.eventIds?.length) {
+    // Explicit event picks are intentional — keep cancelled/archived the admin selected.
+    const want = new Set(spec.eventIds);
+    events = events.filter((ev) => want.has(ev.eventId));
+  }
+
+  const allowedEventIds = new Set(events.map((e) => e.eventId));
+  const members = (facts.members ?? []).filter((m) => allowedEventIds.has(m.eventId));
+  return recipientsFromEventMembers(members, membership);
 }

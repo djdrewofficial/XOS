@@ -3,10 +3,57 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
-import { requireModule } from "@/lib/auth";
+import { getMe, requireModule } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { previewAppNotification, queueAppNotificationTemplate } from "@/lib/appNotifications";
-import { APP_NOTIF_TABS } from "@/lib/appNotificationsLogic";
+import {
+  previewAppNotification,
+  previewManualAppNotification,
+  queueAppNotificationTemplate,
+  queueAppNotificationTestToUser,
+  queueManualAppNotification,
+  type ManualNotifPayload,
+} from "@/lib/appNotifications";
+import { APP_NOTIF_TABS, type AppNotifAudience, type AppNotifTapAction, type ManualAudienceSpec } from "@/lib/appNotificationsLogic";
+
+/** Admin/master_admin with settings edit — same gate as the rest of App Notifications. */
+async function requireAppNotifAdmin() {
+  await requireModule("settings", "edit", { mode: "throw" });
+  const me = await getMe();
+  if (!me || me.accountType !== "staff") throw new Error("Not authorized.");
+  return me;
+}
+
+function parseAudience(raw: unknown): ManualAudienceSpec {
+  const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const mode = String(o.mode ?? "test_to_me") as ManualAudienceSpec["mode"];
+  const membership = (String(o.membership ?? "hosts_and_guests") as AppNotifAudience) || "hosts_and_guests";
+  const asUuidList = (v: unknown) =>
+    Array.isArray(v) ? v.map(String).filter((id) => /^[0-9a-f-]{36}$/i.test(id)) : [];
+  return {
+    mode,
+    eventIds: asUuidList(o.eventIds),
+    authUserIds: asUuidList(o.authUserIds),
+    membership,
+    includeCancelledArchived: o.includeCancelledArchived === true,
+    eventDateFrom: typeof o.eventDateFrom === "string" && o.eventDateFrom ? o.eventDateFrom : null,
+    eventDateTo: typeof o.eventDateTo === "string" && o.eventDateTo ? o.eventDateTo : null,
+    statusIds: asUuidList(o.statusIds),
+  };
+}
+
+function parsePayload(raw: unknown): ManualNotifPayload {
+  const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const tap = String(o.tap_action ?? "none") as AppNotifTapAction;
+  return {
+    title: String(o.title ?? "").trim(),
+    body: String(o.body ?? "").trim(),
+    tap_action: tap === "tab" || tap === "screen" ? tap : "none",
+    tap_tab: typeof o.tap_tab === "string" ? o.tap_tab : null,
+    tap_screen_id: typeof o.tap_screen_id === "string" && o.tap_screen_id ? o.tap_screen_id : null,
+    show_as_popup: o.show_as_popup !== false,
+    send_push: o.send_push !== false,
+  };
+}
 
 function clean(v: FormDataEntryValue | null): string | null {
   const s = (v ?? "").toString().trim();
@@ -166,4 +213,135 @@ export async function queueTemplateForEvent(templateId: string, eventId: string)
   });
   revalidatePath(`/events/${eventId}`);
   return result;
+}
+
+/** Preview recipients for a manual send — never queues. */
+export async function previewManualNotificationAction(input: { payload: unknown; audience: unknown }) {
+  const me = await requireAppNotifAdmin();
+  const admin = createAdminClient();
+  const payload = parsePayload(input.payload);
+  if (!payload.title) throw new Error("Title is required.");
+  const audience = parseAudience(input.audience);
+  if (audience.mode === "test_to_me") {
+    audience.authUserIds = [me.userId];
+  }
+  return previewManualAppNotification(admin, payload, audience);
+}
+
+/**
+ * Queue + drain a manual notification after an explicit confirm in the UI.
+ * confirm must be true; broadcast-to-all and large audiences still go through this gate.
+ */
+export async function queueManualNotificationAction(input: {
+  payload: unknown;
+  audience: unknown;
+  confirm: boolean;
+}) {
+  const me = await requireAppNotifAdmin();
+  if (input.confirm !== true) throw new Error("Confirm the send before continuing.");
+  const admin = createAdminClient();
+  const payload = parsePayload(input.payload);
+  if (!payload.title) throw new Error("Title is required.");
+  const audience = parseAudience(input.audience);
+  if (audience.mode === "all" && input.confirm !== true) {
+    throw new Error("Broadcast to all users requires an explicit confirm.");
+  }
+  const result = await queueManualAppNotification(admin, payload, audience, {
+    sentByAuthUserId: me.userId,
+    source: "manual",
+    drain: true,
+  });
+  revalidatePath("/settings/app-notifications");
+  revalidatePath("/settings/app-notifications/send");
+  return result;
+}
+
+/** Send a test notification only to the current admin's couple-app device tokens. */
+export async function sendTestToMeAction(input: { payload: unknown; confirm: boolean }) {
+  const me = await requireAppNotifAdmin();
+  if (input.confirm !== true) throw new Error("Confirm the test send before continuing.");
+  const admin = createAdminClient();
+  const payload = parsePayload(input.payload);
+  if (!payload.title) throw new Error("Title is required.");
+  const result = await queueAppNotificationTestToUser(admin, payload, me.userId, {
+    sentByAuthUserId: me.userId,
+    source: "staff_test",
+    drain: true,
+  });
+  revalidatePath("/settings/app-notifications/send");
+  return result;
+}
+
+/** Search couple-app users (accounts with tokens or client/staff names) for the individual picker. */
+export async function searchAppNotifUsersAction(query: string) {
+  await requireAppNotifAdmin();
+  const admin = createAdminClient();
+  const q = query.trim().toLowerCase();
+  const { data: tokens } = await admin.from("app_device_tokens").select("auth_user_id").eq("is_active", true).limit(500);
+  const tokenIds = [...new Set(((tokens ?? []) as { auth_user_id: string }[]).map((t) => t.auth_user_id))];
+  if (!tokenIds.length) return [] as { authUserId: string; label: string; hasToken: boolean }[];
+
+  const { data: accts } = await admin
+    .from("accounts")
+    .select("auth_user_id, account_type, email, client_id, employee_id")
+    .in("auth_user_id", tokenIds)
+    .limit(500);
+
+  const clientIds = [...new Set((accts ?? []).map((a) => a.client_id).filter(Boolean))] as string[];
+  const empIds = [...new Set((accts ?? []).map((a) => a.employee_id).filter(Boolean))] as string[];
+  const [{ data: clients }, { data: emps }] = await Promise.all([
+    clientIds.length
+      ? admin.from("clients").select("id, first_name, last_name, email").in("id", clientIds)
+      : Promise.resolve({ data: [] as { id: string; first_name: string | null; last_name: string | null; email: string | null }[] }),
+    empIds.length
+      ? admin.from("employees").select("id, first_name, last_name, stage_name, email").in("id", empIds)
+      : Promise.resolve({
+          data: [] as {
+            id: string;
+            first_name: string | null;
+            last_name: string | null;
+            stage_name: string | null;
+            email: string | null;
+          }[],
+        }),
+  ]);
+  const clientMap = new Map(
+    (clients ?? []).map((c) => [
+      c.id,
+      {
+        name: [c.first_name, c.last_name].filter(Boolean).join(" ").trim(),
+        email: c.email ?? "",
+      },
+    ]),
+  );
+  const empMap = new Map(
+    (emps ?? []).map((e) => [
+      e.id,
+      {
+        name:
+          (e.stage_name && e.stage_name.trim()) ||
+          [e.first_name, e.last_name].filter(Boolean).join(" ").trim(),
+        email: e.email ?? "",
+      },
+    ]),
+  );
+
+  const rows = (accts ?? []).map((a) => {
+    let name = "";
+    let email = (a.email as string | null) ?? "";
+    if (a.account_type === "client" && a.client_id) {
+      const c = clientMap.get(a.client_id as string);
+      name = c?.name ?? "";
+      email = email || c?.email || "";
+    } else if (a.account_type === "staff" && a.employee_id) {
+      const e = empMap.get(a.employee_id as string);
+      name = e?.name ?? "";
+      email = email || e?.email || "";
+    }
+    const label = [name, email, a.account_type].filter(Boolean).join(" · ");
+    return { authUserId: a.auth_user_id as string, label, hasToken: true };
+  });
+
+  if (!q) return rows.slice(0, 40);
+  return rows.filter((r) => r.label.toLowerCase().includes(q) || r.authUserId.includes(q)).slice(0, 40);
 }

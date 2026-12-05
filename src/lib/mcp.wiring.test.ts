@@ -16,6 +16,7 @@ const READ_ONLY_RISKY = new Set([
   "email_templates_list",
   "app_notifications_list",
   "app_notifications_preview",
+  "app_notifications_manual_preview",
   "payments_proposal_link",
   "time_punches_list",
   "event_staff_time_pay",
@@ -50,7 +51,7 @@ function catalog(source: string) {
 describe("mcp tool catalog", () => {
   it("names every tool once, with a description and a closed schema", () => {
     const tools = catalog(catalogSources());
-    assert.equal(tools.length, 202);
+    assert.equal(tools.length, 207);
     const names = tools.map((tool) => tool.name);
     assert.equal(new Set(names).size, names.length);
     assert.ok(names.includes("events_get_join_links"));

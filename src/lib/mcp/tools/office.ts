@@ -176,6 +176,61 @@ function s(args: Record<string, unknown>, key: string): string | null {
   return trimmed ? trimmed : null;
 }
 
+function uuidList(args: Record<string, unknown>, key: string): string[] {
+  const value = args[key];
+  if (!Array.isArray(value)) return [];
+  return value.map(String).filter((id) => /^[0-9a-f-]{36}$/i.test(id));
+}
+
+function manualPayloadFromArgs(args: Record<string, unknown>) {
+  const tap = s(args, "tap_action") ?? "none";
+  return {
+    title: s(args, "title") ?? "",
+    body: s(args, "body") ?? "",
+    tap_action: (tap === "tab" || tap === "screen" ? tap : "none") as "tab" | "screen" | "none",
+    tap_tab: s(args, "tap_tab"),
+    tap_screen_id: s(args, "tap_screen_id"),
+    send_push: args.send_push !== false,
+    show_as_popup: args.show_as_popup !== false,
+  };
+}
+
+function manualAudienceFromArgs(args: Record<string, unknown>) {
+  const mode = (s(args, "audience_mode") ?? "users") as
+    | "all"
+    | "events"
+    | "users"
+    | "filter"
+    | "test_to_me";
+  return {
+    mode,
+    eventIds: uuidList(args, "event_ids"),
+    authUserIds: uuidList(args, "auth_user_ids"),
+    membership: (s(args, "membership") as "hosts" | "hosts_and_guests" | "guests" | null) ?? "hosts_and_guests",
+    includeCancelledArchived: args.include_cancelled_archived === true,
+    eventDateFrom: s(args, "event_date_from"),
+    eventDateTo: s(args, "event_date_to"),
+    statusIds: uuidList(args, "status_ids"),
+  };
+}
+
+async function resolveStaffAuthUserId(admin: SupabaseClient, args: Record<string, unknown>): Promise<string> {
+  const authUserId = s(args, "auth_user_id");
+  if (authUserId) return authUserId;
+  const employeeId = s(args, "employee_id");
+  if (!employeeId) throw new Error("Provide auth_user_id or employee_id for the test recipient.");
+  const { data: emp } = await admin.from("employees").select("auth_user_id").eq("id", employeeId).maybeSingle();
+  if (emp?.auth_user_id) return emp.auth_user_id as string;
+  const { data: acct } = await admin
+    .from("accounts")
+    .select("auth_user_id")
+    .eq("employee_id", employeeId)
+    .eq("account_type", "staff")
+    .maybeSingle();
+  if (!acct?.auth_user_id) throw new Error("That employee has no linked auth user.");
+  return acct.auth_user_id as string;
+}
+
 function documentRecipientInput(args: Record<string, unknown>): DocumentSendRecipientInput | null {
   const idsRaw = args.recipient_client_ids;
   const clientIds = Array.isArray(idsRaw)
@@ -1884,6 +1939,250 @@ export const officeTools: LiveTool[] = [
     },
   },
   {
+    name: "app_notification_screens_save",
+    description:
+      "Create or update a couple-app notification custom screen (heading, HTML body, buttons, DJ booking embed or custom HTML). Does not send a notification.",
+    scopes: ["write.settings"],
+    confirm: false,
+    inputSchema: obj({
+      screen_id: UUID,
+      name: { type: "string", minLength: 1 },
+      heading: { type: "string" },
+      body_html: { type: "string" },
+      buttons_json: { type: "string" },
+      embed_source: { type: "string", enum: ["none", "dj_booking_embed", "custom_html"] },
+      custom_embed_html: { type: "string" },
+      is_active: { type: "boolean" },
+    }, ["name"]),
+    async execute(args, ctx) {
+      const admin = adminOf(ctx);
+      let buttons: unknown = [];
+      if (s(args, "buttons_json")) {
+        try {
+          buttons = JSON.parse(s(args, "buttons_json")!);
+        } catch {
+          throw new Error("buttons_json must be valid JSON.");
+        }
+      }
+      const row = {
+        name: s(args, "name")!,
+        heading: s(args, "heading") ?? s(args, "name")!,
+        body_html: s(args, "body_html") ?? "",
+        buttons,
+        embed_source: s(args, "embed_source") ?? "none",
+        custom_embed_html: s(args, "custom_embed_html"),
+        is_active: args.is_active !== false,
+        updated_at: new Date().toISOString(),
+      };
+      const screenId = s(args, "screen_id");
+      if (screenId) {
+        const { error } = await admin.from("app_notification_screens").update(row).eq("id", screenId);
+        if (error) throw new Error(error.message);
+        return { ok: true, screen_id: screenId };
+      }
+      const { data, error } = await admin.from("app_notification_screens").insert(row).select("id").single();
+      if (error) throw new Error(error.message);
+      return { ok: true, screen_id: data.id };
+    },
+  },
+  {
+    name: "app_notification_templates_save",
+    description:
+      "Create or update a couple-app notification template (title, body, audience, trigger, tap target). Approval is required because later scheduled/helper sends use this copy. Does not send now.",
+    scopes: ["write.settings"],
+    confirm: true,
+    inputSchema: obj({
+      template_id: UUID,
+      name: { type: "string", minLength: 1 },
+      title: { type: "string" },
+      body: { type: "string" },
+      is_active: { type: "boolean" },
+      audience: { type: "string", enum: ["hosts", "hosts_and_guests", "guests"] },
+      trigger_type: { type: "string", enum: ["schedule", "status_change", "helper"] },
+      schedule_days: { type: "number" },
+      schedule_direction: { type: "string", enum: ["before", "after"] },
+      schedule_anchor: { type: "string" },
+      schedule_send_time: { type: "string" },
+      tap_action: { type: "string", enum: ["tab", "screen", "none"] },
+      tap_tab: { type: "string" },
+      tap_screen_id: UUID,
+      show_as_popup: { type: "boolean" },
+      send_push: { type: "boolean" },
+      allow_demo_mode: { type: "boolean" },
+    }, ["name"]),
+    async execute(args, ctx) {
+      const admin = adminOf(ctx);
+      const row: Record<string, unknown> = {
+        name: s(args, "name")!,
+        updated_at: new Date().toISOString(),
+      };
+      for (const key of [
+        "title",
+        "body",
+        "audience",
+        "trigger_type",
+        "schedule_direction",
+        "schedule_anchor",
+        "schedule_send_time",
+        "tap_action",
+        "tap_tab",
+        "tap_screen_id",
+      ]) {
+        if (key in args) row[key] = args[key];
+      }
+      for (const key of ["is_active", "show_as_popup", "send_push", "allow_demo_mode"]) {
+        if (key in args) row[key] = args[key] === true;
+      }
+      if ("schedule_days" in args) row.schedule_days = n(args, "schedule_days");
+      const templateId = s(args, "template_id");
+      if (templateId) {
+        const { error } = await admin.from("app_notification_templates").update(row).eq("id", templateId);
+        if (error) throw new Error(error.message);
+        return { ok: true, template_id: templateId };
+      }
+      const { data, error } = await admin
+        .from("app_notification_templates")
+        .insert({ ...row, title: row.title ?? row.name, is_active: row.is_active === true })
+        .select("id")
+        .single();
+      if (error) throw new Error(error.message);
+      return { ok: true, template_id: data.id };
+    },
+  },
+  {
+    name: "app_notifications_manual_preview",
+    description:
+      "Preview recipients for a manual couple-app notification (all token holders, selected events, individuals, or filters). Read-only — does not queue or send.",
+    scopes: ["read.settings"],
+    confirm: false,
+    inputSchema: obj({
+      title: { type: "string", minLength: 1 },
+      body: { type: "string" },
+      tap_action: { type: "string", enum: ["tab", "screen", "none"] },
+      tap_tab: { type: "string" },
+      tap_screen_id: UUID,
+      send_push: { type: "boolean" },
+      show_as_popup: { type: "boolean" },
+      audience_mode: { type: "string", enum: ["all", "events", "users", "filter", "test_to_me"] },
+      event_ids: { type: "array", items: UUID },
+      auth_user_ids: { type: "array", items: UUID },
+      membership: { type: "string", enum: ["hosts", "hosts_and_guests", "guests"] },
+      event_date_from: { type: "string" },
+      event_date_to: { type: "string" },
+      status_ids: { type: "array", items: UUID },
+      include_cancelled_archived: { type: "boolean" },
+    }, ["title", "audience_mode"]),
+    async execute(args, ctx) {
+      const { previewManualAppNotification } = await import("@/lib/appNotifications");
+      const payload = manualPayloadFromArgs(args);
+      const audience = manualAudienceFromArgs(args);
+      const preview = await previewManualAppNotification(adminOf(ctx), payload, audience);
+      return {
+        title: preview.title,
+        body: preview.body,
+        recipient_count: preview.recipient_count,
+        sample_names: preview.sample_names,
+        skipped_opt_out: preview.skipped_opt_out,
+        recipients: preview.recipients.slice(0, 50),
+      };
+    },
+  },
+  {
+    name: "app_notifications_manual_send",
+    description:
+      "Queue a manual couple-app notification to a chosen audience (all users, events, individuals, or filters) and drain the Expo outbox. Always requires human approval in Agent Access — even for trusted tokens. Pass confirm:true after previewing recipients.",
+    scopes: ["write.settings"],
+    confirm: true,
+    inputSchema: obj({
+      title: { type: "string", minLength: 1 },
+      body: { type: "string" },
+      tap_action: { type: "string", enum: ["tab", "screen", "none"] },
+      tap_tab: { type: "string" },
+      tap_screen_id: UUID,
+      send_push: { type: "boolean" },
+      show_as_popup: { type: "boolean" },
+      audience_mode: { type: "string", enum: ["all", "events", "users", "filter"] },
+      event_ids: { type: "array", items: UUID },
+      auth_user_ids: { type: "array", items: UUID },
+      membership: { type: "string", enum: ["hosts", "hosts_and_guests", "guests"] },
+      event_date_from: { type: "string" },
+      event_date_to: { type: "string" },
+      status_ids: { type: "array", items: UUID },
+      include_cancelled_archived: { type: "boolean" },
+      confirm: { type: "boolean" },
+    }, ["title", "audience_mode", "confirm"]),
+    async preview(args, ctx) {
+      if (args.confirm !== true) throw new Error("Set confirm:true after reviewing the recipient preview.");
+      const { previewManualAppNotification } = await import("@/lib/appNotifications");
+      const preview = await previewManualAppNotification(adminOf(ctx), manualPayloadFromArgs(args), manualAudienceFromArgs(args));
+      return {
+        title: preview.title,
+        body: preview.body,
+        audience_mode: s(args, "audience_mode"),
+        recipient_count: preview.recipient_count,
+        sample_names: preview.sample_names,
+        skipped_opt_out: preview.skipped_opt_out,
+        would_queue: preview.recipient_count > 0,
+      };
+    },
+    async execute(args, ctx) {
+      if (args.confirm !== true) throw new Error("Set confirm:true after reviewing the recipient preview.");
+      const { queueManualAppNotification } = await import("@/lib/appNotifications");
+      return queueManualAppNotification(adminOf(ctx), manualPayloadFromArgs(args), manualAudienceFromArgs(args), {
+        sentByAuthUserId: null,
+        source: "mcp",
+        drain: true,
+      });
+    },
+  },
+  {
+    name: "app_notifications_send_test",
+    description:
+      "Queue a couple-app test notification to one staff user's device tokens (by auth_user_id or employee_id) and drain the Expo outbox. Confirm required. Use this to reach Drew's own devices without event membership.",
+    scopes: ["write.settings"],
+    confirm: true,
+    inputSchema: obj({
+      title: { type: "string", minLength: 1 },
+      body: { type: "string" },
+      tap_action: { type: "string", enum: ["tab", "screen", "none"] },
+      tap_tab: { type: "string" },
+      tap_screen_id: UUID,
+      send_push: { type: "boolean" },
+      show_as_popup: { type: "boolean" },
+      auth_user_id: UUID,
+      employee_id: UUID,
+      confirm: { type: "boolean" },
+    }, ["title", "confirm"]),
+    async preview(args, ctx) {
+      if (args.confirm !== true) throw new Error("Set confirm:true after reviewing the test target.");
+      const admin = adminOf(ctx);
+      const authUserId = await resolveStaffAuthUserId(admin, args);
+      const { previewManualAppNotification } = await import("@/lib/appNotifications");
+      const preview = await previewManualAppNotification(admin, manualPayloadFromArgs(args), {
+        mode: "test_to_me",
+        authUserIds: [authUserId],
+      });
+      return {
+        auth_user_id: authUserId,
+        title: preview.title,
+        body: preview.body,
+        recipient_count: preview.recipient_count,
+        sample_names: preview.sample_names,
+      };
+    },
+    async execute(args, ctx) {
+      if (args.confirm !== true) throw new Error("Set confirm:true after reviewing the test target.");
+      const admin = adminOf(ctx);
+      const authUserId = await resolveStaffAuthUserId(admin, args);
+      const { queueAppNotificationTestToUser } = await import("@/lib/appNotifications");
+      return queueAppNotificationTestToUser(admin, manualPayloadFromArgs(args), authUserId, {
+        sentByAuthUserId: authUserId,
+        source: "mcp",
+        drain: true,
+      });
+    },
+  },
+  {
     name: "comms_send_email_template",
     description:
       "Send one email template for an event. Database merge tags are filled first, then the outbox fills quote, payment-plan, and sign-link tags and may attach a document. E-sign / Booking Agreement attaches need comms.contract. PDF attaches of receipts (or other non-contract docs) only need comms.email.",
@@ -2175,6 +2474,9 @@ const READ_ONLY_TOOLS = new Set([
   "helpers_list",
   "helpers_preview",
   "email_templates_list",
+  "app_notifications_list",
+  "app_notifications_preview",
+  "app_notifications_manual_preview",
   "inbox_list",
   "inbox_get",
   "settings_overview",

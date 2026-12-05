@@ -32,6 +32,8 @@ export const ALWAYS_HUMAN_APPROVAL_TOOLS = [
   "assistant_article_status",
   "timeclock_delete_punch",
   "timeclock_mark_unpaid",
+  /** Couple-app broadcasts can hit every device — never auto-approve for trusted tokens. */
+  "app_notifications_manual_send",
 ] as const;
 
 const ALWAYS_HUMAN = new Set<string>(ALWAYS_HUMAN_APPROVAL_TOOLS);

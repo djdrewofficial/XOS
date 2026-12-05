@@ -105,6 +105,13 @@ Expo message `data`:
 
 Optional table `app_notification_prefs` (`push_enabled`, `popup_enabled`). Missing row = both enabled.
 
+## Manual admin sends
+
+Staff can compose freeform notifications under **Settings → App Notifications → Send notification**. Audience modes: all active token holders, selected events, date/status filters, individuals, or “send test to me”. Rows queue into `app_notification_log` (nullable `event_id` for global/test sends) with `source` = `manual` / `mcp` / `staff_test` and optional `sent_by_auth_user_id`. Global messages (`event_id` null) are included when the app lists messages for any event.
+
+Custom screens may be fetched without `eventId` (company DJ defaults); with `eventId`, per-event DJ merge tags still apply.
+
 ## Migration
 
-`00242_app_push_notifications.sql` (PR #95 took `00240`; PR #96 playlist moments takes `00241`).
+`00242_app_push_notifications.sql` (tables + scheduled path).  
+`00254_app_notification_manual_send.sql` (nullable `event_id`, `user` audience role, broadcasts audit, sender/source columns).
