@@ -7,6 +7,7 @@ import {
   applyDjMergeTags,
   applyManualNotifPrefs,
   appNotifTargetDate,
+  decideAppNotifScreenAccess,
   deepLinkForMessage,
   deepLinkForScreen,
   deepLinkForTab,
@@ -14,6 +15,7 @@ import {
   eventMatchesDateStatusFilter,
   filterEventsForManualAudience,
   originsFromHtml,
+  parseScreenDeepLink,
   pickPrimaryDjRow,
   recipientsFromAuthUsers,
   recipientsFromEventMembers,
@@ -48,6 +50,16 @@ describe("appNotificationsLogic", () => {
     assert.equal(deepLinkForMessage("abc"), `${CLIENT_APP_SCHEME}://message/abc`);
     assert.equal(deepLinkForScreen("scr"), `${CLIENT_APP_SCHEME}://screen/scr`);
     assert.equal(deepLinkForTab("planning"), `${CLIENT_APP_SCHEME}://tab/planning`);
+  });
+
+  it("encodes context id on screen deep links for build 34 and parses them back", () => {
+    const screenId = "2c13e531-fe4f-4a38-a6fd-fc43a869572b";
+    const messageId = "9fdbd114-33e2-4ec5-b5ce-9d760686af68";
+    const link = deepLinkForScreen(screenId, messageId);
+    assert.equal(link, `${CLIENT_APP_SCHEME}://screen/${screenId}?eventId=${messageId}`);
+    assert.deepEqual(parseScreenDeepLink(link), { screenId, contextId: messageId });
+    assert.deepEqual(parseScreenDeepLink(deepLinkForScreen(screenId)), { screenId, contextId: null });
+    assert.equal(parseScreenDeepLink("https://example.com/nope"), null);
   });
 
   it("resolves DJ merge tags and strips embed unless allowed", () => {
@@ -228,6 +240,102 @@ describe("manual audience recipient resolution", () => {
   });
 });
 
+describe("null-event screen tap authorization (build 34 compat)", () => {
+  const screenId = "2c13e531-fe4f-4a38-a6fd-fc43a869572b";
+  const messageId = "9fdbd114-33e2-4ec5-b5ce-9d760686af68";
+
+  it("allows a message-id stuffed into eventId= when the caller owns that row", () => {
+    const decision = decideAppNotifScreenAccess({
+      screenId,
+      contextId: messageId,
+      callerIsStaff: true,
+      contextAsMessage: {
+        screenId,
+        eventId: null,
+        sentByAuthUserId: null,
+        messageId,
+      },
+      eventRole: null,
+      ownedForScreen: null,
+    });
+    assert.equal(decision.ok, true);
+    if (decision.ok) {
+      assert.equal(decision.eventId, null);
+      assert.equal(decision.messageId, messageId);
+    }
+  });
+
+  it("rejects a message-id that points at a different screen", () => {
+    const decision = decideAppNotifScreenAccess({
+      screenId,
+      contextId: messageId,
+      callerIsStaff: true,
+      contextAsMessage: {
+        screenId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        eventId: null,
+        sentByAuthUserId: null,
+        messageId,
+      },
+      eventRole: null,
+      ownedForScreen: null,
+    });
+    assert.equal(decision.ok, false);
+  });
+
+  it("allows a real event membership and keeps that event id for DJ resolution", () => {
+    const eventId = "32e79b00-bfa5-4cc1-ae4d-488b0a2fab87";
+    const decision = decideAppNotifScreenAccess({
+      screenId,
+      contextId: eventId,
+      callerIsStaff: false,
+      contextAsMessage: null,
+      eventRole: "host",
+      ownedForScreen: { messageId, eventId, sentByAuthUserId: "sender" },
+    });
+    assert.equal(decision.ok, true);
+    if (decision.ok) {
+      assert.equal(decision.eventId, eventId);
+      assert.equal(decision.sentByAuthUserId, "sender");
+    }
+  });
+
+  it("allows staff with no context to preview; couples need an owned message", () => {
+    assert.equal(
+      decideAppNotifScreenAccess({
+        screenId,
+        contextId: null,
+        callerIsStaff: true,
+        contextAsMessage: null,
+        eventRole: null,
+        ownedForScreen: null,
+      }).ok,
+      true,
+    );
+    assert.equal(
+      decideAppNotifScreenAccess({
+        screenId,
+        contextId: null,
+        callerIsStaff: false,
+        contextAsMessage: null,
+        eventRole: null,
+        ownedForScreen: null,
+      }).ok,
+      false,
+    );
+    assert.equal(
+      decideAppNotifScreenAccess({
+        screenId,
+        contextId: null,
+        callerIsStaff: false,
+        contextAsMessage: null,
+        eventRole: null,
+        ownedForScreen: { messageId, eventId: null, sentByAuthUserId: null },
+      }).ok,
+      true,
+    );
+  });
+});
+
 describe("app push notifications migration + wiring", () => {
   it("claims migration 00242 (after PR 95's 00240 and PR 96's 00241)", () => {
     const sql = read("supabase/migrations/00242_app_push_notifications.sql");
@@ -261,6 +369,16 @@ describe("app push notifications migration + wiring", () => {
     assert.ok(read("src/app/api/mobile/app-notifications/screens/[screenId]/route.ts").includes("sandboxed"));
     assert.ok(read("src/lib/appNotifications.ts").includes("webview_sandbox"));
     assert.ok(read("src/app/api/mobile/app-notifications/messages/[id]/route.ts").includes("markAppNotification"));
+  });
+
+  it("authorizes null-event screen taps via message ownership and resolves viewer/sender DJ", () => {
+    const route = read("src/app/api/mobile/app-notifications/screens/[screenId]/route.ts");
+    assert.match(route, /authorizeAppNotifScreenAccess/);
+    assert.match(route, /viewerAuthUserId:\s*caller\.userId/);
+    const lib = read("src/lib/appNotifications.ts");
+    assert.match(lib, /resolveDjFromAuthUser/);
+    assert.match(lib, /deepLinkForScreen\(payload\.tap_screen_id, r\.eventId \?\? id\)/);
+    assert.match(lib, /decideAppNotifScreenAccess/);
   });
 
   it("documents MCP list/preview/send and manual tools", () => {

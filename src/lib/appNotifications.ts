@@ -19,7 +19,9 @@ import {
   deepLinkForMessage,
   deepLinkForScreen,
   deepLinkForTab,
+  decideAppNotifScreenAccess,
   originsFromHtml,
+  parseScreenDeepLink,
   pickPrimaryDjRow,
   renderManualTextWithoutEvent,
   resolveManualAudienceFromFacts,
@@ -47,6 +49,7 @@ export {
   deepLinkForMessage,
   deepLinkForScreen,
   deepLinkForTab,
+  parseScreenDeepLink,
   renderManualTextWithoutEvent,
   resolveManualAudienceFromFacts,
   shouldSendAppNotifications,
@@ -305,13 +308,107 @@ async function resolveCompanyDjDefaults(admin: SupabaseClient): Promise<PrimaryD
   };
 }
 
-/** Resolve a custom screen with optional event context (company defaults when none). */
+/** Resolve DJ booking fields from an employee id (manual/test screens with no event DJ). */
+export async function resolveDjFromEmployee(
+  admin: SupabaseClient,
+  employeeId: string | null | undefined,
+): Promise<PrimaryDj | null> {
+  if (!employeeId) return null;
+  const [{ data: emp }, company] = await Promise.all([
+    admin
+      .from("employees")
+      .select("id, first_name, last_name, stage_name, booking_url, planning_meeting_url, booking_embed_html")
+      .eq("id", employeeId)
+      .maybeSingle(),
+    resolveCompanyDjDefaults(admin),
+  ]);
+  if (!emp) return null;
+  const name =
+    (emp.stage_name && String(emp.stage_name).trim()) ||
+    [emp.first_name, emp.last_name].filter(Boolean).join(" ").trim() ||
+    company.name;
+  return {
+    employeeId: emp.id as string,
+    name,
+    bookingUrl:
+      (emp.booking_url && String(emp.booking_url).trim()) ||
+      (emp.planning_meeting_url && String(emp.planning_meeting_url).trim()) ||
+      company.bookingUrl,
+    bookingEmbedHtml:
+      (emp.booking_embed_html && String(emp.booking_embed_html).trim()) || company.bookingEmbedHtml,
+  };
+}
+
+/** Resolve DJ from a staff auth user (sender or the viewer testing on their own device). */
+export async function resolveDjFromAuthUser(
+  admin: SupabaseClient,
+  authUserId: string | null | undefined,
+): Promise<PrimaryDj | null> {
+  if (!authUserId) return null;
+  const { data: emp } = await admin.from("employees").select("id").eq("auth_user_id", authUserId).maybeSingle();
+  if (emp?.id) return resolveDjFromEmployee(admin, emp.id as string);
+  const { data: acct } = await admin
+    .from("accounts")
+    .select("employee_id")
+    .eq("auth_user_id", authUserId)
+    .eq("account_type", "staff")
+    .maybeSingle();
+  return resolveDjFromEmployee(admin, acct?.employee_id as string | null);
+}
+
+export type ResolveScreenOpts = {
+  /** Prefer this event's primary DJ when set. */
+  eventId?: string | null;
+  /** Manual send: auth user who queued the notification. */
+  sentByAuthUserId?: string | null;
+  /** Viewer auth user — used so staff test-to-me resolves their own booking embed. */
+  viewerAuthUserId?: string | null;
+  /** Explicit employee override (future screen field / MCP). */
+  employeeId?: string | null;
+};
+
+/**
+ * Resolve a custom screen with optional event context.
+ * DJ embed fallback when there is no event DJ: explicit employee → sender → viewer → company defaults.
+ */
 export async function resolveScreenOptionalEvent(
   admin: SupabaseClient,
   screenId: string,
-  eventId: string | null,
+  eventIdOrOpts: string | null | ResolveScreenOpts,
 ): Promise<ResolvedScreen | null> {
-  if (eventId) return resolveScreenForEvent(admin, screenId, eventId);
+  const opts: ResolveScreenOpts =
+    typeof eventIdOrOpts === "string" || eventIdOrOpts === null
+      ? { eventId: eventIdOrOpts }
+      : eventIdOrOpts;
+
+  if (opts.eventId) {
+    // Still allow sender/viewer embed to win when the event has no DJ embed.
+    const fromEvent = await resolveScreenForEvent(admin, screenId, opts.eventId);
+    if (fromEvent?.embed_html) return fromEvent;
+    // Fall through to enrich empty embeds from sender/viewer when event DJ had none.
+    if (fromEvent && !fromEvent.embed_html) {
+      const fallbackDj =
+        (await resolveDjFromEmployee(admin, opts.employeeId)) ||
+        (await resolveDjFromAuthUser(admin, opts.sentByAuthUserId)) ||
+        (await resolveDjFromAuthUser(admin, opts.viewerAuthUserId));
+      if (fallbackDj?.bookingEmbedHtml) {
+        return {
+          ...fromEvent,
+          embed_html: fallbackDj.bookingEmbedHtml,
+          dj: {
+            name: fromEvent.dj.name || fallbackDj.name,
+            booking_url: fromEvent.dj.booking_url || fallbackDj.bookingUrl,
+          },
+          render: {
+            ...fromEvent.render,
+            allowed_origins: originsFromHtml(fallbackDj.bookingEmbedHtml),
+          },
+        };
+      }
+      return fromEvent;
+    }
+    if (fromEvent) return fromEvent;
+  }
 
   const { data: screen } = await admin
     .from("app_notification_screens")
@@ -320,7 +417,12 @@ export async function resolveScreenOptionalEvent(
     .maybeSingle();
   if (!screen || !screen.is_active) return null;
 
-  const dj = await resolveCompanyDjDefaults(admin);
+  const dj =
+    (await resolveDjFromEmployee(admin, opts.employeeId)) ||
+    (await resolveDjFromAuthUser(admin, opts.sentByAuthUserId)) ||
+    (await resolveDjFromAuthUser(admin, opts.viewerAuthUserId)) ||
+    (await resolveCompanyDjDefaults(admin));
+
   const heading = renderManualTextWithoutEvent(screen.heading ?? "", dj);
   const body_html = renderManualTextWithoutEvent(screen.body_html ?? "", dj);
 
@@ -348,6 +450,86 @@ export async function resolveScreenOptionalEvent(
       open_links: "external",
     },
   };
+}
+
+/**
+ * Authorize a couple-app screen fetch.
+ * `contextId` is the client's `eventId` query param — build 34 always sends one.
+ * It may be a real event id OR (for null-event manual sends) the message log id
+ * encoded into the deep link as `?eventId=<messageId>`.
+ */
+export async function authorizeAppNotifScreenAccess(
+  admin: SupabaseClient,
+  opts: {
+    screenId: string;
+    callerUserId: string;
+    callerAccountType: "staff" | "client" | "event_guest";
+    contextId: string | null;
+    resolveEventRole: (
+      userId: string,
+      accountType: "staff" | "client" | "event_guest",
+      eventId: string,
+    ) => Promise<"staff" | "host" | "guest" | null>;
+  },
+): Promise<
+  | { ok: true; eventId: string | null; sentByAuthUserId: string | null; messageId: string | null }
+  | { ok: false; status: 403 | 404; error: string }
+> {
+  const { screenId, callerUserId, callerAccountType, contextId } = opts;
+
+  let contextAsMessage: {
+    screenId: string | null;
+    eventId: string | null;
+    sentByAuthUserId: string | null;
+    messageId: string;
+  } | null = null;
+  let eventRole: "staff" | "host" | "guest" | null = null;
+
+  if (contextId) {
+    // Build 34 compat: null-event deep links put the message log id in eventId=.
+    const { data: asMessage } = await admin
+      .from("app_notification_log")
+      .select("id, screen_id, event_id, auth_user_id, sent_by_auth_user_id, status")
+      .eq("id", contextId)
+      .maybeSingle();
+    if (asMessage && asMessage.auth_user_id === callerUserId) {
+      contextAsMessage = {
+        screenId: (asMessage.screen_id as string | null) ?? null,
+        eventId: (asMessage.event_id as string | null) ?? null,
+        sentByAuthUserId: (asMessage.sent_by_auth_user_id as string | null) ?? null,
+        messageId: asMessage.id as string,
+      };
+    } else {
+      eventRole = await opts.resolveEventRole(callerUserId, callerAccountType, contextId);
+    }
+  }
+
+  const { data: owned } = await admin
+    .from("app_notification_log")
+    .select("id, event_id, sent_by_auth_user_id")
+    .eq("auth_user_id", callerUserId)
+    .eq("screen_id", screenId)
+    .in("status", ["queued", "sent", "opened"])
+    .order("queued_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  const decision = decideAppNotifScreenAccess({
+    screenId,
+    contextId,
+    callerIsStaff: callerAccountType === "staff",
+    contextAsMessage,
+    eventRole,
+    ownedForScreen: owned
+      ? {
+          messageId: owned.id as string,
+          eventId: (owned.event_id as string | null) ?? null,
+          sentByAuthUserId: (owned.sent_by_auth_user_id as string | null) ?? null,
+        }
+      : null,
+  });
+  if (!decision.ok) return { ok: false, status: 403, error: "You don't have access to that." };
+  return decision;
 }
 
 async function loadDisplayNames(admin: SupabaseClient, authUserIds: string[]): Promise<Map<string, string>> {
@@ -595,7 +777,7 @@ async function queueForRecipients(
     const id = crypto.randomUUID();
     const deep_link =
       opts.template.tap_action === "screen" && opts.template.tap_screen_id
-        ? deepLinkForScreen(opts.template.tap_screen_id)
+        ? deepLinkForScreen(opts.template.tap_screen_id, opts.eventId)
         : opts.template.tap_action === "tab" && opts.template.tap_tab
           ? deepLinkForTab(opts.template.tap_tab)
           : deepLinkForMessage(id);
@@ -1167,9 +1349,11 @@ export async function queueManualAppNotification(
     const title = await renderManualCopy(admin, payload.title, r.eventId, djCache, companyDj);
     const body = await renderManualCopy(admin, payload.body, r.eventId, djCache, companyDj);
     const id = crypto.randomUUID();
+    // Prefer real event id; for null-event manual/test sends encode the message id
+    // as ?eventId= so xpress-client build 34 still fetches the screen.
     const deep_link =
       payload.tap_action === "screen" && payload.tap_screen_id
-        ? deepLinkForScreen(payload.tap_screen_id)
+        ? deepLinkForScreen(payload.tap_screen_id, r.eventId ?? id)
         : payload.tap_action === "tab" && payload.tap_tab
           ? deepLinkForTab(payload.tap_tab)
           : deepLinkForMessage(id);

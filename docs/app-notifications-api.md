@@ -57,6 +57,13 @@ Caller must be host, guest, or staff on the event.
 
 `GET /api/mobile/app-notifications/screens/<screenId>?eventId=<uuid>`
 
+`eventId` is optional on the server. **xpress-client build 34 requires it** before it will call this route. For manual/test notifications with no event, XOS encodes the **message log id** in that query param (`xpressclient://screen/<screenId>?eventId=<messageId>`). The API accepts either:
+
+1. A real event the caller is host/guest/staff on, or
+2. A message log id the caller owns (null-event / staff test path).
+
+DJ booking embed resolution when there is no event DJ: sender employee → viewer employee (staff test-to-me) → company defaults.
+
 ```json
 {
   "screen": {
@@ -109,7 +116,7 @@ Optional table `app_notification_prefs` (`push_enabled`, `popup_enabled`). Missi
 
 Staff can compose freeform notifications under **Settings → App Notifications → Send notification**. Audience modes: all active token holders, selected events, date/status filters, individuals, or “send test to me”. Rows queue into `app_notification_log` (nullable `event_id` for global/test sends) with `source` = `manual` / `mcp` / `staff_test` and optional `sent_by_auth_user_id`. Global messages (`event_id` null) are included when the app lists messages for any event.
 
-Custom screens may be fetched without `eventId` (company DJ defaults); with `eventId`, per-event DJ merge tags still apply.
+Screen deep links for null-event sends look like `xpressclient://screen/<screenId>?eventId=<messageId>` so build 34 still fetches. Newer clients may omit `eventId` when the user owns a message for that screen.
 
 ## Migration
 
