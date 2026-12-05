@@ -14,6 +14,7 @@ import {
   dedupeKeyFor,
   eventMatchesDateStatusFilter,
   filterEventsForManualAudience,
+  allowedOriginsForScreen,
   originsFromHtml,
   parseScreenDeepLink,
   pickPrimaryDjRow,
@@ -25,7 +26,7 @@ import {
   shouldSendAppNotifications,
   stripUnresolvedMergeTags,
 } from "@/lib/appNotificationsLogic";
-import { CLIENT_APP_SCHEME } from "@/lib/clientApp";
+import { CLIENT_APP_SCHEME, CLIENT_WEBVIEW_BASE_ORIGIN } from "@/lib/clientApp";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const read = (path: string) => readFileSync(join(root, path), "utf8");
@@ -84,6 +85,17 @@ describe("appNotificationsLogic", () => {
     const origins = originsFromHtml(html);
     assert.ok(origins.includes("https://api.leadconnectorhq.com"));
     assert.ok(origins.includes("https://cdn.example.com"));
+  });
+
+  it("always allowlists the couple-app WebView base origin (build 34 Safari fix)", () => {
+    assert.deepEqual(allowedOriginsForScreen(null), [CLIENT_WEBVIEW_BASE_ORIGIN]);
+    assert.deepEqual(allowedOriginsForScreen(""), [CLIENT_WEBVIEW_BASE_ORIGIN]);
+    const withEmbed = allowedOriginsForScreen(
+      `<iframe src="https://api.leadconnectorhq.com/widget/book"></iframe>`,
+    );
+    assert.ok(withEmbed.includes(CLIENT_WEBVIEW_BASE_ORIGIN));
+    assert.ok(withEmbed.includes("https://api.leadconnectorhq.com"));
+    assert.equal(CLIENT_WEBVIEW_BASE_ORIGIN, "https://xos.xpressdjs.com");
   });
 
   it("builds stable dedupe keys", () => {
@@ -379,6 +391,22 @@ describe("app push notifications migration + wiring", () => {
     assert.match(lib, /resolveDjFromAuthUser/);
     assert.match(lib, /deepLinkForScreen\(payload\.tap_screen_id, r\.eventId \?\? id\)/);
     assert.match(lib, /decideAppNotifScreenAccess/);
+  });
+
+  it("keeps scheme deep links for Expo data and always allowlists the WebView base origin", () => {
+    const lib = read("src/lib/appNotifications.ts");
+    assert.match(lib, /allowedOriginsForScreen/);
+    assert.match(lib, /deepLink:\s*row\.deep_link/);
+    assert.match(lib, /screenId:\s*row\.screen_id/);
+    assert.match(lib, /eventId:\s*row\.event_id/);
+    assert.doesNotMatch(lib, /data:\s*\{[^}]*url:\s*['"]https:\/\//);
+    const logic = read("src/lib/appNotificationsLogic.ts");
+    assert.match(logic, /CLIENT_WEBVIEW_BASE_ORIGIN/);
+    const clientApp = read("src/lib/clientApp.ts");
+    assert.match(clientApp, /CLIENT_WEBVIEW_BASE_ORIGIN\s*=\s*"https:\/\/xos\.xpressdjs\.com"/);
+    const docs = read("docs/app-notifications-api.md");
+    assert.match(docs, /xos\.xpressdjs\.com/);
+    assert.match(docs, /allowed_origins/);
   });
 
   it("documents MCP list/preview/send and manual tools", () => {

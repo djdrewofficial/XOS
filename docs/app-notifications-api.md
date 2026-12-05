@@ -76,7 +76,7 @@ DJ booking embed resolution when there is no event DJ: sender employee → viewe
     "dj": { "name": "…", "booking_url": "…" },
     "render": {
       "mode": "webview_sandbox",
-      "allowed_origins": ["https://…"],
+      "allowed_origins": ["https://xos.xpressdjs.com", "https://…"],
       "open_links": "external"
     }
   },
@@ -91,6 +91,8 @@ DJ booking embed resolution when there is no event DJ: sender employee → viewe
 
 **Rendering:** load `embed_html` only in a sandboxed WebView. Restrict navigation to `render.allowed_origins`. Open `<a>` / unexpected navigations in an external or in-app browser. Never evaluate staff HTML in the React Native JS thread.
 
+`allowed_origins` **always** includes `https://xos.xpressdjs.com` (the couple-app WebView `baseUrl` in build 34+) plus any https origins scraped from `embed_html`. Omitting the base origin makes build 34 treat the initial HTML load as an external navigation and open Safari.
+
 ## Mark opened / dismissed
 
 `POST /api/mobile/app-notifications/messages/<id>`
@@ -102,11 +104,18 @@ or `{ "action": "dismissed" }` → `{ "ok": true }`
 
 ## Push payload
 
-Expo message `data`:
+Expo message `data` (scheme URL only — never an `https://` launch URL; build 34 would open that in Safari):
 
 ```json
-{ "deepLink": "xpressclient://message/<id>", "messageId": "<id>" }
+{
+  "deepLink": "xpressclient://screen/<screenId>?eventId=<messageOrEventId>",
+  "messageId": "<id>",
+  "screenId": "<screenId>|null",
+  "eventId": "<eventId>|null"
+}
 ```
+
+Build 34’s tap handler only reads `deepLink` + `messageId`. Keep `?eventId=` on screen deep links for null-event / staff tests so that client can route/fetch. `screenId` / `eventId` are for newer clients.
 
 ## Preferences
 

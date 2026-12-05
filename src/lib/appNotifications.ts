@@ -20,7 +20,7 @@ import {
   deepLinkForScreen,
   deepLinkForTab,
   decideAppNotifScreenAccess,
-  originsFromHtml,
+  allowedOriginsForScreen,
   parseScreenDeepLink,
   pickPrimaryDjRow,
   renderManualTextWithoutEvent,
@@ -43,6 +43,7 @@ import {
 
 export {
   APP_NOTIF_TABS,
+  allowedOriginsForScreen,
   applyDjMergeTags,
   applyManualNotifPrefs,
   appNotifTargetDate,
@@ -248,7 +249,7 @@ export async function resolveScreenForEvent(
     dj: { name: dj.name, booking_url: dj.bookingUrl },
     render: {
       mode: "webview_sandbox",
-      allowed_origins: embed_html ? originsFromHtml(embed_html) : [],
+      allowed_origins: allowedOriginsForScreen(embed_html),
       open_links: "external",
     },
   };
@@ -401,7 +402,7 @@ export async function resolveScreenOptionalEvent(
           },
           render: {
             ...fromEvent.render,
-            allowed_origins: originsFromHtml(fallbackDj.bookingEmbedHtml),
+            allowed_origins: allowedOriginsForScreen(fallbackDj.bookingEmbedHtml),
           },
         };
       }
@@ -446,7 +447,7 @@ export async function resolveScreenOptionalEvent(
     dj: { name: dj.name, booking_url: dj.bookingUrl },
     render: {
       mode: "webview_sandbox",
-      allowed_origins: embed_html ? originsFromHtml(embed_html) : [],
+      allowed_origins: allowedOriginsForScreen(embed_html),
       open_links: "external",
     },
   };
@@ -1003,7 +1004,7 @@ export async function processAppNotificationOutbox(
 ): Promise<{ sent: number; failed: number; error?: string }> {
   const { data: rows, error } = await admin
     .from("app_notification_log")
-    .select("id, auth_user_id, title, body, deep_link, send_push, show_as_popup, status")
+    .select("id, auth_user_id, title, body, deep_link, screen_id, event_id, send_push, show_as_popup, status")
     .eq("status", "queued")
     .order("queued_at", { ascending: true })
     .limit(limit);
@@ -1018,6 +1019,8 @@ export async function processAppNotificationOutbox(
     title: string;
     body: string;
     deep_link: string;
+    screen_id: string | null;
+    event_id: string | null;
     send_push: boolean;
     show_as_popup: boolean;
   }[]) {
@@ -1032,13 +1035,21 @@ export async function processAppNotificationOutbox(
           .map((t) => t.expo_push_token)
           .filter(Boolean);
         if (list.length) {
+          // deepLink stays the scheme URL (may carry ?eventId= for build 34).
+          // Extra fields help newer clients; never put an https URL here — build 34
+          // would open it in Safari via Linking / Universal Links.
           await sendExpoPush(
             list.map((to) => ({
               to,
               title: row.title,
               body: row.body,
               sound: "default",
-              data: { deepLink: row.deep_link, messageId: row.id },
+              data: {
+                deepLink: row.deep_link,
+                messageId: row.id,
+                screenId: row.screen_id,
+                eventId: row.event_id,
+              },
             })),
           );
         }
