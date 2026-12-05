@@ -616,7 +616,7 @@ function revalidateShiftPaths() {
 }
 
 /** Admin insert/update/soft-delete a punch (event assignment OR general staff_shift).
-    Reason required. Audited. Field staff cannot call this (requireOffice). */
+    Reason required. Audited. Field staff cannot call this (office-only gate). */
 export async function adminUpsertPunch(formData: FormData) {
   await requireModule("payroll", "edit", { mode: "throw" });
   const supabase = await createClient();
@@ -654,6 +654,7 @@ export async function adminUpsertPunch(formData: FormData) {
     await unlockStaffShiftOnPunchEdit(supabase, before.staff_shift_id as string | null);
     if (before.event_id) revalidateStaff(before.event_id as string);
     else revalidateShiftPaths();
+    revalidatePath("/time-clock");
     return;
   }
 
@@ -664,12 +665,24 @@ export async function adminUpsertPunch(formData: FormData) {
     const loc = locFromForm(formData);
     const punched_at = clean(formData.get("punched_at")) ?? before.punched_at;
     const punch_type = clean(formData.get("punch_type")) ?? before.punch_type;
-    const venue = before.event_id
-      ? await venueCoords(supabase, before.event_id as string)
+    const reassignEventStaffId = clean(formData.get("event_staff_id"));
+    const reassignStaffShiftId = clean(formData.get("staff_shift_id"));
+    const targetEventId =
+      reassignEventStaffId && reassignEventStaffId !== before.event_staff_id
+        ? (
+            await supabase
+              .from("event_staff")
+              .select("event_id")
+              .eq("id", reassignEventStaffId)
+              .maybeSingle()
+          ).data?.event_id as string | null
+        : (before.event_id as string | null);
+    const venue = targetEventId
+      ? await venueCoords(supabase, targetEventId)
       : { lat: null as number | null, lng: null as number | null };
     const distance_m =
       !loc.location_missing ? distanceMeters(loc.lat, loc.lng, venue.lat ?? before.venue_lat, venue.lng ?? before.venue_lng) : null;
-    const patch = {
+    const patch: Record<string, unknown> = {
       punch_type,
       punched_at,
       lat: loc.location_missing ? null : loc.lat,
@@ -682,7 +695,10 @@ export async function adminUpsertPunch(formData: FormData) {
       note: clean(formData.get("note")),
       source: "admin",
     };
+    if (reassignEventStaffId) patch.event_staff_id = reassignEventStaffId;
+    if (reassignStaffShiftId) patch.staff_shift_id = reassignStaffShiftId;
     // RPC sets edit reason and updates in one tx; audit trigger writes time_punch_edits.
+    // 00253 extends the RPC to accept event_staff_id / staff_shift_id reassignment.
     const { error } = await supabase.rpc("xos_time_punch_admin_update", {
       p_id: punchId,
       p_patch: patch,
@@ -691,8 +707,12 @@ export async function adminUpsertPunch(formData: FormData) {
     if (error) throw new Error(error.message);
     await unlockEventStaffOnPunchEdit(supabase, before.event_staff_id as string | null);
     await unlockStaffShiftOnPunchEdit(supabase, before.staff_shift_id as string | null);
-    if (before.event_id) revalidateStaff(before.event_id as string);
-    else revalidateShiftPaths();
+    if (reassignEventStaffId) await unlockEventStaffOnPunchEdit(supabase, reassignEventStaffId);
+    if (reassignStaffShiftId) await unlockStaffShiftOnPunchEdit(supabase, reassignStaffShiftId);
+    const eventIds = [before.event_id as string | null, targetEventId].filter(Boolean) as string[];
+    for (const eid of new Set(eventIds)) revalidateStaff(eid);
+    if (!eventIds.length) revalidateShiftPaths();
+    revalidatePath("/time-clock");
     return;
   }
 
@@ -743,6 +763,7 @@ export async function adminUpsertPunch(formData: FormData) {
     });
     await unlockStaffShiftOnPunchEdit(supabase, staffShiftId);
     revalidateShiftPaths();
+    revalidatePath("/time-clock");
     return;
   }
 
@@ -792,6 +813,262 @@ export async function adminUpsertPunch(formData: FormData) {
   });
   await unlockEventStaffOnPunchEdit(supabase, eventStaffId);
   revalidateStaff(row.event_id as string);
+  revalidatePath("/time-clock");
+}
+
+/**
+ * Close an open punch (admin Clock out). Reason required. Uses the same
+ * multi-event handoff fill as staff self-punch when closing an event assignment.
+ */
+export async function adminCloseOpenPunch(formData: FormData) {
+  await requireModule("payroll", "edit", { mode: "throw" });
+  const supabase = await createClient();
+  requireOffice(await getMe(supabase));
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) throw new Error("Not signed in.");
+  const editorId = await employeeIdForUser(supabase, user.id);
+  if (!editorId) throw new Error("Your login is not linked to an employee profile.");
+
+  const settings = await loadSettings(supabase);
+  const reason = clean(formData.get("reason"));
+  if ((settings?.admin_edit_requires_reason !== false) && !reason) {
+    throw new Error("A reason is required for punch edits.");
+  }
+
+  const employeeId = clean(formData.get("employee_id"));
+  if (!employeeId) throw new Error("Missing employee.");
+  const punched_at = clean(formData.get("punched_at")) ?? new Date().toISOString();
+
+  const punches = await loadOwnPunches(supabase, employeeId);
+  const openRef = findOpenPunch(punches);
+  if (!openRef) throw new Error("No open punch to close.");
+
+  if (openRef.kind === "shift") {
+    const fd = new FormData();
+    fd.set("action", "insert");
+    fd.set("staff_shift_id", openRef.staffShiftId);
+    fd.set("punch_type", "out");
+    fd.set("punched_at", punched_at);
+    fd.set("location_missing", "1");
+    fd.set("reason", reason ?? "admin close");
+    await adminUpsertPunch(fd);
+    return;
+  }
+
+  // Event open punch — fill handoffs then write final Out (same math as selfPunch).
+  const openAssignment = await loadAssignmentById(supabase, employeeId, false, openRef.eventStaffId);
+  if (!openAssignment) throw new Error("Open assignment not found.");
+  const realInAt = openPunchInAt(punches, openRef) ?? punched_at;
+  const allMine = await loadEmployeeAssignments(supabase, employeeId, false);
+  const today = nyToday();
+  const chainCandidates = allMine.filter(
+    (a) =>
+      a.eventStaffId === openAssignment.eventStaffId ||
+      a.eventDate === openAssignment.eventDate ||
+      a.eventDate === today,
+  );
+  const { handoffs, finalOutAssignment } = buildDayShiftHandoffPunches({
+    employeeId,
+    openAssignment,
+    chainCandidates,
+    realInAt,
+    realOutAt: punched_at,
+  });
+
+  const admin = createAdminClient();
+  const handoffIds: string[] = [];
+  try {
+    for (const h of handoffs) {
+      const { data: inserted, error: hErr } = await admin
+        .from("time_punches")
+        .insert({
+          event_staff_id: h.eventStaffId,
+          employee_id: employeeId,
+          event_id: h.eventId,
+          punch_type: h.punchType,
+          punched_at: h.punchedAt,
+          lat: null,
+          lng: null,
+          accuracy_m: null,
+          venue_lat: null,
+          venue_lng: null,
+          distance_m: null,
+          location_missing: true,
+          source: "backfill",
+          note: h.note,
+          created_by: editorId,
+        })
+        .select("id")
+        .maybeSingle();
+      if (hErr) throw new Error(hErr.message);
+      if (inserted?.id) {
+        handoffIds.push(inserted.id as string);
+        await supabase.from("time_punch_edits").insert({
+          punch_id: inserted.id,
+          event_staff_id: h.eventStaffId,
+          action: "insert",
+          before_row: null,
+          after_row: inserted,
+          reason: reason ?? "admin close handoff",
+          edited_by: editorId,
+        });
+      }
+    }
+
+    const fd = new FormData();
+    fd.set("action", "insert");
+    fd.set("event_staff_id", finalOutAssignment.eventStaffId);
+    fd.set("punch_type", "out");
+    fd.set("punched_at", punched_at);
+    fd.set("location_missing", "1");
+    fd.set("reason", reason ?? "admin close");
+    await adminUpsertPunch(fd);
+  } catch (err) {
+    await undoHandoffInserts(handoffIds).catch(() => {});
+    throw err;
+  }
+}
+
+/**
+ * After an admin edits a day's real clock-in/out window, soft-delete prior
+ * backfill handoffs and rewrite them with buildDayShiftHandoffPunches.
+ */
+export async function adminRecomputeDayHandoffs(formData: FormData) {
+  await requireModule("payroll", "edit", { mode: "throw" });
+  const supabase = await createClient();
+  requireOffice(await getMe(supabase));
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) throw new Error("Not signed in.");
+  const editorId = await employeeIdForUser(supabase, user.id);
+  if (!editorId) throw new Error("Your login is not linked to an employee profile.");
+
+  const settings = await loadSettings(supabase);
+  const reason = clean(formData.get("reason"));
+  if ((settings?.admin_edit_requires_reason !== false) && !reason) {
+    throw new Error("A reason is required for punch edits.");
+  }
+
+  const employeeId = clean(formData.get("employee_id"));
+  const openEventStaffId = clean(formData.get("open_event_staff_id"));
+  const realInAt = clean(formData.get("real_in_at"));
+  const realOutAt = clean(formData.get("real_out_at"));
+  if (!employeeId || !openEventStaffId || !realInAt || !realOutAt) {
+    throw new Error("Missing employee, open assignment, or in/out times.");
+  }
+
+  const openAssignment = await loadAssignmentById(supabase, employeeId, false, openEventStaffId);
+  if (!openAssignment) throw new Error("Open assignment not found.");
+
+  const allMine = await loadEmployeeAssignments(supabase, employeeId, false);
+  const chainCandidates = allMine.filter(
+    (a) =>
+      a.eventStaffId === openAssignment.eventStaffId ||
+      a.eventDate === openAssignment.eventDate,
+  );
+
+  // Soft-delete existing auto handoffs on the day's assignments (keep real in/out).
+  const dayIds = chainCandidates.map((a) => a.eventStaffId);
+  if (dayIds.length) {
+    const { data: priorHandoffCandidates } = await supabase
+      .from("time_punches")
+      .select("id, source, note, event_staff_id")
+      .in("event_staff_id", dayIds)
+      .eq("employee_id", employeeId)
+      .is("deleted_at", null);
+    for (const p of priorHandoffCandidates ?? []) {
+      const isHandoff =
+        p.source === "backfill" ||
+        (typeof p.note === "string" && /day shift handoff/i.test(p.note));
+      if (!isHandoff) continue;
+      const { error } = await supabase.rpc("xos_time_punch_admin_soft_delete", {
+        p_id: p.id,
+        p_reason: reason ?? "recompute handoffs",
+      });
+      if (error) throw new Error(error.message);
+    }
+  }
+
+  const { handoffs, finalOutAssignment } = buildDayShiftHandoffPunches({
+    employeeId,
+    openAssignment,
+    chainCandidates,
+    realInAt,
+    realOutAt,
+  });
+
+  const admin = createAdminClient();
+  for (const h of handoffs) {
+    const { data: inserted, error } = await admin
+      .from("time_punches")
+      .insert({
+        event_staff_id: h.eventStaffId,
+        employee_id: employeeId,
+        event_id: h.eventId,
+        punch_type: h.punchType,
+        punched_at: h.punchedAt,
+        lat: null,
+        lng: null,
+        accuracy_m: null,
+        venue_lat: null,
+        venue_lng: null,
+        distance_m: null,
+        location_missing: true,
+        source: "backfill",
+        note: h.note,
+        created_by: editorId,
+      })
+      .select("*")
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    await supabase.from("time_punch_edits").insert({
+      punch_id: inserted?.id ?? null,
+      event_staff_id: h.eventStaffId,
+      action: "insert",
+      before_row: null,
+      after_row: inserted,
+      reason: reason ?? "recompute handoffs",
+      edited_by: editorId,
+    });
+    await unlockEventStaffOnPunchEdit(supabase, h.eventStaffId);
+  }
+
+  // Ensure the real Out sits on the final assignment in the chain.
+  const { data: outs } = await supabase
+    .from("time_punches")
+    .select("id, event_staff_id, punched_at, source, note")
+    .eq("employee_id", employeeId)
+    .eq("punch_type", "out")
+    .is("deleted_at", null)
+    .in(
+      "event_staff_id",
+      chainCandidates.map((a) => a.eventStaffId),
+    );
+  const realOut = (outs ?? [])
+    .filter((p) => p.source !== "backfill" && !(typeof p.note === "string" && /day shift handoff/i.test(p.note ?? "")))
+    .sort((a, b) => String(b.punched_at).localeCompare(String(a.punched_at)))[0];
+  if (realOut && realOut.event_staff_id !== finalOutAssignment.eventStaffId) {
+    const { error } = await supabase.rpc("xos_time_punch_admin_update", {
+      p_id: realOut.id,
+      p_patch: {
+        event_staff_id: finalOutAssignment.eventStaffId,
+        punched_at: realOutAt,
+        source: "admin",
+      },
+      p_reason: reason ?? "recompute handoffs — move out",
+    });
+    if (error) throw new Error(error.message);
+    await unlockEventStaffOnPunchEdit(supabase, realOut.event_staff_id as string);
+    await unlockEventStaffOnPunchEdit(supabase, finalOutAssignment.eventStaffId);
+  }
+
+  for (const eid of new Set(chainCandidates.map((a) => a.eventId))) {
+    revalidateStaff(eid);
+  }
+  revalidatePath("/time-clock");
 }
 
 /**
@@ -878,6 +1155,7 @@ export async function approveTimesheet(eventStaffId: string) {
     .eq("id", eventStaffId);
   if (error) throw new Error(error.message);
   revalidateStaff(row.event_id as string);
+  revalidatePath("/time-clock");
 }
 
 /** Approve + lock a general staff_shift (warehouse/errands) before payroll. */
@@ -947,6 +1225,7 @@ export async function approveStaffShift(staffShiftId: string) {
     .eq("id", staffShiftId);
   if (error) throw new Error(error.message);
   revalidateShiftPaths();
+  revalidatePath("/time-clock");
 }
 
 export async function unlockStaffShift(staffShiftId: string, formData?: FormData) {
@@ -996,6 +1275,7 @@ export async function unlockStaffShift(staffShiftId: string, formData?: FormData
     });
   }
   revalidateShiftPaths();
+  revalidatePath("/time-clock");
 }
 
 export async function unlockTimesheet(eventStaffId: string, formData?: FormData) {
@@ -1043,4 +1323,5 @@ export async function unlockTimesheet(eventStaffId: string, formData?: FormData)
     });
   }
   revalidateStaff(row.event_id as string);
+  revalidatePath("/time-clock");
 }

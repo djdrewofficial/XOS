@@ -24,6 +24,8 @@ const PAGES: { label: string; href: string; keywords: string }[] = [
   { label: "Who's Working", href: "/staff", keywords: "staff hr schedule assignments working" },
   { label: "Employees", href: "/staff/employees", keywords: "staff djs team hr" },
   { label: "Time Off", href: "/staff/time-off", keywords: "pto vacation request approve hr staff" },
+  { label: "Time Clock", href: "/time-clock", keywords: "punches clock in out timesheet hourly gps payroll staff" },
+  { label: "Time Clock Settings", href: "/settings/time-clock", keywords: "time clock rules geofence rounding overtime settings" },
   { label: "Payments", href: "/payments", keywords: "money received income" },
   { label: "General Settings", href: "/settings/general", keywords: "application settings" },
   { label: "Booking Helpers", href: "/settings/helpers", keywords: "automation buttons workflow settings" },

@@ -46,6 +46,7 @@ export async function saveTimeClockSettings(formData: FormData) {
   const { error } = await supabase.from("time_clock_settings").upsert({ id: true, ...patch });
   if (error) throw new Error(error.message);
   revalidatePath("/settings/time-clock");
+  revalidatePath("/time-clock");
   revalidatePath("/payroll");
   revalidatePath("/");
 }
