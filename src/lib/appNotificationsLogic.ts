@@ -105,8 +105,42 @@ export function deepLinkForMessage(logId: string): string {
   return `${CLIENT_APP_SCHEME}://message/${logId}`;
 }
 
-export function deepLinkForScreen(screenId: string): string {
-  return `${CLIENT_APP_SCHEME}://screen/${screenId}`;
+/**
+ * Deep link to a custom notification screen.
+ * When `contextId` is set (real event id OR, for null-event manual sends, the
+ * message log id), it is appended as `?eventId=` so build 34 of xpress-client —
+ * which refuses to fetch a screen without that query param — still calls the API.
+ * The screens route treats a non-event uuid as a message-id ownership check.
+ */
+export function deepLinkForScreen(screenId: string, contextId?: string | null): string {
+  const base = `${CLIENT_APP_SCHEME}://screen/${screenId}`;
+  if (contextId && /^[0-9a-f-]{36}$/i.test(contextId)) {
+    return `${base}?eventId=${encodeURIComponent(contextId)}`;
+  }
+  return base;
+}
+
+/** Split a screen deep link that may carry `?eventId=` (build 34 compat). */
+export function parseScreenDeepLink(url: string): { screenId: string; contextId: string | null } | null {
+  const raw = (url ?? "").trim();
+  const prefix = `${CLIENT_APP_SCHEME}://screen/`;
+  if (!raw.startsWith(prefix)) return null;
+  const rest = raw.slice(prefix.length);
+  const q = rest.indexOf("?");
+  const screenPart = q >= 0 ? rest.slice(0, q) : rest;
+  const screenId = screenPart.split("/")[0] ?? "";
+  if (!/^[0-9a-f-]{36}$/i.test(screenId)) return null;
+  let contextId: string | null = null;
+  if (q >= 0) {
+    try {
+      const params = new URLSearchParams(rest.slice(q + 1));
+      const eid = params.get("eventId");
+      if (eid && /^[0-9a-f-]{36}$/i.test(eid)) contextId = eid;
+    } catch {
+      /* ignore */
+    }
+  }
+  return { screenId, contextId };
 }
 
 export function deepLinkForTab(tab: string): string {
@@ -182,6 +216,65 @@ export function pickPrimaryDjRow<T extends { role: string; stageName: string | n
 
 export function dedupeKeyFor(templateId: string, eventId: string, triggerKey: string, authUserId: string): string {
   return `${templateId}:${eventId}:${triggerKey}:${authUserId}`;
+}
+
+/**
+ * Pure auth decision for screen fetches (build 34 sends contextId as eventId=).
+ * contextAsMessage: log row when contextId matched a message id the caller owns.
+ * eventRole: membership when contextId is a real event.
+ * ownedForScreen: caller's latest message for this screen (no context id path).
+ */
+export function decideAppNotifScreenAccess(input: {
+  screenId: string;
+  contextId: string | null;
+  callerIsStaff: boolean;
+  contextAsMessage: {
+    screenId: string | null;
+    eventId: string | null;
+    sentByAuthUserId: string | null;
+    messageId: string;
+  } | null;
+  eventRole: "staff" | "host" | "guest" | null;
+  ownedForScreen: {
+    messageId: string;
+    eventId: string | null;
+    sentByAuthUserId: string | null;
+  } | null;
+}):
+  | { ok: true; eventId: string | null; sentByAuthUserId: string | null; messageId: string | null }
+  | { ok: false; reason: "forbidden" } {
+  if (input.contextId && input.contextAsMessage) {
+    if (input.contextAsMessage.screenId && input.contextAsMessage.screenId !== input.screenId) {
+      return { ok: false, reason: "forbidden" };
+    }
+    return {
+      ok: true,
+      eventId: input.contextAsMessage.eventId,
+      sentByAuthUserId: input.contextAsMessage.sentByAuthUserId,
+      messageId: input.contextAsMessage.messageId,
+    };
+  }
+  if (input.contextId && (input.eventRole === "host" || input.eventRole === "guest" || input.eventRole === "staff")) {
+    return {
+      ok: true,
+      eventId: input.contextId,
+      sentByAuthUserId: input.ownedForScreen?.sentByAuthUserId ?? null,
+      messageId: input.ownedForScreen?.messageId ?? null,
+    };
+  }
+  if (input.contextId) return { ok: false, reason: "forbidden" };
+  if (input.ownedForScreen) {
+    return {
+      ok: true,
+      eventId: input.ownedForScreen.eventId,
+      sentByAuthUserId: input.ownedForScreen.sentByAuthUserId,
+      messageId: input.ownedForScreen.messageId,
+    };
+  }
+  if (input.callerIsStaff) {
+    return { ok: true, eventId: null, sentByAuthUserId: null, messageId: null };
+  }
+  return { ok: false, reason: "forbidden" };
 }
 
 /** Merge tags are snake_case with an underscore — never collide with HTML like <div>/<span>. */
