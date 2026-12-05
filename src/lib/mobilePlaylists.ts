@@ -3,7 +3,11 @@
    JWT client so policies apply. */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { buildPlaylists, type MobilePlaylist } from "@/lib/planningPlaylists";
+import {
+  buildPlaylists,
+  isMusicTabPlaylist,
+  type MobilePlaylist,
+} from "@/lib/planningPlaylists";
 
 export type PlaylistSongAddInput = {
   sectionId: string;
@@ -28,7 +32,7 @@ export async function loadEventPlaylists(
   const [secRes, songRes] = await Promise.all([
     rls
       .from("planning_sections")
-      .select("id, title, is_playlist, song_limit, guest_enabled, deleted_by_host_at, sort_order")
+      .select("id, title, songs_enabled, song_limit, guest_enabled, deleted_by_host_at, sort_order")
       .eq("event_id", eventId)
       .order("sort_order"),
     rls
@@ -38,10 +42,6 @@ export async function loadEventPlaylists(
       .order("sort_order"),
   ]);
 
-  // Pre-migration: is_playlist missing — return empty playlists (flat songs still work).
-  if (secRes.error && /is_playlist|schema cache/i.test(secRes.error.message ?? "")) {
-    return { playlists: [] };
-  }
   if (secRes.error) return { playlists: [], error: secRes.error.message };
   if (songRes.error) return { playlists: [], error: songRes.error.message };
 
@@ -64,7 +64,7 @@ export async function loadEventPlaylists(
   const sections = (secRes.data ?? []).map((row) => ({
     id: row.id as string,
     title: (row.title as string) ?? "",
-    isPlaylist: Boolean(row.is_playlist),
+    songsEnabled: Boolean(row.songs_enabled),
     songLimit: (row.song_limit as number | null) ?? null,
     guestEnabled: Boolean(row.guest_enabled),
     deletedByHost: Boolean(row.deleted_by_host_at),
@@ -88,14 +88,19 @@ export async function addPlaylistSong(
 
   const { data: section } = await rls
     .from("planning_sections")
-    .select("id, is_playlist, songs_enabled, song_limit, guest_enabled, deleted_by_host_at")
+    .select("id, songs_enabled, song_limit, guest_enabled, deleted_by_host_at")
     .eq("id", opts.song.sectionId)
     .eq("event_id", opts.eventId)
     .maybeSingle();
   if (!section || section.deleted_by_host_at) {
     return { ok: false, error: "Playlist not found.", status: 404 };
   }
-  if (!section.is_playlist && !section.songs_enabled) {
+  if (
+    !isMusicTabPlaylist({
+      songsEnabled: Boolean(section.songs_enabled),
+      songLimit: (section.song_limit as number | null) ?? null,
+    })
+  ) {
     return { ok: false, error: "That moment is not a playlist.", status: 400 };
   }
 
@@ -196,12 +201,20 @@ export async function reorderPlaylistSongs(
 
   const { data: section } = await rls
     .from("planning_sections")
-    .select("id, is_playlist, deleted_by_host_at")
+    .select("id, songs_enabled, song_limit, deleted_by_host_at")
     .eq("id", opts.sectionId)
     .eq("event_id", opts.eventId)
     .maybeSingle();
   if (!section || section.deleted_by_host_at) {
     return { ok: false, error: "Playlist not found.", status: 404 };
+  }
+  if (
+    !isMusicTabPlaylist({
+      songsEnabled: Boolean(section.songs_enabled),
+      songLimit: (section.song_limit as number | null) ?? null,
+    })
+  ) {
+    return { ok: false, error: "That moment is not a playlist.", status: 400 };
   }
 
   const results = await Promise.all(

@@ -93,7 +93,7 @@ export function EventPlaylistsPanel({
     <div className="card p-5">
       <h2 className="card-title">Playlists</h2>
       <p className="mb-3 text-xs text-zinc-500">
-        Moments marked as playlist moments. Couples manage each list on the Music tab in the app.
+        Moments with songs enabled and no limit, or a limit of 10 or more. Couples manage each list on the Music tab in the app.
       </p>
       <div className="space-y-4">
         {playlists.map((pl) => (

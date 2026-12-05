@@ -92,7 +92,7 @@ export interface PlanningSection {
   /** Staff-only note. Always null unless the caller is staff — never loaded otherwise. */
   staff_notes: string | null;
   time_enabled: boolean;
-  /** Explicit Music-tab playlist moment (ordered song list). Copied from the template. */
+  /** Legacy staff toggle. Music-tab membership uses songs_enabled + (null or >= 10) song_limit. */
   is_playlist: boolean;
   on_timeline: boolean | null; // null = auto (on when section_type==='timeline')
   on_music: boolean | null; // null = auto (vibe playlists: songs on + no single-song limit)

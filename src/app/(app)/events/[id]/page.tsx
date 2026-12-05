@@ -63,6 +63,7 @@ import EventFilesSection from "@/components/EventFilesSection";
 import SpotifyExport from "@/components/SpotifyExport";
 import { DoNotPlayPanel, EventPlaylistsPanel, EventSectionNotes } from "@/components/planner/SectionMomentNotes";
 import { isDoNotPlaySectionTitle } from "@/lib/planningNotes";
+import { isMusicTabPlaylistRow } from "@/lib/planningPlaylists";
 import { getSpotifyConnection } from "@/lib/spotifyAuth";
 import ConfirmCodeButton from "@/components/ConfirmCodeButton";
 import ClientPicker from "@/components/ClientPicker";
@@ -511,13 +512,21 @@ export default async function EventDetailPage({
     const [{ data: avoid }, { data: songRows }, secRes] = await Promise.all([
       supabase.from("planning_do_not_play_notes").select("body").eq("event_id", id).maybeSingle(),
       supabase.from("planning_songs").select("id, title, artist, do_not_play, section_id, sort_order").eq("event_id", id).order("sort_order"),
-      supabase.from("planning_sections").select("id, title, is_playlist, sort_order").eq("event_id", id).order("sort_order"),
+      supabase
+        .from("planning_sections")
+        .select("id, title, songs_enabled, song_limit, deleted_by_host_at, sort_order")
+        .eq("event_id", id)
+        .order("sort_order"),
     ]);
-    // is_playlist lands in 00241 — fall back until that migration is applied.
     let secTitles = secRes.data;
     if (secRes.error) {
       const { data: fallback } = await supabase.from("planning_sections").select("id, title, sort_order").eq("event_id", id).order("sort_order");
-      secTitles = (fallback ?? []).map((s) => ({ ...s, is_playlist: false }));
+      secTitles = (fallback ?? []).map((s) => ({
+        ...s,
+        songs_enabled: false,
+        song_limit: null,
+        deleted_by_host_at: null,
+      }));
     }
     doNotPlayText = (avoid?.body as string | null) ?? null;
     const avoidSections = new Set(
@@ -550,7 +559,13 @@ export default async function EventDetailPage({
       songsBySection.set(sid, list);
     }
     plannerPlaylists = (secTitles ?? [])
-      .filter((s) => Boolean((s as { is_playlist?: boolean }).is_playlist))
+      .filter((s) =>
+        isMusicTabPlaylistRow({
+          songs_enabled: (s as { songs_enabled?: boolean | null }).songs_enabled,
+          song_limit: (s as { song_limit?: number | null }).song_limit,
+          deleted_by_host_at: (s as { deleted_by_host_at?: string | null }).deleted_by_host_at,
+        }),
+      )
       .map((s) => ({
         id: s.id as string,
         title: (s.title as string) || "Playlist",

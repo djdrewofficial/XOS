@@ -1,6 +1,10 @@
 /* Playlist moments — pure helpers for the couple Music tab.
-   A playlist moment is a planning section with is_playlist=true. Its songs
-   live in planning_songs (section_id + sort_order). Safe for unit tests. */
+   A Music-tab playlist is a planning section with songs enabled and
+   (song_limit is null/unlimited OR song_limit >= 10). Limits 1–9 are excluded.
+   Soft-deleted host sections are omitted. The legacy is_playlist flag is not
+   used for this decision. Safe for unit tests. */
+
+export const MUSIC_TAB_PLAYLIST_MIN_SONGS = 10;
 
 export type PlaylistSongInput = {
   id: string;
@@ -21,7 +25,7 @@ export type PlaylistSongInput = {
 export type PlaylistSectionInput = {
   id: string;
   title: string;
-  isPlaylist: boolean;
+  songsEnabled: boolean;
   songLimit?: number | null;
   guestEnabled?: boolean;
   deletedByHost?: boolean;
@@ -60,6 +64,36 @@ export const WEDDING_2026_PLAYLIST_TITLES = [
 
 export const WEDDING_2026_TEMPLATE_ID = "a1c50a27-3fd5-4f4f-95b2-b7ee2d1e7dd7";
 
+/**
+ * True when a section belongs on the couple Music tab as its own playlist.
+ * Rule: songs_enabled + (song_limit null/unlimited OR >= 10) + not host-deleted.
+ * Limits 1–9 do not count.
+ */
+export function isMusicTabPlaylist(section: {
+  songsEnabled?: boolean | null;
+  songLimit?: number | null;
+  deletedByHost?: boolean | null;
+}): boolean {
+  if (section.deletedByHost) return false;
+  if (!section.songsEnabled) return false;
+  const limit = section.songLimit;
+  if (limit == null) return true;
+  return typeof limit === "number" && Number.isFinite(limit) && limit >= MUSIC_TAB_PLAYLIST_MIN_SONGS;
+}
+
+/** Snake_case DB row variant of {@link isMusicTabPlaylist}. */
+export function isMusicTabPlaylistRow(row: {
+  songs_enabled?: boolean | null;
+  song_limit?: number | null;
+  deleted_by_host_at?: string | null;
+}): boolean {
+  return isMusicTabPlaylist({
+    songsEnabled: Boolean(row.songs_enabled),
+    songLimit: (row.song_limit as number | null | undefined) ?? null,
+    deletedByHost: Boolean(row.deleted_by_host_at),
+  });
+}
+
 /** True when a section title is a clear multi-song playlist moment (heuristic for docs/tests). */
 export function titleLooksLikePlaylistMoment(title: string): boolean {
   const t = title.toLowerCase().trim();
@@ -92,7 +126,7 @@ export function buildPlaylists(opts: {
   }
 
   return opts.sections
-    .filter((s) => s.isPlaylist && !s.deletedByHost)
+    .filter((s) => isMusicTabPlaylist(s))
     .filter((s) => role !== "guest" || s.guestEnabled !== false)
     .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0))
     .map((s) => {

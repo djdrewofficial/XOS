@@ -12,6 +12,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import type { Me } from "@/lib/auth";
 import { eventSource } from "@/lib/eventSource";
 import { isDoNotPlaySectionTitle } from "@/lib/planningNotes";
+import { isMusicTabPlaylistRow } from "@/lib/planningPlaylists";
 
 export const FIELD_STAFF_TABS = ["client", "details", "financials", "staff", "vendors", "logistics", "documents", "notes"] as const;
 export type FieldStaffTab = (typeof FIELD_STAFF_TABS)[number];
@@ -218,7 +219,11 @@ export async function loadFieldStaffEvent(
     const [{ data: avoid }, { data: songRows }, secRes, { data: staffNotes }] = await Promise.all([
       supabase.from("planning_do_not_play_notes").select("body").eq("event_id", id).maybeSingle(),
       supabase.from("planning_songs").select("id, title, artist, do_not_play, section_id").eq("event_id", id).order("sort_order"),
-      supabase.from("planning_sections").select("id, title, section_type, client_notes, is_playlist").eq("event_id", id).order("sort_order"),
+      supabase
+        .from("planning_sections")
+        .select("id, title, section_type, client_notes, songs_enabled, song_limit, deleted_by_host_at")
+        .eq("event_id", id)
+        .order("sort_order"),
       supabase.from("planning_section_staff_notes").select("section_id, body").eq("event_id", id),
     ]);
     let secs = secRes.data;
@@ -228,7 +233,12 @@ export async function loadFieldStaffEvent(
         .select("id, title, section_type, client_notes")
         .eq("event_id", id)
         .order("sort_order");
-      secs = (fallback ?? []).map((s) => ({ ...s, is_playlist: false }));
+      secs = (fallback ?? []).map((s) => ({
+        ...s,
+        songs_enabled: false,
+        song_limit: null,
+        deleted_by_host_at: null,
+      }));
     }
     const avoidSections = new Set(
       (secs ?? []).filter((s) => isDoNotPlaySectionTitle(String(s.title ?? ""))).map((s) => s.id as string),
@@ -265,7 +275,13 @@ export async function loadFieldStaffEvent(
           staffNotes: staffById.get(s.id as string) ?? null,
         })),
       playlists: (secs ?? [])
-        .filter((s) => Boolean((s as { is_playlist?: boolean }).is_playlist))
+        .filter((s) =>
+          isMusicTabPlaylistRow({
+            songs_enabled: (s as { songs_enabled?: boolean | null }).songs_enabled,
+            song_limit: (s as { song_limit?: number | null }).song_limit,
+            deleted_by_host_at: (s as { deleted_by_host_at?: string | null }).deleted_by_host_at,
+          }),
+        )
         .map((s) => ({
           id: s.id as string,
           title: (s.title as string) || "Playlist",
