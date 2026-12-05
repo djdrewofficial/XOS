@@ -43,7 +43,7 @@ export const MODULES: ModuleDef[] = [
   { key: "employees", label: "Employees", routes: ["/employees", "/staff"] },
   { key: "payments", label: "Payments & Money", routes: ["/payments"] },
   { key: "commissions", label: "Sales & Commissions", routes: ["/commissions"] },
-  { key: "payroll", label: "Payroll", routes: ["/payroll"] },
+  { key: "payroll", label: "Payroll", routes: ["/payroll", "/time-clock"] },
   { key: "reports", label: "Reports", routes: ["/reports"] },
   // /staff/settings is longer than /staff, so moduleForPath maps it here (settings edit).
   { key: "settings", label: "Settings", routes: ["/settings", "/staff/settings"] },

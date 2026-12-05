@@ -84,6 +84,7 @@ const SECTIONS: { heading: string; items: Entry[] }[] = [
       { href: "/staff", label: "Who's Working", icon: faCalendarDays, module: "employees" },
       { href: "/staff/employees", label: "Employees", icon: faUserGroup, module: "employees" },
       { href: "/staff/time-off", label: "Time Off", icon: faSun, module: "employees" },
+      { href: "/time-clock", label: "Time Clock", icon: faClock, module: "payroll" },
       { href: "/staff/settings", label: "Staff Settings", icon: faIdBadge, module: "settings" },
       { href: "/settings/time-clock", label: "Time Clock Rules", icon: faClock, module: "settings" },
     ],
@@ -106,6 +107,7 @@ const SECTIONS: { heading: string; items: Entry[] }[] = [
       { href: "/commissions", label: "Sales & Commissions", icon: faPercent, module: "commissions" },
       { href: "/payroll", label: "Payroll", icon: faMoneyCheckDollar, module: "payroll" },
       { href: "/payroll/receipts", label: "Staff Receipts", icon: faReceipt, module: "payroll" },
+      { href: "/time-clock", label: "Time Clock", icon: faClock, module: "payroll" },
     ],
   },
   {
