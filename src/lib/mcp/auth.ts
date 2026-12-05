@@ -30,6 +30,8 @@ export const ALWAYS_HUMAN_APPROVAL_TOOLS = [
   "payment_reminders_delete",
   "documents_set_status",
   "assistant_article_status",
+  "timeclock_delete_punch",
+  "timeclock_mark_unpaid",
 ] as const;
 
 const ALWAYS_HUMAN = new Set<string>(ALWAYS_HUMAN_APPROVAL_TOOLS);
