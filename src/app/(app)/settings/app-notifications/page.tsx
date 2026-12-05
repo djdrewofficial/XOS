@@ -33,12 +33,17 @@ export default async function AppNotificationsSettingsPage() {
 
   return (
     <div className="max-w-3xl space-y-8">
-      <div>
-        <h1 className="page-title mb-1">App Notifications</h1>
-        <p className="text-sm text-zinc-500">
-          Scheduled push notifications and in-app popups for the couple app (xpress-client). Templates support merge tags
-          and per-DJ booking embeds. Delivery uses Expo push and does not require push opt-in for in-app popups.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="page-title mb-1">App Notifications</h1>
+          <p className="text-sm text-zinc-500">
+            Scheduled push notifications and in-app popups for the couple app (xpress-client). Templates support merge tags
+            and per-DJ booking embeds. Delivery uses Expo push and does not require push opt-in for in-app popups.
+          </p>
+        </div>
+        <Link href="/settings/app-notifications/send" className="btn-primary px-4 text-sm whitespace-nowrap">
+          Send notification
+        </Link>
       </div>
 
       <section className="space-y-3">

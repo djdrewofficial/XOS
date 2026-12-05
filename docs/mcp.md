@@ -158,6 +158,11 @@ Built in, any valid token:
 | app_notifications_list | read.settings | |
 | app_notifications_preview | read.settings | |
 | app_notifications_send | write.events | yes |
+| app_notification_screens_save | write.settings | |
+| app_notification_templates_save | write.settings | yes |
+| app_notifications_manual_preview | read.settings | |
+| app_notifications_manual_send | write.settings | yes (always human) |
+| app_notifications_send_test | write.settings | yes |
 | comms_send_email_template | comms.email, and comms.contract when the template attaches a document | yes |
 | comms_send_sms | comms.sms | yes |
 | comms_drain_outbox | comms.email, comms.sms | yes |

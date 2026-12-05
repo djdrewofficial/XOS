@@ -2,10 +2,11 @@ import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { requireMobileUser, isUuid, bearerToken } from "@/lib/mobileCouple";
 import { resolveEventRole } from "@/lib/planning";
-import { resolveScreenForEvent } from "@/lib/appNotifications";
+import { resolveScreenForEvent, resolveScreenOptionalEvent } from "@/lib/appNotifications";
 import { createClient } from "@supabase/supabase-js";
 
 /* GET ?eventId= — custom screen with per-DJ content resolved.
+   eventId is optional for global/manual broadcasts (company DJ defaults).
    Embed HTML is staff-authored; the app must render it in a sandboxed WebView
    (see response.render) and open links externally / in an in-app browser. */
 export async function GET(req: Request, ctx: { params: Promise<{ screenId: string }> }) {
@@ -13,25 +14,31 @@ export async function GET(req: Request, ctx: { params: Promise<{ screenId: strin
   if (caller instanceof NextResponse) return caller;
 
   const { screenId } = await ctx.params;
-  const eventId = new URL(req.url).searchParams.get("eventId") ?? "";
-  if (!isUuid(screenId) || !isUuid(eventId)) {
-    return NextResponse.json({ error: "screenId and eventId required" }, { status: 400 });
+  const eventIdRaw = new URL(req.url).searchParams.get("eventId") ?? "";
+  const eventId = isUuid(eventIdRaw) ? eventIdRaw : null;
+  if (!isUuid(screenId)) {
+    return NextResponse.json({ error: "screenId required" }, { status: 400 });
   }
 
   if (!caller.accountType) {
     return NextResponse.json({ error: "You don't have access to that." }, { status: 403 });
   }
-  const rls = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, {
-    global: { headers: { Authorization: `Bearer ${bearerToken(req)}` } },
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-  const role = await resolveEventRole(rls, caller.userId, caller.accountType, eventId);
-  if (!role || (role !== "host" && role !== "guest" && role !== "staff")) {
-    return NextResponse.json({ error: "You don't have access to that." }, { status: 403 });
+
+  if (eventId) {
+    const rls = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, {
+      global: { headers: { Authorization: `Bearer ${bearerToken(req)}` } },
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    const role = await resolveEventRole(rls, caller.userId, caller.accountType, eventId);
+    if (!role || (role !== "host" && role !== "guest" && role !== "staff")) {
+      return NextResponse.json({ error: "You don't have access to that." }, { status: 403 });
+    }
   }
 
   const admin = createAdminClient();
-  const screen = await resolveScreenForEvent(admin, screenId, eventId);
+  const screen = eventId
+    ? await resolveScreenForEvent(admin, screenId, eventId)
+    : await resolveScreenOptionalEvent(admin, screenId, null);
   if (!screen) return NextResponse.json({ error: "Screen not found" }, { status: 404 });
 
   return NextResponse.json({
