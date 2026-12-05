@@ -93,8 +93,8 @@ Built in, any valid token:
 | events_assign_staff | write.events, write.staff | |
 | events_remove_staff | write.events | yes |
 | events_set_planning_template | write.planning | yes |
-| planning_get | read.planning | Sections include `is_playlist` (Music-tab playlist moments) and nested `songs` |
-| planner_event_edit | write.planning | `settings_json` may set `is_playlist` on an event section |
+| planning_get | read.planning | Sections include `songs_enabled` / `song_limit` (Music-tab playlists = songs on + null/unlimited or limit ≥ 10), legacy `is_playlist`, and nested `songs` |
+| planner_event_edit | write.planning | `settings_json` may set section fields including legacy `is_playlist` (Music-tab membership uses null or song_limit ≥ 10) |
 | clients_list | read.clients | |
 | clients_get | read.clients | |
 | clients_create | write.clients | |

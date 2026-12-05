@@ -604,7 +604,7 @@ export async function listEventContent(req: Request, eventId: string): Promise<N
     who.rls
       .from("planning_sections")
       .select(
-        "id, title, client_notes, client_notes_updated_by, client_notes_hidden_at, is_playlist, song_limit, guest_enabled, deleted_by_host_at, sort_order",
+        "id, title, client_notes, client_notes_updated_by, client_notes_hidden_at, songs_enabled, song_limit, guest_enabled, deleted_by_host_at, sort_order",
       )
       .eq("event_id", eventId)
       .order("sort_order"),
@@ -623,18 +623,8 @@ export async function listEventContent(req: Request, eventId: string): Promise<N
       .limit(1),
   ]);
 
-  // is_playlist lands in 00241 — retry without it so App Store 1.0 content still loads.
-  let sectionRows = sectionsRes.data;
-  let sectionsError = sectionsRes.error;
-  if (sectionsError && /is_playlist|schema cache/i.test(sectionsError.message ?? "")) {
-    const fallback = await who.rls
-      .from("planning_sections")
-      .select("id, title, client_notes, client_notes_updated_by, client_notes_hidden_at, song_limit, guest_enabled, deleted_by_host_at, sort_order")
-      .eq("event_id", eventId)
-      .order("sort_order");
-    sectionRows = (fallback.data ?? []).map((row) => ({ ...row, is_playlist: false }));
-    sectionsError = fallback.error;
-  }
+  const sectionRows = sectionsRes.data;
+  const sectionsError = sectionsRes.error;
 
   const songs = withHidden(
     (songsRes.data ?? [])
@@ -758,7 +748,7 @@ export async function listEventContent(req: Request, eventId: string): Promise<N
     sections: (sectionRows ?? []).map((row) => ({
       id: row.id as string,
       title: (row.title as string) ?? "",
-      isPlaylist: Boolean((row as { is_playlist?: boolean }).is_playlist),
+      songsEnabled: Boolean((row as { songs_enabled?: boolean }).songs_enabled),
       songLimit: (row.song_limit as number | null) ?? null,
       guestEnabled: Boolean(row.guest_enabled),
       deletedByHost: Boolean(row.deleted_by_host_at),

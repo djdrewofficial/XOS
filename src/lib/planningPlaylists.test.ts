@@ -4,9 +4,12 @@ import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  MUSIC_TAB_PLAYLIST_MIN_SONGS,
   WEDDING_2026_PLAYLIST_TITLES,
   WEDDING_2026_TEMPLATE_ID,
   buildPlaylists,
+  isMusicTabPlaylist,
+  isMusicTabPlaylistRow,
   titleLooksLikePlaylistMoment,
 } from "./planningPlaylists.ts";
 import { assignDemoSongsToSections } from "./demoModeAnswers.ts";
@@ -47,23 +50,74 @@ describe("playlist moments schema + cloning", () => {
   });
 });
 
+describe("isMusicTabPlaylist", () => {
+  it("requires songs_enabled and (null/unlimited or song_limit >= 10); limits 1-9 fail", () => {
+    assert.equal(MUSIC_TAB_PLAYLIST_MIN_SONGS, 10);
+    assert.equal(isMusicTabPlaylist({ songsEnabled: true, songLimit: null }), true);
+    assert.equal(isMusicTabPlaylist({ songsEnabled: true, songLimit: undefined }), true);
+    assert.equal(isMusicTabPlaylist({ songsEnabled: true, songLimit: 10 }), true);
+    assert.equal(isMusicTabPlaylist({ songsEnabled: true, songLimit: 20 }), true);
+    assert.equal(isMusicTabPlaylist({ songsEnabled: true, songLimit: 50 }), true);
+    assert.equal(isMusicTabPlaylist({ songsEnabled: true, songLimit: 1 }), false);
+    assert.equal(isMusicTabPlaylist({ songsEnabled: true, songLimit: 5 }), false);
+    assert.equal(isMusicTabPlaylist({ songsEnabled: true, songLimit: 9 }), false);
+    assert.equal(isMusicTabPlaylist({ songsEnabled: false, songLimit: null }), false);
+    assert.equal(isMusicTabPlaylist({ songsEnabled: false, songLimit: 20 }), false);
+    assert.equal(isMusicTabPlaylist({ songsEnabled: true, songLimit: 20, deletedByHost: true }), false);
+    assert.equal(isMusicTabPlaylist({ songsEnabled: true, songLimit: null, deletedByHost: true }), false);
+    assert.equal(
+      isMusicTabPlaylistRow({ songs_enabled: true, song_limit: null, deleted_by_host_at: null }),
+      true,
+    );
+    assert.equal(
+      isMusicTabPlaylistRow({ songs_enabled: true, song_limit: 10, deleted_by_host_at: null }),
+      true,
+    );
+    assert.equal(
+      isMusicTabPlaylistRow({ songs_enabled: true, song_limit: 10, deleted_by_host_at: "2026-01-01" }),
+      false,
+    );
+  });
+
+  it("does not use is_playlist or title matching for Music-tab membership", () => {
+    const helper = readFileSync(join(root, "src/lib/planningPlaylists.ts"), "utf8");
+    assert.match(helper, /null\/unlimited OR song_limit >= 10/);
+    assert.doesNotMatch(helper, /filter\(\(s\) => s\.isPlaylist/);
+    const loader = readFileSync(join(root, "src/lib/mobilePlaylists.ts"), "utf8");
+    assert.match(loader, /songs_enabled/);
+    assert.doesNotMatch(loader, /is_playlist/);
+  });
+});
+
 describe("buildPlaylists", () => {
   const sections = [
-    { id: "p1", title: "Cocktail Vibes", isPlaylist: true, songLimit: 20, guestEnabled: true, sortOrder: 1 },
-    { id: "p2", title: "Dinner Music", isPlaylist: true, songLimit: 20, guestEnabled: false, sortOrder: 2 },
-    { id: "fd", title: "First Dance", isPlaylist: false, songLimit: 1, guestEnabled: true, sortOrder: 3 },
-    { id: "gone", title: "Old Cocktail", isPlaylist: true, guestEnabled: true, deletedByHost: true, sortOrder: 0 },
+    { id: "p1", title: "Cocktail Vibes", songsEnabled: true, songLimit: 20, guestEnabled: true, sortOrder: 1 },
+    { id: "p2", title: "Dinner Music", songsEnabled: true, songLimit: 20, guestEnabled: false, sortOrder: 2 },
+    { id: "open", title: "Open Vibes", songsEnabled: true, songLimit: null, guestEnabled: true, sortOrder: 2.5 },
+    { id: "fd", title: "First Dance", songsEnabled: true, songLimit: 1, guestEnabled: true, sortOrder: 3 },
+    { id: "small", title: "Must Play", songsEnabled: true, songLimit: 5, guestEnabled: true, sortOrder: 4 },
+    { id: "off", title: "Hidden Playlist", songsEnabled: false, songLimit: 50, guestEnabled: true, sortOrder: 6 },
+    {
+      id: "gone",
+      title: "Old Cocktail",
+      songsEnabled: true,
+      songLimit: 20,
+      guestEnabled: true,
+      deletedByHost: true,
+      sortOrder: 0,
+    },
   ];
   const songs = [
     { id: "s1", sectionId: "p1", title: "Levitating", artist: "Dua Lipa", sortOrder: 1 },
     { id: "s2", sectionId: "p1", title: "Blinding Lights", artist: "The Weeknd", sortOrder: 0 },
     { id: "s3", sectionId: "p2", title: "Fly Me to the Moon", artist: "Sinatra", sortOrder: 0 },
     { id: "s4", sectionId: "fd", title: "At Last", artist: "Etta", sortOrder: 0 },
+    { id: "s5", sectionId: "open", title: "Party Rock", artist: "LMFAO", sortOrder: 0 },
   ];
 
-  it("groups ordered songs under playlist moments only", () => {
+  it("groups ordered songs under null-or-10+ playlist moments only", () => {
     const playlists = buildPlaylists({ sections, songs, role: "host" });
-    assert.equal(playlists.length, 2);
+    assert.equal(playlists.length, 3);
     assert.equal(playlists[0].sectionId, "p1");
     assert.deepEqual(
       playlists[0].songs.map((s) => s.title),
@@ -71,15 +125,47 @@ describe("buildPlaylists", () => {
     );
     assert.equal(playlists[1].title, "Dinner Music");
     assert.equal(playlists[1].songs.length, 1);
+    assert.equal(playlists[2].sectionId, "open");
+    assert.equal(playlists[2].songLimit, null);
+    assert.equal(playlists[2].songs.length, 1);
+  });
+
+  it("includes null, 10, 20, and 50 and excludes limits 1-9", () => {
+    const cases = [null, 10, 20, 50].map((limit, i) => ({
+      id: `ok${i}`,
+      title: `Limit ${limit}`,
+      songsEnabled: true,
+      songLimit: limit,
+      sortOrder: i,
+    }));
+    const excluded = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((limit, i) => ({
+      id: `no${i}`,
+      title: `Limit ${limit}`,
+      songsEnabled: true,
+      songLimit: limit,
+      sortOrder: 100 + i,
+    }));
+    const playlists = buildPlaylists({
+      sections: [...cases, ...excluded],
+      songs: [],
+      role: "host",
+    });
+    assert.deepEqual(
+      playlists.map((p) => p.sectionId),
+      ["ok0", "ok1", "ok2", "ok3"],
+    );
   });
 
   it("hides non-guest playlists from guests", () => {
     const playlists = buildPlaylists({ sections, songs, role: "guest" });
-    assert.equal(playlists.length, 1);
-    assert.equal(playlists[0].sectionId, "p1");
+    assert.equal(playlists.length, 2);
+    assert.deepEqual(
+      playlists.map((p) => p.sectionId),
+      ["p1", "open"],
+    );
   });
 
-  it("recognizes clear playlist-moment titles", () => {
+  it("recognizes clear playlist-moment titles (docs/heuristic only)", () => {
     assert.equal(titleLooksLikePlaylistMoment("Ceremony Prelude (Guest Arrival)"), true);
     assert.equal(titleLooksLikePlaylistMoment("Cocktail Vibes"), true);
     assert.equal(titleLooksLikePlaylistMoment("Dinner Music"), true);
@@ -91,11 +177,12 @@ describe("buildPlaylists", () => {
 });
 
 describe("demo songs prefer playlist moments", () => {
-  it("still fills playlist sections by title and prefers is_playlist order", () => {
+  it("still fills playlist sections by title and prefers Music-tab playlist order", () => {
     const sections = [
-      { id: "fd", title: "First Dance", songs_enabled: true, song_limit: 1, is_playlist: false },
-      { id: "ck", title: "Cocktail Vibes", songs_enabled: true, song_limit: 5, is_playlist: true },
-      { id: "dn", title: "Dinner Music", songs_enabled: true, song_limit: 5, is_playlist: true },
+      { id: "fd", title: "First Dance", songs_enabled: true, song_limit: 1 },
+      { id: "ck", title: "Cocktail Vibes", songs_enabled: true, song_limit: 20 },
+      { id: "dn", title: "Dinner Music", songs_enabled: true, song_limit: null },
+      { id: "small", title: "Must Play Songs", songs_enabled: true, song_limit: 5 },
     ];
     const placed = assignDemoSongsToSections(sections, DEMO_SONGS);
     const bySection = new Map<string, number>();
@@ -116,9 +203,10 @@ describe("mobile playlist API contract", () => {
     assert.match(songsRoute, /action === "reorder"/);
     const content = readFileSync(join(root, "src/app/api/mobile/events/[eventId]/content/route.ts"), "utf8");
     assert.match(content, /playlists/);
+    assert.match(content, /null\/unlimited or song_limit >=/);
   });
 
-  it("staff UI toggles playlist moments on templates and events", () => {
+  it("staff UI keeps legacy playlist toggle; Music-tab membership uses song_limit rule", () => {
     const template = readFileSync(join(root, "src/components/planner/TemplateBuilder.tsx"), "utf8");
     assert.match(template, /Playlist moment/);
     assert.match(template, /is_playlist/);
@@ -127,5 +215,10 @@ describe("mobile playlist API contract", () => {
     assert.match(settings, /Playlist moment/);
     const notes = readFileSync(join(root, "src/components/planner/SectionMomentNotes.tsx"), "utf8");
     assert.match(notes, /EventPlaylistsPanel/);
+    assert.match(notes, /no limit, or a limit of 10 or more/);
+    const eventPage = readFileSync(join(root, "src/app/(app)/events/[id]/page.tsx"), "utf8");
+    assert.match(eventPage, /isMusicTabPlaylistRow/);
+    const fieldStaff = readFileSync(join(root, "src/app/(app)/events/[id]/fieldStaffLoader.ts"), "utf8");
+    assert.match(fieldStaff, /isMusicTabPlaylistRow/);
   });
 });

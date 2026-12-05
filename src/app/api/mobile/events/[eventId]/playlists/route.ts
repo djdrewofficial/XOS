@@ -7,7 +7,9 @@ import { loadEventPlaylists } from "@/lib/mobilePlaylists";
 
 /* GET /api/mobile/events/:eventId/playlists
    Music-tab payload: playlist moments with ordered songs.
-   Hosts/staff see all playlists; guests only guest_enabled ones.
+   A playlist moment is songs_enabled + (song_limit null/unlimited OR >= 10),
+   not host-deleted. Limits 1–9 are excluded. Hosts/staff see all; guests only
+   guest_enabled ones.
    Flat songs + song ideas + do-not-play stay on /content for App Store 1.0. */
 
 export async function GET(req: Request, { params }: { params: Promise<{ eventId: string }> }) {

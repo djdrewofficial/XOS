@@ -1176,7 +1176,7 @@ export const coverageTools: LiveTool[] = [
   {
     name: "planner_event_edit",
     description:
-      "Edit the planner on an event: add or update a section, or add or update a question. This is the event plan, not the template library. For update_section, settings_json may include is_playlist (boolean) to mark a Music-tab playlist moment.",
+      "Edit the planner on an event: add or update a section, or add or update a question. This is the event plan, not the template library. Music-tab playlists are sections with songs_enabled and (song_limit null/unlimited or >= 10). settings_json may still include legacy is_playlist, but that flag no longer decides Music-tab membership.",
     scopes: ["write.planning"],
     confirm: false,
     inputSchema: obj({

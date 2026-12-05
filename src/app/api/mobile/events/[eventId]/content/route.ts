@@ -8,9 +8,9 @@ import { listEventContent } from "@/lib/ugcModerationServer";
    Staff rows include hidden: true so removed content stays reviewable.
 
    Also returns `playlists`: [{ sectionId, title, songLimit, songs:[...] }] for
-   Music-tab playlist moments (is_playlist sections). App Store / TestFlight 1.0
-   can ignore `playlists` and keep using the flat `songs` + `songIdeas` +
-   `doNotPlayNotes` fields.
+   Music-tab playlist moments (songs_enabled + null/unlimited or song_limit >=
+   10). App Store / TestFlight 1.0 can ignore `playlists` and keep using the
+   flat `songs` + `songIdeas` + `doNotPlayNotes` fields.
 
    Existing id fields are unchanged. Display fields are appended:
    songs.requestedByLabel, likes.displayName, likes.label,
