@@ -72,7 +72,9 @@ describe("employee hub nav", () => {
     const side = readFileSync(join(process.cwd(), "src/components/Sidebar.tsx"), "utf8");
     assert.match(side, /employeeHubNavItems/);
     assert.match(side, /fieldStaff/);
-    assert.match(side, /Employee hub/);
+    // Label comes from next-intl nav.employeeHub (EN: "Employee hub").
+    assert.match(side, /employeeHub|Employee hub/);
+    assert.match(side, /useTranslations\(["']nav["']\)/);
   });
 });
 

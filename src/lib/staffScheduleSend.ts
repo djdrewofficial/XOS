@@ -11,6 +11,7 @@ import {
   type ScheduleEmployee,
   type ScheduleRecipientPreview,
 } from "@/lib/staffSchedule";
+import { withPreferredLanguageFallback } from "@/lib/preferredLanguageColumn";
 
 const ASSIGNMENT_SELECT = `
   employee_id,
@@ -41,19 +42,28 @@ export async function loadScheduleAssignments(
     .is("archived_at", null);
   const eventIds = (eventRows ?? []).map((e) => e.id as string);
 
-  const [{ data: emps }, { data: rows }] = await Promise.all([
-    supabase
-      .from("employees")
-      .select("id, first_name, last_name, stage_name, email, phone, is_active")
-      .eq("is_active", true)
-      .order("first_name"),
+  const [empRes, assignRes] = await Promise.all([
+    withPreferredLanguageFallback<ScheduleEmployee>({
+      withLang: () =>
+        supabase
+          .from("employees")
+          .select("id, first_name, last_name, stage_name, email, phone, is_active, preferred_language")
+          .eq("is_active", true)
+          .order("first_name"),
+      withoutLang: () =>
+        supabase
+          .from("employees")
+          .select("id, first_name, last_name, stage_name, email, phone, is_active")
+          .eq("is_active", true)
+          .order("first_name"),
+    }),
     eventIds.length
       ? supabase.from("event_staff").select(ASSIGNMENT_SELECT).in("event_id", eventIds)
       : Promise.resolve({ data: [] as unknown[] }),
   ]);
 
-  const assignments = (rows ?? []) as unknown as ScheduleAssignment[];
-  const employees = (emps ?? []) as ScheduleEmployee[];
+  const assignments = (assignRes.data ?? []) as unknown as ScheduleAssignment[];
+  const employees = (empRes.data as ScheduleEmployee[] | null) ?? [];
   const lines = collectScheduleLines(assignments, from, to);
   return { employees, assignments, lines };
 }

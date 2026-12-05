@@ -1,6 +1,19 @@
 /* Pure helpers for the field-staff My Hours hub: status labels, punch hours,
    and grouping rows into calendar months (or arbitrary period keys). */
 
+import { bcp47, type AppLocale } from "@/lib/locale";
+
+const STATUS_LABELS: Record<string, { en: string; es: string }> = {
+  declined: { en: "Declined", es: "Rechazado" },
+  submitted: { en: "Submitted", es: "Enviado" },
+  pending: { en: "Pending", es: "Pendiente" },
+  approved: { en: "Approved", es: "Aprobado" },
+  paid: { en: "Paid", es: "Pagado" },
+  locked: { en: "Locked", es: "Bloqueado" },
+  open: { en: "Open", es: "Abierto" },
+  partial: { en: "Partial", es: "Parcial" },
+};
+
 export type PunchPairInput = {
   punch_type: string;
   punched_at: string;
@@ -18,14 +31,20 @@ export type PeriodBucket<T> = {
 
 /** Staff-facing status copy. TCR uses denied; reimbursements use declined — both
     show as "Declined". */
-export function formatStatusLabel(status: string | null | undefined): string {
+export function formatStatusLabel(
+  status: string | null | undefined,
+  locale: AppLocale | string = "en",
+): string {
+  const lang = locale === "es" ? "es" : "en";
   const s = (status ?? "").toLowerCase();
-  if (s === "denied" || s === "declined") return "Declined";
-  if (s === "pending" || s === "submitted") return s === "submitted" ? "Submitted" : "Pending";
-  if (s === "approved") return "Approved";
-  if (s === "paid") return "Paid";
-  if (s === "locked") return "Locked";
-  if (s === "open") return "Open";
+  if (s === "denied" || s === "declined") return STATUS_LABELS.declined[lang];
+  if (s === "pending") return STATUS_LABELS.pending[lang];
+  if (s === "submitted") return STATUS_LABELS.submitted[lang];
+  if (s === "approved") return STATUS_LABELS.approved[lang];
+  if (s === "paid") return STATUS_LABELS.paid[lang];
+  if (s === "locked") return STATUS_LABELS.locked[lang];
+  if (s === "open") return STATUS_LABELS.open[lang];
+  if (s === "partial") return STATUS_LABELS.partial[lang];
   if (!s) return "—";
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
@@ -72,11 +91,11 @@ export function monthKeyFromInstant(isoOrDate: string, timeZone = "America/New_Y
   return `${y}-${m}`;
 }
 
-export function monthLabel(key: string): string {
+export function monthLabel(key: string, locale: AppLocale | string = "en"): string {
   const [y, m] = key.split("-");
   if (!y || !m) return key;
   const d = new Date(Date.UTC(Number(y), Number(m) - 1, 1));
-  return d.toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
+  return d.toLocaleDateString(bcp47(locale), { month: "long", year: "numeric", timeZone: "UTC" });
 }
 
 export function monthBounds(key: string): { start: string; end: string } {
@@ -102,7 +121,11 @@ export type HoursRow = {
 };
 
 /** Group hours rows by calendar month (newest first). */
-export function groupHoursByMonth(rows: HoursRow[], timeZone = "America/New_York"): PeriodBucket<HoursRow>[] {
+export function groupHoursByMonth(
+  rows: HoursRow[],
+  timeZone = "America/New_York",
+  locale: AppLocale | string = "en",
+): PeriodBucket<HoursRow>[] {
   const map = new Map<string, HoursRow[]>();
   for (const row of rows) {
     const key = monthKeyFromInstant(row.dateKey, timeZone);
@@ -116,7 +139,7 @@ export function groupHoursByMonth(rows: HoursRow[], timeZone = "America/New_York
       const bounds = monthBounds(key);
       return {
         key,
-        label: monthLabel(key),
+        label: monthLabel(key, locale),
         start: bounds.start,
         end: bounds.end,
         items: items.slice().sort((a, b) => b.dateKey.localeCompare(a.dateKey)),

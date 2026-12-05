@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import { useTranslations } from "next-intl";
 import AuthenticatorCodeField from "@/components/AuthenticatorCodeField";
 import MfaMethodSwitch from "@/components/MfaMethodSwitch";
 import { emailMfaAvailability, sendEmailMfaCode, verifyEmailMfaCode } from "@/app/(app)/account/mfaActions";
@@ -12,6 +13,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { elevateSessionWithTotp } from "@/lib/mfaStepUp";
 import { friendlySupabaseMfaError, maskPhone, pickMfaMethod, sixDigitCode, type MfaMethod } from "@/lib/mfaMethods";
 import { TRUSTED_DEVICE_TTL_SEC } from "@/lib/trustedDevice";
+import { syncMyLocaleCookie } from "@/app/(app)/account/localeActions";
 
 type PhoneFactor = { id: string; phone: string | null };
 
@@ -19,6 +21,9 @@ type PhoneFactor = { id: string; phone: string | null };
    to aal2. An email code satisfies the same app gate for this session. */
 export default function TwoFactorChallengePage() {
   const router = useRouter();
+  const t = useTranslations("auth");
+  const tMfa = useTranslations("mfa");
+  const tCommon = useTranslations("common");
   const supabaseRef = useRef<SupabaseClient | null>(null);
   function supabase() {
     if (!supabaseRef.current) supabaseRef.current = createClient();
@@ -99,6 +104,7 @@ export default function TwoFactorChallengePage() {
         console.warn("remember device:", remembered.error);
       }
     }
+    await syncMyLocaleCookie().catch(() => null);
     const next = new URLSearchParams(window.location.search).get("next");
     if (next && next.startsWith("/sso/")) {
       window.location.assign(next);
@@ -123,12 +129,12 @@ export default function TwoFactorChallengePage() {
       const { data, error: challengeErr } = await supabase().auth.mfa.challenge({ factorId: phoneId, channel: "sms" });
       setBusy(false);
       if (challengeErr || !data) {
-        setError(friendlySupabaseMfaError(challengeErr?.message ?? "Couldn't text a code."));
+        setError(friendlySupabaseMfaError(challengeErr?.message ?? tMfa("couldntText")));
         return;
       }
       setPhoneChallengeId(data.id);
       setSentAt(Date.now());
-      setInfo(`We sent a code to ${maskPhone(phoneNumber)}.`);
+      setInfo(tMfa("sentTo", { to: maskPhone(phoneNumber) }));
       return;
     }
     if (next === "email") {
@@ -139,7 +145,7 @@ export default function TwoFactorChallengePage() {
         return;
       }
       setSentAt(Date.now());
-      setInfo(`We sent a code to ${hint ?? "your email"}.`);
+      setInfo(tMfa("sentTo", { to: hint ?? tMfa("yourEmail") }));
       return;
     }
     setBusy(false);
@@ -158,7 +164,7 @@ export default function TwoFactorChallengePage() {
   async function resend() {
     if (!method || method === "totp") return;
     if (sentAt && Date.now() - sentAt < 60_000) {
-      setError("Wait a minute before sending another code.");
+      setError(t("waitBeforeResend"));
       return;
     }
     await deliver(method);
@@ -182,7 +188,7 @@ export default function TwoFactorChallengePage() {
     if (method === "phone") {
       if (!phone || !phoneChallengeId) {
         setBusy(false);
-        setError("Text yourself a code first.");
+        setError(t("textYourselfFirst"));
         return;
       }
       const { error: verifyErr } = await supabase().auth.mfa.verify({
@@ -226,17 +232,17 @@ export default function TwoFactorChallengePage() {
   }
 
   const methods = [
-    totpId ? { id: "totp" as const, label: "Authenticator app", detail: "6-digit code from the app" } : null,
-    phone ? { id: "phone" as const, label: "Text message", detail: maskPhone(phone.phone) } : null,
-    emailOn ? { id: "email" as const, label: "Email code", detail: emailHint ?? "Code sent to your login email" } : null,
+    totpId ? { id: "totp" as const, label: tMfa("authenticatorApp"), detail: t("authenticatorDetail") } : null,
+    phone ? { id: "phone" as const, label: tMfa("textMessage"), detail: maskPhone(phone.phone) } : null,
+    emailOn ? { id: "email" as const, label: tMfa("emailCode"), detail: emailHint ?? t("emailCodeDetail") } : null,
   ].filter((item): item is { id: MfaMethod; label: string; detail: string } => Boolean(item));
 
   const label =
     method === "phone"
-      ? "Enter the 6-digit code from the text message"
+      ? t("enterPhoneCode")
       : method === "email"
-        ? "Enter the 6-digit code from the email"
-        : "Enter the 6-digit code from your authenticator app";
+        ? t("enterEmailCode")
+        : t("enterTotpCode");
 
   return (
     <div
@@ -250,16 +256,13 @@ export default function TwoFactorChallengePage() {
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src="/logo-dark.png" alt="Xpress Entertainment" className="mx-auto mb-2 hidden w-56 dark:block" />
         <p className="mb-6 text-center text-[10px] font-bold uppercase tracking-[0.3em] text-zinc-400 dark:text-zinc-600">
-          Two-Factor Verification
+          {t("twoFactorTitle")}
         </p>
         {!ready ? (
-          <p className="mb-4 text-center text-sm text-zinc-500">Checking your verification methods…</p>
+          <p className="mb-4 text-center text-sm text-zinc-500">{tCommon("loading")}</p>
         ) : !method ? (
           <div className="space-y-3">
-            <p className="text-sm text-zinc-600 dark:text-zinc-300">
-              This password sign-in still needs your passkey. Face ID, Touch ID, a device PIN, or the passkey in
-              1Password or iCloud Keychain will finish it.
-            </p>
+            <p className="text-sm text-zinc-600 dark:text-zinc-300">{t("passkeyHelp")}</p>
             {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
             <label className="flex items-start gap-2 text-sm text-zinc-600 dark:text-zinc-300">
               <input
@@ -269,10 +272,12 @@ export default function TwoFactorChallengePage() {
                 onChange={(e) => setRememberDevice(e.target.checked)}
                 disabled={busy}
               />
-              <span>Remember this device for {rememberDays} days. You can revoke it anytime under My Account → Security.</span>
+              <span>
+                {t("rememberDevice", { days: rememberDays })} {t("rememberDeviceHint")}
+              </span>
             </label>
             <button type="button" onClick={usePasskey} disabled={busy} className="btn-primary w-full disabled:opacity-50">
-              {busy ? "Waiting for the passkey…" : "Use a passkey"}
+              {busy ? t("passkeyWaiting") : t("passkey")}
             </button>
           </div>
         ) : (
@@ -288,7 +293,7 @@ export default function TwoFactorChallengePage() {
             />
             {method !== "totp" && (
               <button type="button" onClick={resend} disabled={busy} className="mb-3 w-full text-center text-xs font-semibold text-brand hover:underline disabled:opacity-50 dark:text-brand-lighter">
-                {busy ? "Sending…" : "Send another code"}
+                {busy ? tCommon("sending") : t("sendAnotherCode")}
               </button>
             )}
             {error && <p className="mb-3 text-sm text-red-600 dark:text-red-400">{error}</p>}
@@ -300,10 +305,12 @@ export default function TwoFactorChallengePage() {
                 onChange={(e) => setRememberDevice(e.target.checked)}
                 disabled={busy}
               />
-              <span>Remember this device for {rememberDays} days. You can revoke it anytime under My Account → Security.</span>
+              <span>
+                {t("rememberDevice", { days: rememberDays })} {t("rememberDeviceHint")}
+              </span>
             </label>
             <button type="submit" disabled={busy || code.length !== 6} className="btn-primary w-full disabled:opacity-50">
-              {busy ? "Verifying…" : "Verify"}
+              {busy ? tCommon("loading") : t("verify")}
             </button>
             <MfaMethodSwitch methods={methods} current={method} onPick={choose} />
             {passkeyOn && (
@@ -313,13 +320,13 @@ export default function TwoFactorChallengePage() {
                 disabled={busy}
                 className="mt-3 w-full text-center text-xs font-semibold text-brand hover:underline disabled:opacity-50 dark:text-brand-lighter"
               >
-                Use a passkey instead
+                {t("passkey")}
               </button>
             )}
           </>
         )}
         <button type="button" onClick={signOut} className="mt-4 w-full text-center text-xs text-zinc-500 hover:underline">
-          Sign in as someone else
+          {t("signInSomeoneElse")}
         </button>
       </form>
     </div>

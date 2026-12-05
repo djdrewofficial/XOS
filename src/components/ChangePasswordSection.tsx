@@ -1,13 +1,13 @@
+import { getTranslations } from "next-intl/server";
 import ChangePasswordForm from "@/components/ChangePasswordForm";
 
 /** Signed-in password change. Shared by My Account and My Account → Security. */
-export default function ChangePasswordSection() {
+export default async function ChangePasswordSection() {
+  const t = await getTranslations("password");
   return (
     <div id="change-password" className="card scroll-mt-24 p-6">
-      <h2 className="card-title mb-1">Change password</h2>
-      <p className="mb-4 text-sm text-zinc-600 dark:text-zinc-400">
-        Choose a new password for your XOS login. You&apos;ll stay signed in here; other devices will be signed out.
-      </p>
+      <h2 className="card-title mb-1">{t("title")}</h2>
+      <p className="mb-4 text-sm text-zinc-600 dark:text-zinc-400">{t("intro")}</p>
       <ChangePasswordForm />
     </div>
   );

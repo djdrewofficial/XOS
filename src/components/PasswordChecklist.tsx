@@ -1,7 +1,17 @@
-import { PASSWORD_RULES } from "@/lib/passwordPolicy";
+import { useTranslations } from "next-intl";
+import { PASSWORD_MIN_LENGTH, PASSWORD_RULES } from "@/lib/passwordPolicy";
+
+const RULE_KEYS = {
+  length: "ruleLength",
+  lower: "ruleLower",
+  upper: "ruleUpper",
+  digit: "ruleDigit",
+  symbol: "ruleSymbol",
+} as const;
 
 /** Live requirement checklist — mirrors the Supabase Auth password policy. */
 export default function PasswordChecklist({ password }: { password: string }) {
+  const t = useTranslations("password");
   return (
     <ul className="mb-4 space-y-1">
       {PASSWORD_RULES.map((rule) => {
@@ -16,7 +26,7 @@ export default function PasswordChecklist({ password }: { password: string }) {
             <span aria-hidden className="w-3 text-center">
               {met ? "✓" : "○"}
             </span>
-            {rule.label}
+            {rule.key in RULE_KEYS ? t(RULE_KEYS[rule.key as keyof typeof RULE_KEYS], { min: PASSWORD_MIN_LENGTH }) : rule.label}
           </li>
         );
       })}

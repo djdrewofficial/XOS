@@ -136,12 +136,15 @@ describe("own-only pay and receipts wiring", () => {
   it("My Hours falls back without general shifts and never shows migration filenames", () => {
     const page = readFileSync(join(process.cwd(), "src/app/(app)/my/hours/page.tsx"), "utf8");
     assert.match(page, /loadOwnPunches/);
-    assert.match(page, /Warehouse and errands clock-in is not set up yet/);
-    assert.match(page, /event hours still show/);
+    // Copy lives in messages/*.json (myHours.warehouseNotSetup); page uses t(…).
+    assert.match(page, /warehouseNotSetup|Warehouse and errands clock-in is not set up yet/);
+    const en = readFileSync(join(process.cwd(), "messages/en.json"), "utf8");
+    assert.match(en, /Warehouse and errands clock-in is not set up yet/);
+    assert.match(en, /[Ee]vent hours still show/);
     // Staff-facing copy must not cite migration numbers or filenames.
     assert.doesNotMatch(page, /00230|00247/);
-    const staffNote = page.match(/Warehouse and errands clock-in is not set up yet[\s\S]{0,200}/)?.[0] ?? "";
-    assert.doesNotMatch(staffNote, /migration/i);
+    assert.doesNotMatch(en, /00230_staff|00247_staff/);
+    assert.doesNotMatch(en.match(/Warehouse and errands[\s\S]{0,200}/)?.[0] ?? "", /migration/i);
   });
 });
 

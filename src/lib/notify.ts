@@ -1,5 +1,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { notificationCopy } from "@/lib/i18nMessages";
+import type { AppLocale } from "@/lib/locale";
+import { withPreferredLanguageFallback } from "@/lib/preferredLanguageColumn";
 
 /* Unified notification dispatcher — the single fan-out for the Notification
    System (migration 00126). Given a notification type + context, it:
@@ -50,7 +53,13 @@ type SettingRow = {
   sms: boolean;
 };
 
-type EmployeeLite = { id: string; email: string | null; phone: string | null; permission_tier: string | null };
+type EmployeeLite = {
+  id: string;
+  email: string | null;
+  phone: string | null;
+  permission_tier: string | null;
+  preferred_language?: string | null;
+};
 
 type Channels = { in_app: boolean; push: boolean; email: boolean; sms: boolean };
 
@@ -97,12 +106,21 @@ async function dispatchInner(supabase: SupabaseClient, typeKey: string, ctx: Not
   // Static-role audiences → all active employees of that tier.
   if (staticRoles.length) {
     const tiers = staticRoles.map((r) => r.audience);
-    const { data: emps } = await supabase
-      .from("employees")
-      .select("id, email, phone, permission_tier")
-      .in("permission_tier", tiers)
-      .eq("is_active", true);
-    for (const emp of (emps ?? []) as EmployeeLite[]) {
+    const empRes = await withPreferredLanguageFallback<EmployeeLite>({
+      withLang: () =>
+        supabase
+          .from("employees")
+          .select("id, email, phone, permission_tier, preferred_language")
+          .in("permission_tier", tiers)
+          .eq("is_active", true),
+      withoutLang: () =>
+        supabase
+          .from("employees")
+          .select("id, email, phone, permission_tier")
+          .in("permission_tier", tiers)
+          .eq("is_active", true),
+    });
+    for (const emp of (empRes.data as EmployeeLite[] | null) ?? []) {
       const r = staticRoles.find((x) => x.audience === emp.permission_tier);
       if (r) mergeRecipient(perEmployee, emp, r);
     }
@@ -118,11 +136,21 @@ async function dispatchInner(supabase: SupabaseClient, typeKey: string, ctx: Not
     }
     const asRow = eventRoleRows.find((r) => r.audience === "event_assigned_staff");
     if (asRow) {
-      const { data: staff } = await supabase
-        .from("event_staff")
-        .select("employee:employees!event_staff_employee_id_fkey(id, email, phone, permission_tier)")
-        .eq("event_id", ctx.eventId);
-      for (const s of (staff ?? []) as unknown as { employee: EmployeeLite | null }[]) {
+      const staffRes = await withPreferredLanguageFallback<{ employee: EmployeeLite | null }>({
+        withLang: () =>
+          supabase
+            .from("event_staff")
+            .select(
+              "employee:employees!event_staff_employee_id_fkey(id, email, phone, permission_tier, preferred_language)",
+            )
+            .eq("event_id", ctx.eventId!),
+        withoutLang: () =>
+          supabase
+            .from("event_staff")
+            .select("employee:employees!event_staff_employee_id_fkey(id, email, phone, permission_tier)")
+            .eq("event_id", ctx.eventId!),
+      });
+      for (const s of (staffRes.data as { employee: EmployeeLite | null }[] | null) ?? []) {
         if (s.employee) mergeRecipient(perEmployee, s.employee, asRow);
       }
     }
@@ -143,12 +171,29 @@ async function dispatchInner(supabase: SupabaseClient, typeKey: string, ctx: Not
 
   if (perEmployee.size === 0) return empty;
 
-  // Render staff copy once (merge tags need an event). Falls back to raw text.
-  const title = await render(supabase, ctx.eventId, t.staff_title_tpl) ?? typeKey;
-  const body = await render(supabase, ctx.eventId, t.staff_body_tpl);
+  // English templates stay in notification_types (settings UI). Spanish is a
+  // code-side fallback from messages/es.json so office settings stay one catalog.
+  const enTitle = (await render(supabase, ctx.eventId, t.staff_title_tpl)) ?? typeKey;
+  const enBody = await render(supabase, ctx.eventId, t.staff_body_tpl);
   const href = t.href_tpl ? substituteHref(t.href_tpl, ctx.eventId) : null;
 
+  async function copyFor(emp: EmployeeLite): Promise<{ title: string; body: string | null }> {
+    const locale: AppLocale = emp.preferred_language === "es" ? "es" : "en";
+    if (locale === "en") return { title: enTitle, body: enBody };
+    const es = notificationCopy("es", typeKey);
+    if (!es) return { title: enTitle, body: enBody };
+    const title = (await render(supabase, ctx.eventId, es.title)) ?? es.title;
+    const body = es.body
+      ? await render(supabase, ctx.eventId, es.body)
+      : null;
+    return { title, body };
+  }
+
   const recipients = [...perEmployee.values()];
+  const copyByEmp = new Map<string, { title: string; body: string | null }>();
+  for (const r of recipients) {
+    copyByEmp.set(r.emp.id, await copyFor(r.emp));
+  }
 
   // ---- In-app bell (targeted per employee) ----
   // payment_received still has a live legacy DB trigger (notify_payment →
@@ -161,7 +206,8 @@ async function dispatchInner(supabase: SupabaseClient, typeKey: string, ctx: Not
   const LEGACY_INAPP = new Set(["payment_received", "time_off_request"]);
   if (ctx.hold) {
     for (const r of recipients.filter((r) => r.ch.in_app)) {
-      held.bells.push({ employeeId: r.emp.id, title, body: body ?? null, href, typeKey });
+      const c = copyByEmp.get(r.emp.id)!;
+      held.bells.push({ employeeId: r.emp.id, title: c.title, body: c.body, href, typeKey });
     }
   } else if (!LEGACY_INAPP.has(typeKey)) {
     // create_targeted_notification is SECURITY DEFINER and no longer executable by
@@ -170,10 +216,11 @@ async function dispatchInner(supabase: SupabaseClient, typeKey: string, ctx: Not
     // client to keep working while blocking direct client/guest /rpc calls.
     const admin = createAdminClient();
     for (const r of recipients.filter((r) => r.ch.in_app)) {
+      const c = copyByEmp.get(r.emp.id)!;
       await admin.rpc("create_targeted_notification", {
         p_type: typeKey,
-        p_title: title,
-        p_body: body ?? null,
+        p_title: c.title,
+        p_body: c.body,
         p_href: href,
         p_target_employee: r.emp.id,
         p_target_roles: [],
@@ -182,31 +229,72 @@ async function dispatchInner(supabase: SupabaseClient, typeKey: string, ctx: Not
   }
 
   // ---- Push (Expo) ----
-  // Resolved recipients cover employees; role audiences with push on ALSO reach
-  // owner/unlinked-staff devices (no employee_id) via device_tokens.effective_tier.
-  const pushEmpIds = recipients.filter((r) => r.ch.push).map((r) => r.emp.id);
+  // Group by language so Spanish speakers get Spanish push copy. Role-tier
+  // owner devices (no employee row) stay on English.
   const pushTiers = rows.filter((r) => STATIC_ROLES.has(r.audience) && r.push).map((r) => r.audience);
+  const pushRecipients = recipients.filter((r) => r.ch.push);
+  const byLang = new Map<string, { ids: string[]; title: string; body: string | null }>();
+  for (const r of pushRecipients) {
+    const c = copyByEmp.get(r.emp.id)!;
+    const key = `${c.title}\0${c.body ?? ""}`;
+    const bucket = byLang.get(key) ?? { ids: [], title: c.title, body: c.body };
+    bucket.ids.push(r.emp.id);
+    byLang.set(key, bucket);
+  }
   if (ctx.hold) {
-    if (pushEmpIds.length || pushTiers.length) held.pushes.push({ employeeIds: pushEmpIds, tiers: pushTiers, title, body: body ?? null, href });
-  } else if (pushEmpIds.length || pushTiers.length) {
-    await sendPush(supabase, pushEmpIds, pushTiers, { title, body: body ?? undefined, href });
+    for (const bucket of byLang.values()) {
+      held.pushes.push({
+        employeeIds: bucket.ids,
+        tiers: [],
+        title: bucket.title,
+        body: bucket.body,
+        href,
+      });
+    }
+    if (pushTiers.length) {
+      held.pushes.push({
+        employeeIds: [],
+        tiers: pushTiers,
+        title: enTitle,
+        body: enBody,
+        href,
+      });
+    }
+  } else {
+    for (const bucket of byLang.values()) {
+      await sendPush(supabase, bucket.ids, [], {
+        title: bucket.title,
+        body: bucket.body ?? undefined,
+        href,
+      });
+    }
+    if (pushTiers.length) {
+      await sendPush(supabase, [], pushTiers, {
+        title: enTitle,
+        body: enBody ?? undefined,
+        href,
+      });
+    }
   }
 
   // ---- Email (staff alert) ----
   const emailTargets = recipients.filter((r) => r.ch.email && r.emp.email);
   if (emailTargets.length) {
     const sender = ctx.eventId ? await resolveSender(supabase, ctx.eventId) : null;
-    const emailRows = emailTargets.map((r) => ({
-      event_id: ctx.eventId ?? null,
-      client_id: null,
-      to_address: r.emp.email,
-      from_name: sender?.name ?? "Xpress Entertainment",
-      from_address: sender?.email ?? null,
-      reply_to: sender?.reply_to ?? null,
-      subject: title,
-      body_html: `<p>${escapeHtml(body ?? title)}</p>`,
-      status: ctx.hold ? "held" : "queued",
-    }));
+    const emailRows = emailTargets.map((r) => {
+      const c = copyByEmp.get(r.emp.id)!;
+      return {
+        event_id: ctx.eventId ?? null,
+        client_id: null,
+        to_address: r.emp.email,
+        from_name: sender?.name ?? "Xpress Entertainment",
+        from_address: sender?.email ?? null,
+        reply_to: sender?.reply_to ?? null,
+        subject: c.title,
+        body_html: `<p>${escapeHtml(c.body ?? c.title)}</p>`,
+        status: ctx.hold ? "held" : "queued",
+      };
+    });
     const inserted = await supabase.from("email_log").insert(emailRows).select("id");
     if (ctx.hold && inserted.error) throw new Error(inserted.error.message);
     held.emailIds = ((inserted.data ?? []) as { id: string }[]).map((row) => row.id);
@@ -215,14 +303,16 @@ async function dispatchInner(supabase: SupabaseClient, typeKey: string, ctx: Not
   // ---- SMS (staff alert) ----
   const smsTargets = recipients.filter((r) => r.ch.sms && r.emp.phone);
   if (smsTargets.length) {
-    const smsBody = [title, body].filter(Boolean).join(" — ");
-    const smsRows = smsTargets.map((r) => ({
-      event_id: ctx.eventId ?? null,
-      client_id: null,
-      to_number: r.emp.phone,
-      body: smsBody,
-      status: ctx.hold ? "held" : "queued",
-    }));
+    const smsRows = smsTargets.map((r) => {
+      const c = copyByEmp.get(r.emp.id)!;
+      return {
+        event_id: ctx.eventId ?? null,
+        client_id: null,
+        to_number: r.emp.phone,
+        body: [c.title, c.body].filter(Boolean).join(" — "),
+        status: ctx.hold ? "held" : "queued",
+      };
+    });
     const inserted = await supabase.from("sms_log").insert(smsRows).select("id");
     if (ctx.hold && inserted.error) throw new Error(inserted.error.message);
     held.smsIds = ((inserted.data ?? []) as { id: string }[]).map((row) => row.id);
@@ -249,20 +339,39 @@ function mergeRecipient(
 }
 
 async function fetchEmployee(supabase: SupabaseClient, id: string): Promise<EmployeeLite | null> {
-  const { data } = await supabase
-    .from("employees")
-    .select("id, email, phone, permission_tier")
-    .eq("id", id)
-    .eq("is_active", true)
-    .maybeSingle();
-  return (data as EmployeeLite | null) ?? null;
+  const res = await withPreferredLanguageFallback<EmployeeLite>({
+    withLang: () =>
+      supabase
+        .from("employees")
+        .select("id, email, phone, permission_tier, preferred_language")
+        .eq("id", id)
+        .eq("is_active", true)
+        .maybeSingle(),
+    withoutLang: () =>
+      supabase
+        .from("employees")
+        .select("id, email, phone, permission_tier")
+        .eq("id", id)
+        .eq("is_active", true)
+        .maybeSingle(),
+  });
+  return (res.data as EmployeeLite | null) ?? null;
+}
+
+/** Legacy notification_types seeds used &lt;client_full_name&gt;; render_merge_tags only has &lt;client_name&gt;. */
+function normalizeStaffTpl(tpl: string): string {
+  return tpl.replaceAll("<client_full_name>", "<client_name>");
 }
 
 async function render(supabase: SupabaseClient, eventId: string | null | undefined, tpl: string | null): Promise<string | null> {
   if (!tpl) return null;
-  if (!eventId) return tpl;
-  const { data, error } = await supabase.rpc("render_merge_tags", { p_event_id: eventId, p_template: tpl });
-  if (error || typeof data !== "string") return tpl;
+  const normalized = normalizeStaffTpl(tpl);
+  if (!eventId) return normalized;
+  const { data, error } = await supabase.rpc("render_merge_tags", {
+    p_event_id: eventId,
+    p_template: normalized,
+  });
+  if (error || typeof data !== "string") return normalized;
   return data;
 }
 

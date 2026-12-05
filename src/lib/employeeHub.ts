@@ -29,10 +29,25 @@ export const FIELD_STAFF_OPTIONAL_MODULES: ReadonlySet<string> = new Set([
   "gallery",
 ]);
 
+/** next-intl nav.* key for hub labels (English `label` kept as fallback). */
+export type EmployeeHubLabelKey =
+  | "home"
+  | "myEvents"
+  | "myHours"
+  | "myPay"
+  | "receipts"
+  | "timeOff"
+  | "myAccount"
+  | "inbox"
+  | "equipment";
+
 /** Always-available hub destinations for field staff (auth only; not module-gated). */
 export type EmployeeHubItem = {
   href: string;
+  /** English fallback for any code that still reads label. */
   label: string;
+  /** Message key under nav.* for Sidebar translations. */
+  labelKey: EmployeeHubLabelKey;
   /** Icon key resolved in Sidebar (keeps this file icon-free for middleware). */
   icon:
     | "home"
@@ -49,18 +64,18 @@ export type EmployeeHubItem = {
 };
 
 export const EMPLOYEE_HUB_CORE: readonly EmployeeHubItem[] = [
-  { href: "/", label: "Home", icon: "home" },
-  { href: "/events", label: "My Events", icon: "events" },
-  { href: "/my/hours", label: "My Hours", icon: "hours" },
-  { href: "/my/pay", label: "My Pay", icon: "pay" },
-  { href: "/my/receipts", label: "Receipts", icon: "receipts" },
-  { href: "/account/time-off", label: "Time Off", icon: "timeOff" },
-  { href: "/account", label: "My Account", icon: "account" },
+  { href: "/", label: "Home", labelKey: "home", icon: "home" },
+  { href: "/events", label: "My Events", labelKey: "myEvents", icon: "events" },
+  { href: "/my/hours", label: "My Hours", labelKey: "myHours", icon: "hours" },
+  { href: "/my/pay", label: "My Pay", labelKey: "myPay", icon: "pay" },
+  { href: "/my/receipts", label: "Receipts", labelKey: "receipts", icon: "receipts" },
+  { href: "/account/time-off", label: "Time Off", labelKey: "timeOff", icon: "timeOff" },
+  { href: "/account", label: "My Account", labelKey: "myAccount", icon: "account" },
 ] as const;
 
 export const EMPLOYEE_HUB_OPTIONAL: readonly EmployeeHubItem[] = [
-  { href: "/inbox", label: "Inbox", icon: "inbox", module: "inbox" },
-  { href: "/equipment", label: "Equipment", icon: "equipment", module: "equipment" },
+  { href: "/inbox", label: "Inbox", labelKey: "inbox", icon: "inbox", module: "inbox" },
+  { href: "/equipment", label: "Equipment", labelKey: "equipment", icon: "equipment", module: "equipment" },
 ] as const;
 
 export function canSeeModule(can: Record<string, Access> | undefined, module: string): boolean {

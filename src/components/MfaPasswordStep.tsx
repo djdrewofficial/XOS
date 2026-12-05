@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useTranslations } from "next-intl";
 import AuthenticatorCodeField from "@/components/AuthenticatorCodeField";
 import MfaMethodSwitch from "@/components/MfaMethodSwitch";
 import { emailMfaAvailability, sendEmailMfaCode } from "@/app/(app)/account/mfaActions";
@@ -24,6 +25,8 @@ export default function MfaPasswordStep({
   onCode: (value: string) => void;
   onSelection: (selection: MfaPasswordSelection) => void;
 }) {
+  const t = useTranslations("mfa");
+  const tCommon = useTranslations("common");
   const [supabase] = useState(() => createClient());
   const [method, setMethod] = useState<MfaMethod>("totp");
   const [totpOn, setTotpOn] = useState(false);
@@ -74,11 +77,11 @@ export default function MfaPasswordStep({
     const { data, error: challengeErr } = await supabase.auth.mfa.challenge({ factorId: phone.id, channel: "sms" });
     setBusy(false);
     if (challengeErr || !data) {
-      setError(friendlySupabaseMfaError(challengeErr?.message ?? "Couldn't text a code."));
+      setError(friendlySupabaseMfaError(challengeErr?.message ?? t("couldntText")));
       return;
     }
     setPhoneChallengeId(data.id);
-    setInfo(`We sent a code to ${maskPhone(phone.phone)}.`);
+    setInfo(t("sentTo", { to: maskPhone(phone.phone) }));
   }
 
   async function sendEmail() {
@@ -90,7 +93,7 @@ export default function MfaPasswordStep({
       setError(result.error);
       return;
     }
-    setInfo(`We sent a code to ${emailHint ?? "your email"}.`);
+    setInfo(t("sentTo", { to: emailHint ?? t("yourEmail") }));
   }
 
   function choose(next: MfaMethod) {
@@ -103,16 +106,16 @@ export default function MfaPasswordStep({
   }
 
   const methods: { id: MfaMethod; label: string; detail?: string }[] = [];
-  if (totpOn) methods.push({ id: "totp", label: "Authenticator app" });
-  if (phone) methods.push({ id: "phone", label: "Text message", detail: maskPhone(phone.phone) });
-  if (emailOn) methods.push({ id: "email", label: "Email code", detail: emailHint ?? undefined });
+  if (totpOn) methods.push({ id: "totp", label: t("authenticatorApp") });
+  if (phone) methods.push({ id: "phone", label: t("textMessage"), detail: maskPhone(phone.phone) });
+  if (emailOn) methods.push({ id: "email", label: t("emailCode"), detail: emailHint ?? undefined });
 
   const label =
     method === "phone"
-      ? "Text message code"
+      ? t("textMessageCode")
       : method === "email"
-        ? "Email code"
-        : "Authenticator code";
+        ? t("emailCode")
+        : t("authenticatorCode");
 
   return (
     <div className="mb-4">
@@ -123,18 +126,18 @@ export default function MfaPasswordStep({
         label={label}
         hint={
           method === "email"
-            ? "Email codes sign you in. If an authenticator or text factor is also on, this code is checked and then the password is saved."
-            : "We check this code, then save the new password."
+            ? t("emailHint")
+            : t("checkThenSave")
         }
       />
       {method === "phone" && !phoneChallengeId && (
         <button type="button" onClick={sendPhone} disabled={busy} className="mb-2 text-xs font-semibold text-brand hover:underline disabled:opacity-50">
-          {busy ? "Sending…" : "Text me a code"}
+          {busy ? tCommon("sending") : t("textMeCode")}
         </button>
       )}
       {method === "email" && !info && (
         <button type="button" onClick={sendEmail} disabled={busy} className="mb-2 text-xs font-semibold text-brand hover:underline disabled:opacity-50">
-          {busy ? "Sending…" : "Email me a code"}
+          {busy ? tCommon("sending") : t("emailMeCode")}
         </button>
       )}
       {error && <p className="mb-2 text-sm text-red-600 dark:text-red-400">{error}</p>}

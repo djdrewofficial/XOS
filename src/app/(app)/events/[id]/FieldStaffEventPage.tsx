@@ -6,6 +6,7 @@
 
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { getLocale, getTranslations } from "next-intl/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Me } from "@/lib/auth";
 import { money } from "@/lib/types";
@@ -17,6 +18,8 @@ import { DemoModeBanner } from "@/components/EventDemoMode";
 import { addEventNote } from "../actions";
 import {
   findOpenPunch,
+  formatHm,
+  formatNyDateLong,
   nyToday,
   openPunchInAt,
   pickClockInAssignment,
@@ -24,14 +27,6 @@ import {
 } from "@/lib/staffHome";
 import { loadOwnPunches } from "@/lib/loadOwnPunches";
 import { FIELD_STAFF_TABS, loadFieldStaffEvent, type FieldStaffTab } from "./fieldStaffLoader";
-
-const fmtTime = (t: string | null) => {
-  if (!t) return "—";
-  const [h, m] = t.split(":").map(Number);
-  const ampm = h >= 12 ? "PM" : "AM";
-  const hh = h % 12 === 0 ? 12 : h % 12;
-  return `${hh}:${String(m).padStart(2, "0")} ${ampm}`;
-};
 
 /** Catalog descriptions may be rich text — show them as plain text (no raw HTML). */
 const plain = (html: string | null | undefined) =>
@@ -64,9 +59,12 @@ export default async function FieldStaffEventPage({
     : "client";
   const data = await loadFieldStaffEvent(supabase, me, id, activeTab);
   if (!data) notFound();
+  const t = await getTranslations("fieldEvent");
+  const locale = await getLocale();
+  const fmtTime = (time: string | null) => formatHm(time, locale) || "—";
   const { event, clients, staff, addons, vendors, equipment, notes, files, planner } = data;
   const canEdit = me.can.events === "edit";
-  const dateObj = event.event_date ? new Date(`${event.event_date}T12:00:00`) : null;
+  const dateLabel = event.event_date ? formatNyDateLong(event.event_date, locale) : t("dateNotSet");
   const mine = staff.filter((s) => s.employee_id === me.employeeId);
   const internalNotes = notes.filter((n) => n.kind !== "logistics");
   const logisticsNotes = notes.filter((n) => n.kind === "logistics");
@@ -86,49 +84,49 @@ export default async function FieldStaffEventPage({
           <div key={ec.id} className="card p-5">
             <h2 className="text-base font-bold text-zinc-900 dark:text-white">
               {`${c.first_name} ${c.last_name}`.trim()}
-              {ec.is_primary && <span className="ml-2 chip bg-brand/10 text-brand dark:text-brand-lighter">Primary</span>}
+              {ec.is_primary && <span className="ml-2 chip bg-brand/10 text-brand dark:text-brand-lighter">{t("primary")}</span>}
             </h2>
             {ec.role && <p className="text-xs text-zinc-500">{ec.role}</p>}
             <dl className="mt-3 space-y-1 text-sm">
-              {c.organization && <Row label="Organization">{c.organization}</Row>}
-              <Row label="Cell">{c.cell_phone ? <a href={tel(c.cell_phone)} className="text-brand hover:underline">{c.cell_phone}</a> : "—"}</Row>
-              <Row label="Email">{c.email ? <a href={`mailto:${c.email}`} className="text-brand hover:underline">{c.email}</a> : "—"}</Row>
-              {event.use_client_address && c.mailing_address && <Row label="Address">{c.mailing_address}</Row>}
+              {c.organization && <Row label={t("organization")}>{c.organization}</Row>}
+              <Row label={t("cell")}>{c.cell_phone ? <a href={tel(c.cell_phone)} className="text-brand hover:underline">{c.cell_phone}</a> : "—"}</Row>
+              <Row label={t("email")}>{c.email ? <a href={`mailto:${c.email}`} className="text-brand hover:underline">{c.email}</a> : "—"}</Row>
+              {event.use_client_address && c.mailing_address && <Row label={t("address")}>{c.mailing_address}</Row>}
             </dl>
           </div>
         );
       })}
-      {clientList.length === 0 && <p className="text-sm text-zinc-500">No client on this event.</p>}
+      {clientList.length === 0 && <p className="text-sm text-zinc-500">{t("noClient")}</p>}
     </div>
   );
 
   const detailsTab = (
     <div className="grid gap-5 lg:grid-cols-2">
       <div className="card p-5">
-        <h2 className="card-title">Event Details</h2>
+        <h2 className="card-title">{t("eventDetails")}</h2>
         <dl className="space-y-1 text-sm">
-          <Row label="Type">{event.event_type?.name ?? "—"}</Row>
-          <Row label="Name">{event.name || "—"}</Row>
-          <Row label="Date">{dateObj ? dateObj.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" }) : "—"}</Row>
-          <Row label="Setup">{fmtTime(event.setup_time)}</Row>
-          <Row label="Start / End">{fmtTime(event.start_time)} / {fmtTime(event.end_time)}</Row>
-          <Row label="Guests">{event.guest_count ?? "—"}</Row>
+          <Row label={t("type")}>{event.event_type?.name ?? "—"}</Row>
+          <Row label={t("name")}>{event.name || "—"}</Row>
+          <Row label={t("date")}>{event.event_date ? dateLabel : "—"}</Row>
+          <Row label={t("setup")}>{fmtTime(event.setup_time)}</Row>
+          <Row label={t("startEnd")}>{fmtTime(event.start_time)} / {fmtTime(event.end_time)}</Row>
+          <Row label={t("guests")}>{event.guest_count ?? "—"}</Row>
         </dl>
       </div>
       <div className="card p-5">
-        <h2 className="card-title">Venue</h2>
+        <h2 className="card-title">{t("venue")}</h2>
         {venue ? (
           <dl className="space-y-1 text-sm">
-            <Row label="Name">{venue.name}</Row>
-            {event.venue_room?.name && <Row label="Room">{event.venue_room.name}</Row>}
-            <Row label="Address">
+            <Row label={t("name")}>{venue.name}</Row>
+            {event.venue_room?.name && <Row label={t("room")}>{event.venue_room.name}</Row>}
+            <Row label={t("address")}>
               {[venue.address, venue.city, venue.state, venue.zip].filter(Boolean).join(", ") || "—"}
             </Row>
-            {venue.contact_name && <Row label="Contact">{venue.contact_name}</Row>}
-            {venue.phone && <Row label="Phone"><a href={tel(venue.phone)} className="text-brand hover:underline">{venue.phone}</a></Row>}
+            {venue.contact_name && <Row label={t("contact")}>{venue.contact_name}</Row>}
+            {venue.phone && <Row label={t("phone")}><a href={tel(venue.phone)} className="text-brand hover:underline">{venue.phone}</a></Row>}
           </dl>
         ) : (
-          <p className="text-sm text-zinc-500">{event.use_client_address ? "At the client's address (see Client tab)." : "No venue set."}</p>
+          <p className="text-sm text-zinc-500">{event.use_client_address ? t("atClientAddress") : t("noVenue")}</p>
         )}
       </div>
     </div>
@@ -138,10 +136,10 @@ export default async function FieldStaffEventPage({
   const financialsTab = (
     <div className="grid gap-5 lg:grid-cols-2">
       <div className="card p-5">
-        <h2 className="card-title">Package</h2>
-        <p className="font-semibold">{event.package?.name ?? "No package"}</p>
+        <h2 className="card-title">{t("package")}</h2>
+        <p className="font-semibold">{event.package?.name ?? t("noPackage")}</p>
         {event.package?.included_hours != null && (
-          <p className="text-xs text-zinc-500">{event.package.included_hours} hours included</p>
+          <p className="text-xs text-zinc-500">{t("hoursIncluded", { count: event.package.included_hours })}</p>
         )}
         {(event.package_description_override ?? event.package?.description) && (
           <p className="mt-2 whitespace-pre-wrap text-sm text-zinc-600 dark:text-zinc-400">
@@ -150,12 +148,12 @@ export default async function FieldStaffEventPage({
         )}
       </div>
       <div className="card p-5">
-        <h2 className="card-title">Add-Ons</h2>
-        {addons.length === 0 && <p className="text-sm text-zinc-500">No add-ons.</p>}
+        <h2 className="card-title">{t("addOns")}</h2>
+        {addons.length === 0 && <p className="text-sm text-zinc-500">{t("noAddOns")}</p>}
         <ul className="space-y-3 text-sm">
           {addons.map((a) => (
             <li key={a.id}>
-              <span className="font-semibold">{a.name ?? "Add-on"}</span>
+              <span className="font-semibold">{a.name ?? t("addon")}</span>
               {a.quantity > 1 && <span className="text-zinc-500"> ×{a.quantity}</span>}
               {a.description && (
                 <p className="mt-1 whitespace-pre-wrap text-xs text-zinc-600 dark:text-zinc-400">{plain(a.description)}</p>
@@ -224,14 +222,14 @@ export default async function FieldStaffEventPage({
     : null;
   const coveredNames: string[] = [];
   if (openStaffId) {
-    const openName = openAssignRow?.event?.name || (mine.some((s) => s.id === openStaffId) ? event.name : null) || "Event";
-    coveredNames.push(openName || "Event");
+    const openName = openAssignRow?.event?.name || (mine.some((s) => s.id === openStaffId) ? event.name : null) || t("eventFallback");
+    coveredNames.push(openName || t("eventFallback"));
     for (const a of todayAssignments) {
-      const n = a.eventName || "Event";
+      const n = a.eventName || t("eventFallback");
       if (!coveredNames.includes(n)) coveredNames.push(n);
     }
   } else if (openShiftId) {
-    coveredNames.push("General shift");
+    coveredNames.push(t("generalShift"));
   }
 
   // Clock in only on today's event pages when nothing else is open.
@@ -247,16 +245,18 @@ export default async function FieldStaffEventPage({
     <div className="space-y-5">
       {mine.length > 0 && (
         <div className="card p-5">
-          <h2 className="card-title">My Assignment</h2>
+          <h2 className="card-title">{t("myAssignment")}</h2>
           <ul className="mb-4 space-y-3 text-sm">
             {mine.map((s) => (
               <li key={s.id}>
-                <div className="font-semibold">{s.role ?? "Staff"}</div>
+                <div className="font-semibold">{s.role ?? t("staff")}</div>
                 <div className="text-xs text-zinc-500">
                   {fmtTime(s.start_time ?? event.start_time)} – {fmtTime(s.end_time ?? event.end_time)}
-                  {s.flat_wage != null && Number(s.flat_wage) > 0 && <> · Wage {money(Number(s.flat_wage))}</>}
+                  {s.flat_wage != null && Number(s.flat_wage) > 0 && (
+                    <> · {t("wage")} {money(Number(s.flat_wage), locale)}</>
+                  )}
                   {s.pay_type === "hourly" && s.hourly_rate_override != null && (
-                    <> · ${Number(s.hourly_rate_override).toFixed(2)}/hr</>
+                    <> · ${Number(s.hourly_rate_override).toFixed(2)}{t("perHour")}</>
                   )}
                 </div>
                 {s.notes && <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">{s.notes}</p>}
@@ -278,16 +278,16 @@ export default async function FieldStaffEventPage({
         <table className="w-full text-sm">
           <thead className="table-head">
             <tr>
-              <th className="px-4 py-2">Name</th>
-              <th className="px-4 py-2">Role</th>
-              <th className="px-4 py-2">Time</th>
+              <th className="px-4 py-2">{t("name")}</th>
+              <th className="px-4 py-2">{t("role")}</th>
+              <th className="px-4 py-2">{t("time")}</th>
             </tr>
           </thead>
           <tbody>
             {staff.map((s) => (
               <tr key={s.id} className="row">
                 <td className="px-4 py-2">
-                  {s.stage_name || `${s.first_name ?? ""} ${s.last_name ?? ""}`.trim() || "Staff"}
+                  {s.stage_name || `${s.first_name ?? ""} ${s.last_name ?? ""}`.trim() || t("staff")}
                 </td>
                 <td className="px-4 py-2">{s.role ?? "—"}</td>
                 <td className="px-4 py-2 whitespace-nowrap">
@@ -296,7 +296,7 @@ export default async function FieldStaffEventPage({
               </tr>
             ))}
             {staff.length === 0 && (
-              <tr><td colSpan={3} className="px-4 py-6 text-center text-zinc-500">No staff assigned.</td></tr>
+              <tr><td colSpan={3} className="px-4 py-6 text-center text-zinc-500">{t("noStaffAssigned")}</td></tr>
             )}
           </tbody>
         </table>
@@ -308,7 +308,7 @@ export default async function FieldStaffEventPage({
     <div className="grid gap-5 lg:grid-cols-2">
       {vendors.map((v) => (
         <div key={v.id} className="card p-5">
-          <h2 className="text-base font-bold text-zinc-900 dark:text-white">{v.vendor?.company_name ?? "(unknown vendor)"}</h2>
+          <h2 className="text-base font-bold text-zinc-900 dark:text-white">{v.vendor?.company_name ?? t("unknownVendor")}</h2>
           <div className="mt-0.5 flex items-center gap-1.5">
             <span className="rounded bg-black/[0.07] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-zinc-700 dark:bg-white/10 dark:text-zinc-300">{v.role}</span>
             {v.vendor?.category && <span className="text-xs text-zinc-500">{v.vendor.category}</span>}
@@ -316,15 +316,15 @@ export default async function FieldStaffEventPage({
           {v.notes && <p className="mt-2 text-xs text-zinc-600 dark:text-zinc-400">{v.notes}</p>}
         </div>
       ))}
-      {vendors.length === 0 && <p className="text-sm text-zinc-500">No vendors on this event.</p>}
+      {vendors.length === 0 && <p className="text-sm text-zinc-500">{t("noVendors")}</p>}
     </div>
   );
 
   const logisticsTab = (
     <div className="grid gap-5 lg:grid-cols-2">
       <div className="card p-5">
-        <h2 className="card-title">Equipment</h2>
-        {equipment.length === 0 && <p className="text-sm text-zinc-500">No equipment listed.</p>}
+        <h2 className="card-title">{t("equipment")}</h2>
+        {equipment.length === 0 && <p className="text-sm text-zinc-500">{t("noEquipment")}</p>}
         <ul className="divide-y divide-zinc-100 text-sm dark:divide-white/[0.06]">
           {equipment.map((r) => (
             <li key={r.id} className="flex items-center justify-between py-2">
@@ -333,17 +333,17 @@ export default async function FieldStaffEventPage({
                 {r.quantity > 1 && <span className="text-zinc-500"> ×{r.quantity}</span>}
                 {r.notes && <span className="block text-xs text-zinc-500">{r.notes}</span>}
               </span>
-              <span className={`text-xs font-semibold ${r.packed ? "text-emerald-600" : "text-zinc-400"}`}>{r.packed ? "Packed" : "Not packed"}</span>
+              <span className={`text-xs font-semibold ${r.packed ? "text-emerald-600" : "text-zinc-400"}`}>{r.packed ? t("packed") : t("notPacked")}</span>
             </li>
           ))}
         </ul>
       </div>
       <div className="card p-5">
-        <h2 className="card-title">Load-In &amp; Driving</h2>
+        <h2 className="card-title">{t("loadInDriving")}</h2>
         <dl className="space-y-2 text-sm">
-          <div><dt className="label-xs">Load-in</dt><dd className="whitespace-pre-wrap">{venue?.load_in_details || "—"}</dd></div>
-          <div><dt className="label-xs">Driving notes</dt><dd className="whitespace-pre-wrap">{venue?.driving_notes || "—"}</dd></div>
-          {venue?.notes && <div><dt className="label-xs">Venue notes</dt><dd className="whitespace-pre-wrap">{venue.notes}</dd></div>}
+          <div><dt className="label-xs">{t("loadIn")}</dt><dd className="whitespace-pre-wrap">{venue?.load_in_details || "—"}</dd></div>
+          <div><dt className="label-xs">{t("drivingNotes")}</dt><dd className="whitespace-pre-wrap">{venue?.driving_notes || "—"}</dd></div>
+          {venue?.notes && <div><dt className="label-xs">{t("venueNotes")}</dt><dd className="whitespace-pre-wrap">{venue.notes}</dd></div>}
         </dl>
         {logisticsNotes.length > 0 && (
           <ul className="mt-4 space-y-2 text-sm">
@@ -358,8 +358,8 @@ export default async function FieldStaffEventPage({
 
   const documentsTab = (
     <div className="card max-w-2xl p-5">
-      <h2 className="card-title">Timeline</h2>
-      {files.length === 0 && <p className="text-sm text-zinc-500">No timeline uploaded yet.</p>}
+      <h2 className="card-title">{t("timeline")}</h2>
+      {files.length === 0 && <p className="text-sm text-zinc-500">{t("noTimeline")}</p>}
       <ul className="space-y-1 text-sm">
         {files.map((f) => (
           <li key={f.id}>
@@ -381,21 +381,21 @@ export default async function FieldStaffEventPage({
       {planner && event.planning_seeded && (
         <div className="card p-5">
           <h2 className="card-title">
-            Event Planner
+            {t("eventPlanner")}
             {event.demo_mode && (
-              <span className="ml-2 rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">Demo</span>
+              <span className="ml-2 rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">{t("demo")}</span>
             )}
           </h2>
           {event.demo_mode && (
-            <p className="mb-2 text-sm text-amber-800 dark:text-amber-200">Sample data, not real client prep.</p>
+            <p className="mb-2 text-sm text-amber-800 dark:text-amber-200">{t("sampleData")}</p>
           )}
           <EventSectionNotes eventId={id} sections={planner.sections} canEdit={canEdit} />
         </div>
       )}
       {!event.planning_seeded && viboLink && (
         <div className="card p-5">
-          <h2 className="card-title">Event Planner</h2>
-          <a href={viboLink} target="_blank" rel="noreferrer" className="text-sm text-brand hover:underline">Open Vibo →</a>
+          <h2 className="card-title">{t("eventPlanner")}</h2>
+          <a href={viboLink} target="_blank" rel="noreferrer" className="text-sm text-brand hover:underline">{t("openVibo")}</a>
         </div>
       )}
       {planner && planner.playlists.length > 0 && <EventPlaylistsPanel playlists={planner.playlists} />}
@@ -403,11 +403,11 @@ export default async function FieldStaffEventPage({
         <DoNotPlayPanel eventId={id} text={planner.doNotPlayText} songs={planner.doNotPlaySongs} canEdit={canEdit} />
       )}
       <div className="card p-5">
-        <h2 className="card-title">Notes</h2>
+        <h2 className="card-title">{t("notes")}</h2>
         {canEdit && (
           <form action={addEventNote.bind(null, id)} className="mb-4 flex gap-2">
-            <input name="body" placeholder="Add a note…" className="input w-full" />
-            <button className="btn-primary px-5">Add</button>
+            <input name="body" placeholder={t("addNote")} className="input w-full" />
+            <button className="btn-primary px-5">{t("add")}</button>
           </form>
         )}
         {event.internal_notes && (
@@ -420,7 +420,7 @@ export default async function FieldStaffEventPage({
               <span className="ml-2 text-xs text-zinc-400">{n.created_at.slice(0, 10)}</span>
             </li>
           ))}
-          {internalNotes.length === 0 && !event.internal_notes && <li className="text-zinc-500">No notes yet.</li>}
+          {internalNotes.length === 0 && !event.internal_notes && <li className="text-zinc-500">{t("noNotes")}</li>}
         </ul>
       </div>
     </div>
@@ -434,18 +434,18 @@ export default async function FieldStaffEventPage({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
             <h1 className="truncate text-lg font-bold text-zinc-900 dark:text-white">
-              {event.name || "(unnamed event)"}
+              {event.name || t("unnamedEvent")}
               {event.event_number && <span className="ml-2 text-xs font-semibold text-zinc-400 dark:text-zinc-600">#{event.event_number}</span>}
               {event.demo_mode && (
                 <span className="ml-2 rounded bg-amber-500 px-1.5 py-0.5 align-middle text-[11px] font-semibold uppercase tracking-wide text-white">
-                  Demo Mode
+                  {t("demoMode")}
                 </span>
               )}
             </h1>
             <p className="text-xs text-zinc-500">
-              {dateObj ? dateObj.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" }) : "Date not set"}
-              {" · "}Client: <span className="text-zinc-700 dark:text-zinc-300">{primary ? `${primary.first_name} ${primary.last_name}`.trim() : "—"}</span>
-              {" · "}Venue: <span className="text-zinc-700 dark:text-zinc-300">{venue?.name ?? "—"}</span>
+              {dateLabel}
+              {" · "}{t("client")}: <span className="text-zinc-700 dark:text-zinc-300">{primary ? `${primary.first_name} ${primary.last_name}`.trim() : "—"}</span>
+              {" · "}{t("venue")}: <span className="text-zinc-700 dark:text-zinc-300">{venue?.name ?? "—"}</span>
             </p>
           </div>
           {event.status && (
@@ -471,20 +471,20 @@ export default async function FieldStaffEventPage({
       <div className="mb-5 grid gap-4 lg:grid-cols-2">
         <div className="card p-4">
           <div className="mb-2 flex items-center justify-between">
-            <h2 className="card-title mb-0">Event Details</h2>
-            {event.event_number && <span className="text-[10px] font-bold text-zinc-400 dark:text-zinc-600">EVENT ID: {event.event_number}</span>}
+            <h2 className="card-title mb-0">{t("eventDetails")}</h2>
+            {event.event_number && <span className="text-[10px] font-bold text-zinc-400 dark:text-zinc-600">{t("eventId")}: {event.event_number}</span>}
           </div>
           <dl className="space-y-1 text-sm">
-            <Row label="Type:">{event.event_type?.name ?? "—"}</Row>
-            <Row label="Setup:">{fmtTime(event.setup_time)}</Row>
-            <Row label="Times:">{fmtTime(event.start_time)} / {fmtTime(event.end_time)}</Row>
+            <Row label={`${t("type")}:`}>{event.event_type?.name ?? "—"}</Row>
+            <Row label={`${t("setup")}:`}>{fmtTime(event.setup_time)}</Row>
+            <Row label={`${t("times")}:`}>{fmtTime(event.start_time)} / {fmtTime(event.end_time)}</Row>
           </dl>
         </div>
         <div className="card p-4">
-          <h2 className="card-title">Status Details</h2>
+          <h2 className="card-title">{t("statusDetails")}</h2>
           <dl className="space-y-1 text-sm">
-            <Row label="Salesperson:">{event.salesperson ? `${event.salesperson.first_name} ${event.salesperson.last_name}` : "—"}</Row>
-            <Row label="Status:">{event.status?.name ?? "—"}</Row>
+            <Row label={`${t("salesperson")}:`}>{event.salesperson ? `${event.salesperson.first_name} ${event.salesperson.last_name}` : "—"}</Row>
+            <Row label={`${t("status")}:`}>{event.status?.name ?? "—"}</Row>
           </dl>
         </div>
       </div>
@@ -493,19 +493,19 @@ export default async function FieldStaffEventPage({
         active={activeTab}
         basePath={`/events/${id}`}
         tabs={[
-          { id: "client", label: "Client", badge: clientList.length, content: clientTab },
-          { id: "details", label: "Details", content: detailsTab },
-          { id: "financials", label: "Inclusions", content: financialsTab },
-          { id: "staff", label: "Staff", badge: staff.length, content: staffTab },
-          { id: "vendors", label: "Vendors", badge: vendors.length, content: vendorsTab },
-          { id: "logistics", label: "Logistics", content: logisticsTab },
-          { id: "documents", label: "Documents", content: documentsTab },
-          { id: "notes", label: "Planning / Notes", content: notesTab },
+          { id: "client", label: t("client"), badge: clientList.length, content: clientTab },
+          { id: "details", label: t("details"), content: detailsTab },
+          { id: "financials", label: t("inclusions"), content: financialsTab },
+          { id: "staff", label: t("staff"), badge: staff.length, content: staffTab },
+          { id: "vendors", label: t("vendors"), badge: vendors.length, content: vendorsTab },
+          { id: "logistics", label: t("logistics"), content: logisticsTab },
+          { id: "documents", label: t("documents"), content: documentsTab },
+          { id: "notes", label: t("notes"), content: notesTab },
         ]}
       />
 
       <p className="mt-8 text-xs text-zinc-400">
-        <Link href="/events" className="hover:underline">← My events</Link>
+        <Link href="/events" className="hover:underline">{t("backMyEvents")}</Link>
       </p>
     </div>
   );

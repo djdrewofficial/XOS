@@ -25,6 +25,7 @@ import {
   type TimeClockSettingsLite,
 } from "@/lib/timeClock";
 import { loadOwnPunches } from "@/lib/loadOwnPunches";
+import { tMsg } from "@/lib/i18nMessages";
 
 function clean(v: FormDataEntryValue | null): string | null {
   const s = (v ?? "").toString().trim();
@@ -203,18 +204,19 @@ export async function selfPunch(eventStaffId: string, formData: FormData): Promi
 
   await requireModule("events", "view", { mode: "throw" });
   const supabase = await createClient();
+  const me = await getMe(supabase);
+  const locale = me?.preferredLanguage ?? "en";
   const {
     data: { user },
   } = await supabase.auth.getUser();
-  if (!user) throw new Error("Not signed in.");
+  if (!user) throw new Error(tMsg(locale, "staffActionErrors.notSignedIn"));
 
-  if (!(await featCheckInEnabled(supabase))) throw new Error("Check in/out is turned off.");
+  if (!(await featCheckInEnabled(supabase))) throw new Error(tMsg(locale, "staffActionErrors.checkInOff"));
   const settings = await loadSettings(supabase);
-  if (settings && settings.enabled === false) throw new Error("Time clock is turned off.");
+  if (settings && settings.enabled === false) throw new Error(tMsg(locale, "staffActionErrors.timeClockOff"));
 
-  const me = await getMe(supabase);
   const empId = me?.employeeId ?? (await employeeIdForUser(supabase, user.id));
-  if (!empId) throw new Error("Not authorized.");
+  if (!empId) throw new Error(tMsg(locale, "common.notAuthorized"));
 
   const dayShift = formData.get("day_shift") === "1" || formData.get("day_shift") === "true";
   const today = nyToday();
@@ -249,13 +251,13 @@ export async function selfPunch(eventStaffId: string, formData: FormData): Promi
   }
 
   if (punchType === "in") {
-    const refuse = refuseSecondOpenClockIn(punches);
+    const refuse = refuseSecondOpenClockIn(punches, locale);
     if (refuse) throw new Error(refuse);
   }
 
   const loc = locFromForm(formData);
   if (loc.location_missing && !canPunchWithoutLocation(settings)) {
-    throw new Error("Location is required to punch. Enable location and try again.");
+    throw new Error(tMsg(locale, "staffActionErrors.locationRequired"));
   }
 
   const clientPunchedAt = clean(formData.get("punched_at")) ?? new Date().toISOString();
@@ -269,9 +271,9 @@ export async function selfPunch(eventStaffId: string, formData: FormData): Promi
       .select("id, employee_id, status")
       .eq("id", openStaffShiftId)
       .maybeSingle();
-    if (!shift || shift.employee_id !== empId) throw new Error("Not authorized.");
+    if (!shift || shift.employee_id !== empId) throw new Error(tMsg(locale, "common.notAuthorized"));
     if (shift.status === "approved" || shift.status === "locked" || shift.status === "paid") {
-      throw new Error("This timesheet is locked. Ask an admin to unlock it.");
+      throw new Error(tMsg(locale, "staffActionErrors.timesheetLocked"));
     }
     const realInAt =
       openPunchInAt(punches, { kind: "shift", staffShiftId: openStaffShiftId }) ?? realPunchAt;
@@ -308,9 +310,9 @@ export async function selfPunch(eventStaffId: string, formData: FormData): Promi
     .select("id, employee_id, event_id, timesheet_status")
     .eq("id", targetId)
     .maybeSingle();
-  if (!row || row.employee_id !== empId) throw new Error("Not authorized.");
+  if (!row || row.employee_id !== empId) throw new Error(tMsg(locale, "common.notAuthorized"));
   if (row.timesheet_status === "approved" || row.timesheet_status === "locked" || row.timesheet_status === "paid") {
-    throw new Error("This timesheet is locked. Ask an admin to unlock it.");
+    throw new Error(tMsg(locale, "staffActionErrors.timesheetLocked"));
   }
 
   const venue = await venueCoords(supabase, row.event_id as string);
@@ -361,7 +363,7 @@ export async function selfPunch(eventStaffId: string, formData: FormData): Promi
       const a = chainCandidates.find((x) => x.eventStaffId === id);
       const status = a?.timesheetStatus ?? (id === targetId ? row.timesheet_status : null);
       if (status === "approved" || status === "locked" || status === "paid") {
-        throw new Error("This timesheet is locked. Ask an admin to unlock it.");
+        throw new Error(tMsg(locale, "staffActionErrors.timesheetLocked"));
       }
     }
 
@@ -476,21 +478,22 @@ export async function selfPunchGeneralShift(formData: FormData): Promise<SelfPun
 
   await requireModule("events", "view", { mode: "throw" });
   const supabase = await createClient();
+  const me = await getMe(supabase);
+  const locale = me?.preferredLanguage ?? "en";
   const {
     data: { user },
   } = await supabase.auth.getUser();
-  if (!user) throw new Error("Not signed in.");
+  if (!user) throw new Error(tMsg(locale, "staffActionErrors.notSignedIn"));
 
-  if (!(await featCheckInEnabled(supabase))) throw new Error("Check in/out is turned off.");
+  if (!(await featCheckInEnabled(supabase))) throw new Error(tMsg(locale, "staffActionErrors.checkInOff"));
   const settings = await loadSettings(supabase);
-  if (settings && settings.enabled === false) throw new Error("Time clock is turned off.");
+  if (settings && settings.enabled === false) throw new Error(tMsg(locale, "staffActionErrors.timeClockOff"));
 
-  const me = await getMe(supabase);
   const empId = me?.employeeId ?? (await employeeIdForUser(supabase, user.id));
-  if (!empId) throw new Error("Not authorized.");
+  if (!empId) throw new Error(tMsg(locale, "common.notAuthorized"));
 
   const workTypeId = clean(formData.get("work_type_id"));
-  if (!workTypeId) throw new Error("Pick what you are working on.");
+  if (!workTypeId) throw new Error(tMsg(locale, "generalShift.pickWorkType"));
   const note = clean(formData.get("note"));
 
   const { data: wt, error: wtErr } = await supabase
@@ -499,15 +502,15 @@ export async function selfPunchGeneralShift(formData: FormData): Promise<SelfPun
     .eq("id", workTypeId)
     .maybeSingle();
   if (wtErr) throw new Error(wtErr.message);
-  if (!wt || wt.active === false) throw new Error("That work type is not available.");
+  if (!wt || wt.active === false) throw new Error(tMsg(locale, "staffActionErrors.workTypeUnavailable"));
 
   const punches = await loadOwnPunches(supabase, empId);
-  const refuse = refuseSecondOpenClockIn(punches);
+  const refuse = refuseSecondOpenClockIn(punches, locale);
   if (refuse) throw new Error(refuse);
 
   const loc = locFromForm(formData);
   if (loc.location_missing && !canPunchWithoutLocation(settings)) {
-    throw new Error("Location is required to punch. Enable location and try again.");
+    throw new Error(tMsg(locale, "staffActionErrors.locationRequired"));
   }
 
   // Snapshot hourly rate at clock-in (same source payroll uses for general shifts).

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useTranslations } from "next-intl";
 import type { MfaMethod } from "@/lib/mfaMethods";
 
 export default function MfaMethodSwitch({
@@ -12,19 +13,20 @@ export default function MfaMethodSwitch({
   current: MfaMethod;
   onPick: (id: MfaMethod) => void;
 }) {
+  const t = useTranslations("mfa");
   const [open, setOpen] = useState(false);
   const others = methods.filter((method) => method.id !== current);
   if (others.length === 0) return null;
   if (!open) {
     return (
       <button type="button" onClick={() => setOpen(true)} className="mt-4 w-full text-center text-sm font-semibold text-brand hover:underline dark:text-brand-lighter">
-        Try another way
+        {t("tryAnotherWay")}
       </button>
     );
   }
   return (
     <div className="mt-4 space-y-2">
-      <p className="text-center text-[10px] font-bold uppercase tracking-[0.2em] text-zinc-400">Try another way</p>
+      <p className="text-center text-[10px] font-bold uppercase tracking-[0.2em] text-zinc-400">{t("tryAnotherWay")}</p>
       {others.map((method) => (
         <button
           key={method.id}

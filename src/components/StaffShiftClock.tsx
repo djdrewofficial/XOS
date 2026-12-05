@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
+import { useLocale, useTranslations } from "next-intl";
 import PendingSubmit from "@/components/PendingSubmit";
 import { selfPunch } from "@/app/(app)/time-clock/actions";
 import { requestHoursChange } from "@/app/(app)/my/hours/actions";
@@ -61,6 +62,8 @@ export default function StaffShiftClock({
   showFixLink?: boolean;
 }) {
   const router = useRouter();
+  const t = useTranslations("clock");
+  const locale = useLocale();
   const [fixing, setFixing] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [pending, start] = useTransition();
@@ -102,12 +105,14 @@ export default function StaffShiftClock({
           const outAt = result.clockedOutAt as string;
           const ms = Number(result.durationMs ?? 0);
           setSummary(
-            `Clocked out at ${formatClockTime(outAt)}. Time on the clock: ${formatDurationHoursMinutes(ms)}.`,
+            t("clockedOutAt", { time: formatClockTime(outAt, locale) }) +
+              ". " +
+              t("timeOnClock", { duration: formatDurationHoursMinutes(ms) }),
           );
         }
         router.refresh();
       } catch (e) {
-        setErr(e instanceof Error ? e.message : "Punch failed.");
+        setErr(e instanceof Error ? e.message : t("punchFailed"));
       }
     });
   }
@@ -120,7 +125,7 @@ export default function StaffShiftClock({
           onClick={() => setFixing((v) => !v)}
           className="text-xs text-zinc-500 underline hover:text-zinc-700 dark:hover:text-zinc-300"
         >
-          Forgot to clock in or out? Ask for a fix
+          {t("forgotFix")}
         </button>
         {fixing && (
           <form
@@ -134,23 +139,23 @@ export default function StaffShiftClock({
             className="mt-2 space-y-2 rounded-lg border border-zinc-200 bg-white p-3 dark:border-white/10 dark:bg-zinc-900"
           >
             <label className="block">
-              <span className="text-[10px] text-zinc-500">Correct check-in</span>
+              <span className="text-[10px] text-zinc-500">{t("correctCheckIn")}</span>
               <input type="datetime-local" name="check_in" className="input w-full py-1 text-sm" />
             </label>
             <label className="block">
-              <span className="text-[10px] text-zinc-500">Correct check-out</span>
+              <span className="text-[10px] text-zinc-500">{t("correctCheckOut")}</span>
               <input type="datetime-local" name="check_out" className="input w-full py-1 text-sm" />
             </label>
-            <input name="reason" placeholder="Reason (optional)" className="input w-full py-1 text-sm" />
+            <input name="reason" placeholder={t("reasonOptional")} className="input w-full py-1 text-sm" />
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setFixing(false)} className="px-2 py-1 text-sm text-zinc-500">
-                Cancel
+                {t("cancel")}
               </button>
               <PendingSubmit
-                pendingLabel="Sending…"
+                pendingLabel={t("sending")}
                 className="rounded-md bg-brand px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-60"
               >
-                Request
+                {t("request")}
               </PendingSubmit>
             </div>
           </form>
@@ -162,7 +167,9 @@ export default function StaffShiftClock({
     return (
       <div className="space-y-2">
         <p className="text-sm text-zinc-500">
-          {clockedInAt ? `Clocked in at ${formatClockTime(clockedInAt)}` : "Time clock off"}
+          {clockedInAt
+            ? t("clockedInAt", { time: formatClockTime(clockedInAt, locale) })
+            : t("timeClockOff")}
         </p>
         {fixForm}
       </div>
@@ -179,15 +186,15 @@ export default function StaffShiftClock({
   }
 
   const isOut = mode === "out";
-  const pendingLabel = isOut ? "Clocking out…" : "Clocking in…";
-  const label = isOut ? "Clock out" : "Clock in";
+  const pendingLabel = isOut ? t("clockingOut") : t("clockingIn");
+  const label = isOut ? t("clockOut") : t("clockIn");
 
   return (
     <div className="space-y-3">
       {isOut && (
         <div className="rounded-xl border border-emerald-600/30 bg-emerald-500/10 p-4">
           <p className="text-xs font-bold uppercase tracking-wide text-emerald-800 dark:text-emerald-200">
-            On the clock
+            {t("onTheClock")}
           </p>
           {coveredEventNames.length > 0 && (
             <p className="mt-1 text-sm font-semibold text-zinc-900 dark:text-white">
@@ -196,7 +203,7 @@ export default function StaffShiftClock({
           )}
           {clockedInAt && (
             <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-300">
-              Clocked in at {formatClockTime(clockedInAt)}
+              {t("clockedInAt", { time: formatClockTime(clockedInAt, locale) })}
               {runningLabel ? ` · ${runningLabel}` : ""}
             </p>
           )}

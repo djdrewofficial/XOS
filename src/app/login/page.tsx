@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useTranslations } from "next-intl";
 import { faApple, faGoogle } from "@fortawesome/free-brands-svg-icons";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import AuthShell from "@/components/AuthShell";
@@ -10,23 +11,26 @@ import PasskeyLogin from "@/components/PasskeyLogin";
 import { cancelPasskeyCeremony } from "@/lib/passkeyBrowser";
 import { createClient } from "@/lib/supabase/client";
 import { safeStaffNext, staffCallbackUrl } from "@/lib/staffSso";
+import { syncMyLocaleCookie } from "@/app/(app)/account/localeActions";
 
 type Step = "choices" | "email";
 
-const ERRORS: Record<string, string> = {
-  "not-staff": "That Google or Apple account is not an XOS staff login.",
-  sso: "Google or Apple sign-in did not finish. Check the provider setup and try again.",
+const ERROR_KEYS: Record<string, "errorNotStaff" | "errorSso"> = {
+  "not-staff": "errorNotStaff",
+  sso: "errorSso",
 };
 
 export default function LoginPage() {
   const router = useRouter();
+  const t = useTranslations("auth");
+  const tCommon = useTranslations("common");
   const [step, setStep] = useState<Step>("choices");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(() => {
     if (typeof window === "undefined") return null;
     const code = new URLSearchParams(window.location.search).get("error");
-    return code && ERRORS[code] ? ERRORS[code] : null;
+    return code && ERROR_KEYS[code] ? t(ERROR_KEYS[code]) : null;
   });
   const [loading, setLoading] = useState(false);
 
@@ -45,7 +49,7 @@ export default function LoginPage() {
     const supabase = createClient();
     const { data: signIn, error: signError } = await supabase.auth.signInWithPassword({ email, password });
     if (signError) {
-      setError(signError.message);
+      setError(/invalid login credentials/i.test(signError.message) ? t("invalidCredentials") : signError.message);
       setLoading(false);
       return;
     }
@@ -57,9 +61,11 @@ export default function LoginPage() {
       (aal?.nextLevel === "aal2" && aal.currentLevel !== "aal2") ||
       ((emailMfa || passkeyMfa) && aal?.currentLevel !== "aal2");
     if (needsSecondFactor) {
+      // Cookie sync after 2FA succeeds (session is elevated there).
       router.push(next ? `/2fa?next=${encodeURIComponent(next)}` : "/2fa");
       return;
     }
+    await syncMyLocaleCookie().catch(() => null);
     if (next) {
       window.location.assign(next);
       return;
@@ -68,6 +74,7 @@ export default function LoginPage() {
   }
 
   async function afterPasskey() {
+    await syncMyLocaleCookie().catch(() => null);
     const next = safeStaffNext(new URLSearchParams(window.location.search).get("next"));
     if (next) {
       window.location.assign(next);
@@ -85,7 +92,7 @@ export default function LoginPage() {
     const next = safeStaffNext(new URLSearchParams(window.location.search).get("next"));
     const redirectTo = staffCallbackUrl(window.location.origin, next);
     if (!redirectTo) {
-      setError("This address cannot start Google or Apple sign-in.");
+      setError(t("ssoStartBlocked"));
       setLoading(false);
       return;
     }
@@ -101,22 +108,22 @@ export default function LoginPage() {
   }
 
   return (
-    <AuthShell subtitle="XOS · Xpress Operating System">
+    <AuthShell subtitle={t("brand")}>
       {step === "choices" ? (
-        <div className="space-y-3" role="group" aria-label="Sign in">
+        <div className="space-y-3" role="group" aria-label={t("signInAria")}>
           <PasskeyLogin choice onSignedIn={afterPasskey} />
-          <ChoiceButton label="Email" onClick={() => { setError(null); setStep("email"); }} />
+          <ChoiceButton label={t("emailOrPhone")} onClick={() => { setError(null); setStep("email"); }} />
           <ChoiceButton label="Google" icon={faGoogle} disabled={loading} onClick={() => void startSso("google")} />
           <ChoiceButton label="Apple" icon={faApple} disabled={loading} onClick={() => void startSso("apple")} />
           {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
-          <p className="text-center text-xs text-zinc-500">Staff sign-in. A passkey finishes on its own. Google and Apple ask for your passkey or code unless this device is remembered.</p>
+          <p className="text-center text-xs text-zinc-500">{t("staffSignIn")}</p>
         </div>
       ) : (
         <form onSubmit={handleSubmit}>
           <button type="button" onClick={goChoices} className="mb-4 text-sm font-semibold text-brand hover:underline dark:text-brand-lighter">
-            Back
+            {tCommon("back")}
           </button>
-          <label className="label-xs" htmlFor="staff-email">Email</label>
+          <label className="label-xs" htmlFor="staff-email">{t("emailOrPhone")}</label>
           <input
             id="staff-email"
             type="email"
@@ -126,7 +133,7 @@ export default function LoginPage() {
             onChange={(e) => setEmail(e.target.value)}
             className="input mb-4 w-full"
           />
-          <label className="label-xs" htmlFor="staff-password">Password</label>
+          <label className="label-xs" htmlFor="staff-password">{t("password")}</label>
           <input
             id="staff-password"
             type="password"
@@ -138,10 +145,10 @@ export default function LoginPage() {
           />
           {error && <p className="mb-3 text-sm text-red-600 dark:text-red-400">{error}</p>}
           <button type="submit" disabled={loading} className="btn-primary w-full disabled:opacity-50">
-            {loading ? "Signing in…" : "Log On"}
+            {loading ? t("signingIn") : t("logOn")}
           </button>
           <Link href="/auth/forgot-password" className="mt-4 block w-full text-center text-xs text-zinc-500 hover:underline">
-            Forgot password?
+            {t("forgotPassword")}
           </Link>
         </form>
       )}

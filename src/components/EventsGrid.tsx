@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
+import { useLocale, useTranslations } from "next-intl";
+import { bcp47 } from "@/lib/locale";
 
 export type GridRow = {
   id: string;
@@ -10,36 +12,36 @@ export type GridRow = {
   values: Record<string, string | number | null>;
 };
 
-type ColumnDef = { id: string; label: string; align?: "right"; money?: boolean };
+type ColumnDef = { id: string; labelKey: string; align?: "right"; money?: boolean };
 
 const EVERY_COLUMN: ColumnDef[] = [
-  { id: "event_number", label: "Event ID" },
-  { id: "event_date", label: "Event Date" },
-  { id: "event_name", label: "Event Name" },
-  { id: "event_type", label: "Event Type" },
-  { id: "client", label: "Client" },
-  { id: "client_cell", label: "Client Cell Phone" },
-  { id: "client_email", label: "Client Email" },
-  { id: "status", label: "Status" },
-  { id: "package", label: "Package" },
-  { id: "addons", label: "Add-Ons" },
-  { id: "balance_due", label: "Balance Due", align: "right", money: true },
-  { id: "total_fee", label: "Total Fee", align: "right", money: true },
-  { id: "payments_received", label: "Payments Received", align: "right", money: true },
-  { id: "venue", label: "Venue" },
-  { id: "salesperson", label: "Salesperson" },
-  { id: "assigned_employees", label: "Assigned Employees" },
-  { id: "assigned_vendors", label: "Assigned Vendors" },
-  { id: "inquiry_source", label: "Inquiry Source" },
-  { id: "guest_count", label: "Guest Count", align: "right" },
-  { id: "setup_time", label: "Setup Time" },
-  { id: "start_time", label: "Start Time" },
-  { id: "end_time", label: "End Time" },
-  { id: "booked_date", label: "Date Booked" },
-  { id: "contract_sent", label: "Contract Sent" },
-  { id: "contract_due", label: "Contract Due" },
-  { id: "initial_contact", label: "Initial Contact" },
-  { id: "created", label: "Inquiry Created" },
+  { id: "event_number", labelKey: "event_number" },
+  { id: "event_date", labelKey: "event_date" },
+  { id: "event_name", labelKey: "event_name" },
+  { id: "event_type", labelKey: "event_type" },
+  { id: "client", labelKey: "client" },
+  { id: "client_cell", labelKey: "client_cell" },
+  { id: "client_email", labelKey: "client_email" },
+  { id: "status", labelKey: "status" },
+  { id: "package", labelKey: "package" },
+  { id: "addons", labelKey: "addons" },
+  { id: "balance_due", labelKey: "balance_due", align: "right", money: true },
+  { id: "total_fee", labelKey: "total_fee", align: "right", money: true },
+  { id: "payments_received", labelKey: "payments_received", align: "right", money: true },
+  { id: "venue", labelKey: "venue" },
+  { id: "salesperson", labelKey: "salesperson" },
+  { id: "assigned_employees", labelKey: "assigned_employees" },
+  { id: "assigned_vendors", labelKey: "assigned_vendors" },
+  { id: "inquiry_source", labelKey: "inquiry_source" },
+  { id: "guest_count", labelKey: "guest_count", align: "right" },
+  { id: "setup_time", labelKey: "setup_time" },
+  { id: "start_time", labelKey: "start_time" },
+  { id: "end_time", labelKey: "end_time" },
+  { id: "booked_date", labelKey: "booked_date" },
+  { id: "contract_sent", labelKey: "contract_sent" },
+  { id: "contract_due", labelKey: "contract_due" },
+  { id: "initial_contact", labelKey: "initial_contact" },
+  { id: "created", labelKey: "created" },
 ];
 
 const DEFAULT_VISIBLE = [
@@ -52,14 +54,15 @@ const SETTINGS_KEY = "xos-events-settings";
 
 type StatusColorMode = "row" | "cell" | "none";
 
-function money(n: number) {
-  return n.toLocaleString("en-US", { style: "currency", currency: "USD" });
-}
-
 /** moneyFree: field-staff mode — the fee / balance / payment columns don't exist
     (the rows carry no money; see lib/eventSource). */
 export default function EventsGrid({ rows, moneyFree = false }: { rows: GridRow[]; moneyFree?: boolean }) {
   const router = useRouter();
+  const t = useTranslations("eventsList");
+  const locale = useLocale();
+  const moneyFmt = (n: number) =>
+    n.toLocaleString(bcp47(locale), { style: "currency", currency: "USD" });
+  const colLabel = (c: ColumnDef) => t(`cols.${c.labelKey}`);
   const ALL_COLUMNS = useMemo(() => (moneyFree ? EVERY_COLUMN.filter((c) => !c.money) : EVERY_COLUMN), [moneyFree]);
   const [visible, setVisible] = useState<string[]>(DEFAULT_VISIBLE);
   const [filters, setFilters] = useState<Record<string, string>>({});
@@ -126,7 +129,7 @@ export default function EventsGrid({ rows, moneyFree = false }: { rows: GridRow[
         const v = r.values[col];
         if (v === null || v === undefined) return false;
         const def = ALL_COLUMNS.find((c) => c.id === col);
-        const display = def?.money && typeof v === "number" ? money(v) : String(v);
+        const display = def?.money && typeof v === "number" ? moneyFmt(v) : String(v);
         return display.toLowerCase().includes(needle);
       });
     }
@@ -162,18 +165,18 @@ export default function EventsGrid({ rows, moneyFree = false }: { rows: GridRow[
                 : "border border-zinc-300 bg-white text-zinc-600 hover:border-brand dark:border-white/10 dark:bg-white/[0.04] dark:text-zinc-400"
             }`}
           >
-            {v}
+            {t(v)}
           </button>
         ))}
-        <span className="text-xs text-zinc-500">{filtered.length} events</span>
+        <span className="text-xs text-zinc-500">{t("eventCount", { count: filtered.length })}</span>
         <span className="flex-1" />
         {Object.values(filters).some((f) => f.trim()) && (
           <button onClick={() => setFilters({})} className="text-xs font-semibold text-zinc-500 hover:underline">
-            Clear filters
+            {t("clearFilters")}
           </button>
         )}
         <button onClick={() => setSettingsOpen(true)} className="btn-ghost px-3.5 py-1.5 text-xs">
-          ⚙ Columns
+          ⚙ {t("columns")}
         </button>
       </div>
 
@@ -188,7 +191,7 @@ export default function EventsGrid({ rows, moneyFree = false }: { rows: GridRow[
                   <input
                     value={filters[c.id] ?? ""}
                     onChange={(e) => setFilters((f) => ({ ...f, [c.id]: e.target.value }))}
-                    placeholder="search…"
+                    placeholder={t("search")}
                     className="input w-full min-w-20 px-2 py-1 text-xs font-normal"
                   />
                 </th>
@@ -204,7 +207,7 @@ export default function EventsGrid({ rows, moneyFree = false }: { rows: GridRow[
                   }
                   className={`cursor-pointer px-3 py-2 select-none hover:text-brand dark:hover:text-brand-lighter ${c.align === "right" ? "text-right" : "text-left"}`}
                 >
-                  {c.label}
+                  {colLabel(c)}
                   <span className="ml-1 opacity-60">
                     {sort.col === c.id ? (sort.dir === 1 ? "▲" : "▼") : "⇅"}
                   </span>
@@ -224,7 +227,7 @@ export default function EventsGrid({ rows, moneyFree = false }: { rows: GridRow[
                   const v = r.values[c.id];
                   let display: string;
                   if (v === null || v === undefined) display = "—";
-                  else if (c.money && typeof v === "number") display = money(v);
+                  else if (c.money && typeof v === "number") display = moneyFmt(v);
                   else display = String(v);
                   if (c.id === "status" && v) {
                     return (
@@ -256,7 +259,7 @@ export default function EventsGrid({ rows, moneyFree = false }: { rows: GridRow[
             {filtered.length === 0 && (
               <tr>
                 <td colSpan={cols.length} className="px-4 py-10 text-center text-zinc-500">
-                  No events match.
+                  {t("noMatch")}
                 </td>
               </tr>
             )}
@@ -269,21 +272,21 @@ export default function EventsGrid({ rows, moneyFree = false }: { rows: GridRow[
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm" onClick={() => setSettingsOpen(false)}>
           <div className="card w-full max-w-2xl bg-white/95 p-6 dark:bg-zinc-950/95" onClick={(e) => e.stopPropagation()}>
             <div className="mb-4 flex items-center justify-between">
-              <h2 className="text-lg font-bold text-zinc-900 dark:text-white">Event List Settings</h2>
+              <h2 className="text-lg font-bold text-zinc-900 dark:text-white">{t("listSettings")}</h2>
               <button onClick={() => setSettingsOpen(false)} className="btn-primary px-4 py-1.5 text-xs">
-                Done
+                {t("done")}
               </button>
             </div>
             <div className="grid gap-5 sm:grid-cols-2">
               <div>
-                <h3 className="card-title">Show These Fields</h3>
+                <h3 className="card-title">{t("settingsTitle")}</h3>
                 <ul className="space-y-1">
                   {visible.map((id, idx) => {
                     const def = ALL_COLUMNS.find((c) => c.id === id);
                     if (!def) return null;
                     return (
                       <li key={id} className="flex items-center justify-between rounded-lg bg-black/[0.04] px-3 py-1.5 text-sm dark:bg-white/[0.06]">
-                        <span>{def.label}</span>
+                        <span>{colLabel(def)}</span>
                         <span className="flex gap-1">
                           <button
                             disabled={idx === 0}
@@ -320,7 +323,7 @@ export default function EventsGrid({ rows, moneyFree = false }: { rows: GridRow[
                 </ul>
               </div>
               <div>
-                <h3 className="card-title">Available Options</h3>
+                <h3 className="card-title">{t("availableOptions")}</h3>
                 <ul className="max-h-80 space-y-1 overflow-y-auto pr-1">
                   {hidden.map((c) => (
                     <li key={c.id}>
@@ -328,58 +331,58 @@ export default function EventsGrid({ rows, moneyFree = false }: { rows: GridRow[
                         onClick={() => saveVisible([...visible, c.id])}
                         className="flex w-full items-center justify-between rounded-lg border border-zinc-200 px-3 py-1.5 text-left text-sm transition-colors hover:border-brand dark:border-white/10 dark:hover:border-brand-light"
                       >
-                        {c.label}
-                        <span className="text-xs font-bold text-brand dark:text-brand-lighter">+ add</span>
+                        {colLabel(c)}
+                        <span className="text-xs font-bold text-brand dark:text-brand-lighter">+ {t("add")}</span>
                       </button>
                     </li>
                   ))}
-                  {hidden.length === 0 && <li className="text-xs text-zinc-500">Everything is shown.</li>}
+                  {hidden.length === 0 && <li className="text-xs text-zinc-500">{t("everythingShown")}</li>}
                 </ul>
               </div>
             </div>
             <p className="mt-4 text-xs text-zinc-500">
-              Use ↑ ↓ to reorder. Your column setup is saved on this browser.
+              {t("reorderHint")}
             </p>
 
             <div className="mt-6 grid gap-5 border-t border-zinc-200 pt-5 dark:border-white/10 sm:grid-cols-2">
               <div>
-                <h3 className="card-title">Appearance</h3>
-                <label className="label-xs">Apply Status Color To</label>
+                <h3 className="card-title">{t("appearance")}</h3>
+                <label className="label-xs">{t("statusColorTo")}</label>
                 <select
                   value={statusColorMode}
                   onChange={(e) => setStatusColorMode(e.target.value as StatusColorMode)}
                   className="input w-full"
                 >
-                  <option value="row">Entire Row</option>
-                  <option value="cell">Status Field Only</option>
-                  <option value="none">None</option>
+                  <option value="row">{t("entireRow")}</option>
+                  <option value="cell">{t("statusFieldOnly")}</option>
+                  <option value="none">{t("none")}</option>
                 </select>
               </div>
               <div>
-                <h3 className="card-title">Default Sort Order</h3>
-                <p className="mb-2 text-[11px] text-zinc-500">Controls how the list is ordered when it loads.</p>
+                <h3 className="card-title">{t("defaultSort")}</h3>
+                <p className="mb-2 text-[11px] text-zinc-500">{t("sortHelp")}</p>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="label-xs">Sort By</label>
+                    <label className="label-xs">{t("sortBy")}</label>
                     <select
                       value={sort.col}
                       onChange={(e) => setSort((s) => ({ ...s, col: e.target.value }))}
                       className="input w-full"
                     >
                       {ALL_COLUMNS.map((c) => (
-                        <option key={c.id} value={c.id}>{c.label}</option>
+                        <option key={c.id} value={c.id}>{colLabel(c)}</option>
                       ))}
                     </select>
                   </div>
                   <div>
-                    <label className="label-xs">Sort Order</label>
+                    <label className="label-xs">{t("sortOrder")}</label>
                     <select
                       value={String(sort.dir)}
                       onChange={(e) => setSort((s) => ({ ...s, dir: e.target.value === "-1" ? -1 : 1 }))}
                       className="input w-full"
                     >
-                      <option value="1">Ascending</option>
-                      <option value="-1">Descending</option>
+                      <option value="1">{t("ascending")}</option>
+                      <option value="-1">{t("descending")}</option>
                     </select>
                   </div>
                 </div>

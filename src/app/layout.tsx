@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import { NextIntlClientProvider } from "next-intl";
+import { getLocale, getMessages } from "next-intl/server";
 import "./globals.css";
 // Font Awesome: load CSS once here and stop the library injecting it per-icon,
 // otherwise icons flash huge on first paint in Next.js
@@ -22,14 +24,17 @@ export const metadata: Metadata = {
   description: "Xpress Entertainment back-office CRM",
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  const locale = await getLocale();
+  const messages = await getMessages();
+
   return (
     <html
-      lang="en"
+      lang={locale}
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
       <body className="min-h-full flex flex-col font-[family-name:var(--font-geist-sans)]">
@@ -39,7 +44,7 @@ export default function RootLayout({
               "try{if(localStorage.getItem('xos-theme')==='dark')document.documentElement.classList.add('dark')}catch(e){}",
           }}
         />
-        {children}
+        <NextIntlClientProvider messages={messages}>{children}</NextIntlClientProvider>
       </body>
     </html>
   );

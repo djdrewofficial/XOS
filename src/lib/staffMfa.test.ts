@@ -180,7 +180,8 @@ describe("email factor migration", () => {
     assert.match(middleware, /decideMfaGate/);
     assert.match(middleware, /readMfaEmailStepUp/);
     assert.match(challenge, /MfaMethodSwitch/);
-    assert.match(methodSwitch, /Try another way/);
+    assert.match(methodSwitch, /tryAnotherWay/);
+    assert.match(readFileSync(join(root, "messages/en.json"), "utf8"), /"tryAnotherWay": "Try another way"/);
     assert.match(challenge, /channel: "sms"/);
     assert.match(security, /00209_staff_email_mfa\.sql/);
     assert.match(sender, /loggedBodyHtml: EMAIL_MFA_LOG_HTML/);

@@ -1,3 +1,5 @@
+import { bcp47, type AppLocale } from "@/lib/locale";
+
 export type EventStatus = {
   id: string;
   name: string;
@@ -159,8 +161,11 @@ export type Payment = {
   bank_deposit_ref?: string | null;
 };
 
-export function money(n: number | null | undefined): string {
-  return (n ?? 0).toLocaleString("en-US", { style: "currency", currency: "USD" });
+export function money(
+  n: number | null | undefined,
+  locale: AppLocale | string = "en",
+): string {
+  return (n ?? 0).toLocaleString(bcp47(locale), { style: "currency", currency: "USD" });
 }
 
 export function eventTotal(e: XEvent): number {

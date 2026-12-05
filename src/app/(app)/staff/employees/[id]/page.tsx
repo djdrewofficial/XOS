@@ -180,6 +180,20 @@ export default async function EmployeeProfilePage({
             <input type="number" name="profession_since" defaultValue={emp.profession_since ?? ""} className="input w-full" placeholder="2016" />
           </div>
           <div className="col-span-2">
+            <label className="label-xs">Language</label>
+            <select
+              name="preferred_language"
+              defaultValue={emp.preferred_language === "es" ? "es" : "en"}
+              className="input w-full"
+            >
+              <option value="en">English</option>
+              <option value="es">Spanish</option>
+            </select>
+            <p className="mt-1 text-xs text-zinc-500">
+              Staff app language for this employee (emails, texts, and push use the same preference).
+            </p>
+          </div>
+          <div className="col-span-2">
             <label className="label-xs">Biography</label>
             <textarea name="bio" rows={3} defaultValue={emp.bio ?? ""} className="input w-full" placeholder="Used on Meet Your DJ emails later…" />
           </div>

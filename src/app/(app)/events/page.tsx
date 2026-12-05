@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { getTranslations } from "next-intl/server";
 import { createClient } from "@/lib/supabase/server";
 import EventsGrid, { type GridRow } from "@/components/EventsGrid";
 import AddEventModal from "@/components/AddEventModal";
@@ -15,6 +16,7 @@ export default async function EventsPage({ searchParams }: { searchParams: Promi
   const me = await getMe(supabase);
   const src = eventSource(!!me?.fieldStaff);
   const moneyFree = src.fieldStaff;
+  const t = await getTranslations("eventsList");
 
   const eventsQuery = supabase
     .from(src.events)
@@ -117,7 +119,7 @@ export default async function EventsPage({ searchParams }: { searchParams: Promi
       values: {
         event_number: e.event_number ?? null,
         event_date: e.event_date ?? null,
-        event_name: e.name || "(unnamed)",
+        event_name: e.name || t("unnamed"),
         event_type: (e.event_type as unknown as { name: string } | null)?.name ?? null,
         client: client ? `${client.first_name} ${client.last_name}`.trim() : null,
         client_cell: client?.cell_phone ?? null,
@@ -147,13 +149,13 @@ export default async function EventsPage({ searchParams }: { searchParams: Promi
   return (
     <div>
       <div className="mb-5 flex items-center justify-between">
-        <h1 className="page-title">{showArchived ? "Archived Events" : "Events List"}</h1>
+        <h1 className="page-title">{showArchived ? t("archivedTitle") : moneyFree ? t("myEventsTitle") : t("title")}</h1>
         <div className="flex items-center gap-3">
           <Link
             href={showArchived ? "/events" : "/events?show=archived"}
             className="text-xs font-semibold text-zinc-500 hover:text-zinc-700 hover:underline dark:text-zinc-400 dark:hover:text-zinc-200"
           >
-            {showArchived ? "← Active events" : "Show archived"}
+            {showArchived ? t("showActive") : t("showArchived")}
           </Link>
           {!moneyFree && <AddEventModal className="btn-primary px-4 py-2 text-sm">Add Event</AddEventModal>}
         </div>

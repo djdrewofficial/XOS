@@ -17,6 +17,10 @@ import {
   type Access,
   type Role,
 } from "@/lib/permissions";
+import {
+  preferredLanguageFromRow,
+  withPreferredLanguageFallback,
+} from "@/lib/preferredLanguageColumn";
 
 type Client = SupabaseClient;
 
@@ -39,6 +43,8 @@ export type Me = {
       own wage. Mirrors the database's xos_is_field_staff() (migration 00217);
       office tiers (master_admin / admin / salesperson) are false. */
   fieldStaff: boolean;
+  /** Staff UI + outbound staff-message language (en | es). Null when no employee row. */
+  preferredLanguage: "en" | "es" | null;
 };
 
 export { OFFICE_ROLES, isFieldStaffRole } from "@/lib/fieldStaffRole";
@@ -92,14 +98,36 @@ async function resolveMe(sb: Client, user: { id: string; email?: string }): Prom
       can: NO_ACCESS,
       landing: "/portal",
       fieldStaff: false,
+      preferredLanguage: null,
     };
   }
 
-  // Staff: resolve the employee + tier.
-  const empQuery = account?.employee_id
-    ? sb.from("employees").select("id, permission_tier, landing_page").eq("id", account.employee_id)
-    : sb.from("employees").select("id, permission_tier, landing_page").eq("auth_user_id", user.id);
-  const { data: emp } = await empQuery.maybeSingle();
+  // Staff: resolve the employee + tier. preferred_language may be missing until
+  // migration 00250 is applied — fall back to English rather than /no-access.
+  type EmpRow = {
+    id: string;
+    permission_tier: string;
+    landing_page: string | null;
+    preferred_language?: string | null;
+  };
+  const empFilter = account?.employee_id
+    ? { col: "id" as const, val: account.employee_id as string }
+    : { col: "auth_user_id" as const, val: user.id };
+  const empResult = await withPreferredLanguageFallback<EmpRow>({
+    withLang: () =>
+      sb
+        .from("employees")
+        .select("id, permission_tier, landing_page, preferred_language")
+        .eq(empFilter.col, empFilter.val)
+        .maybeSingle(),
+    withoutLang: () =>
+      sb
+        .from("employees")
+        .select("id, permission_tier, landing_page")
+        .eq(empFilter.col, empFilter.val)
+        .maybeSingle(),
+  });
+  const emp = (empResult.data as EmpRow | null) ?? null;
 
   // No employee row → this user has no staff identity. DENY by default. The one
   // exception is a configured owner email (OWNER_EMAILS), which break-glass
@@ -114,6 +142,7 @@ async function resolveMe(sb: Client, user: { id: string; email?: string }): Prom
         can: resolveAccessMap("master_admin", [], []),
         landing: DEFAULT_LANDING.master_admin,
         fieldStaff: false,
+        preferredLanguage: null,
       };
     }
     return {
@@ -124,11 +153,13 @@ async function resolveMe(sb: Client, user: { id: string; email?: string }): Prom
       can: DENY_ALL_ACCESS,
       landing: "/no-access",
       fieldStaff: false,
+      preferredLanguage: null,
     };
   }
 
   const role = emp.permission_tier as Role;
   const employeeId = emp.id as string;
+  const preferredLanguage = preferredLanguageFromRow(emp);
 
   if (role === "master_admin") {
     return {
@@ -139,6 +170,7 @@ async function resolveMe(sb: Client, user: { id: string; email?: string }): Prom
       can: resolveAccessMap(role, [], []),
       landing: emp?.landing_page || DEFAULT_LANDING.master_admin,
       fieldStaff: false,
+      preferredLanguage,
     };
   }
 
@@ -156,7 +188,16 @@ async function resolveMe(sb: Client, user: { id: string; email?: string }): Prom
   );
 
   const landing = await resolveLanding(sb, role, emp?.landing_page ?? null);
-  return { userId: user.id, accountType: "staff", employeeId, role, can, landing, fieldStaff: isFieldStaffRole(role) };
+  return {
+    userId: user.id,
+    accountType: "staff",
+    employeeId,
+    role,
+    can,
+    landing,
+    fieldStaff: isFieldStaffRole(role),
+    preferredLanguage,
+  };
 }
 
 /** Per-user override → role default → hardcoded fallback. */

@@ -1,7 +1,9 @@
 import { redirect } from "next/navigation";
+import { getLocale, getTranslations } from "next-intl/server";
 import { createClient } from "@/lib/supabase/server";
 import { getMe } from "@/lib/auth";
 import { eventSource } from "@/lib/eventSource";
+import { bcp47 } from "@/lib/locale";
 import { loadOwnPunches } from "@/lib/loadOwnPunches";
 import SaveButton from "@/components/SaveButton";
 import {
@@ -14,31 +16,6 @@ import { requestHoursChange } from "./actions";
 
 export const dynamic = "force-dynamic";
 
-const fmtDT = (iso: string | null) =>
-  iso
-    ? new Date(iso).toLocaleString("en-US", {
-        month: "short",
-        day: "numeric",
-        hour: "numeric",
-        minute: "2-digit",
-        timeZone: "America/New_York",
-      })
-    : "—";
-
-function statusChip(status: string) {
-  const label = formatStatusLabel(status);
-  const s = status.toLowerCase();
-  const cls =
-    s === "approved" || s === "paid" || s === "locked"
-      ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300"
-      : s === "pending" || s === "submitted" || s === "open"
-        ? "bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300"
-        : s === "denied" || s === "declined"
-          ? "bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-300"
-          : "bg-zinc-200 text-zinc-700 dark:bg-white/10 dark:text-zinc-300";
-  return <span className={`inline-block rounded px-2 py-0.5 text-[11px] font-semibold ${cls}`}>{label}</span>;
-}
-
 function isMissingRelation(message: string | undefined): boolean {
   return !!message && /relation|does not exist|schema cache|column/i.test(message);
 }
@@ -46,14 +23,41 @@ function isMissingRelation(message: string | undefined): boolean {
 export default async function MyHoursPage() {
   const supabase = await createClient();
   const me = await getMe(supabase);
+  const t = await getTranslations("myHours");
+  const tCommon = await getTranslations("common");
+  const locale = await getLocale();
+
+  const fmtDT = (iso: string | null) =>
+    iso
+      ? new Date(iso).toLocaleString(bcp47(locale), {
+          month: "short",
+          day: "numeric",
+          hour: "numeric",
+          minute: "2-digit",
+          timeZone: "America/New_York",
+        })
+      : tCommon("none");
+
+  function statusChip(status: string) {
+    const label = formatStatusLabel(status, locale);
+    const s = status.toLowerCase();
+    const cls =
+      s === "approved" || s === "paid" || s === "locked"
+        ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300"
+        : s === "pending" || s === "submitted" || s === "open"
+          ? "bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300"
+          : s === "denied" || s === "declined"
+            ? "bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-300"
+            : "bg-zinc-200 text-zinc-700 dark:bg-white/10 dark:text-zinc-300";
+    return <span className={`inline-block rounded px-2 py-0.5 text-[11px] font-semibold ${cls}`}>{label}</span>;
+  }
+
   if (!me || me.accountType !== "staff") redirect("/login");
   if (!me.employeeId) {
     return (
       <div className="mx-auto max-w-lg space-y-4">
-        <h1 className="page-title">My Hours</h1>
-        <p className="card p-5 text-sm text-zinc-500">
-          Your login isn&apos;t linked to a staff profile, so hours aren&apos;t available here.
-        </p>
+        <h1 className="page-title">{t("title")}</h1>
+        <p className="card p-5 text-sm text-zinc-500">{t("unavailable")}</p>
       </div>
     );
   }
@@ -131,10 +135,10 @@ export default async function MyHoursPage() {
   if (punchesUnavailable && !(assignments ?? []).length) {
     return (
       <div className="mx-auto max-w-lg space-y-4">
-        <h1 className="page-title">My Hours</h1>
+        <h1 className="page-title">{t("title")}</h1>
         <div className="card p-5 text-sm text-zinc-600 dark:text-zinc-400">
-          <p className="mb-2 font-semibold text-zinc-800 dark:text-zinc-200">Hours aren&apos;t available yet</p>
-          <p>Ask the office if the time clock is set up for your account.</p>
+          <p className="mb-2 font-semibold text-zinc-800 dark:text-zinc-200">{t("unavailable")}</p>
+          <p>{t("askOffice")}</p>
         </div>
       </div>
     );
@@ -230,7 +234,7 @@ export default async function MyHoursPage() {
     });
   }
 
-  const periods = groupHoursByMonth(rows);
+  const periods = groupHoursByMonth(rows, "America/New_York", locale);
   const ownEsIds = new Set((assignments ?? []).map((a) => a.id as string));
   const ownSsIds = new Set(shifts.map((s) => s.id as string));
   const myReqs = changeReqs.filter(
@@ -242,27 +246,25 @@ export default async function MyHoursPage() {
   return (
     <div className="mx-auto max-w-lg space-y-5">
       <div>
-        <h1 className="page-title">My Hours</h1>
-        <p className="mt-1 text-sm text-zinc-500">
-          Your clocked time by month. Request a change if something looks wrong.
-        </p>
+        <h1 className="page-title">{t("title")}</h1>
+        <p className="mt-1 text-sm text-zinc-500">{t("intro")}</p>
       </div>
 
       {!generalShiftsReady && (
         <p className="rounded-lg border border-dashed border-zinc-300 px-3 py-2 text-xs text-zinc-500 dark:border-white/15">
-          Warehouse and errands clock-in is not set up yet. Your event hours still show below.
+          {t("warehouseNotSetup")}
         </p>
       )}
 
       {periods.length === 0 ? (
-        <div className="card p-6 text-center text-sm text-zinc-500">No hours recorded yet.</div>
+        <div className="card p-6 text-center text-sm text-zinc-500">{t("noneYet")}</div>
       ) : (
         periods.map((period) => (
           <section key={period.key} className="card overflow-hidden">
             <div className="flex items-center justify-between border-b border-zinc-100 px-4 py-3 dark:border-white/[0.06]">
               <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-100">{period.label}</h2>
               <span className="text-sm font-semibold text-brand dark:text-brand-lighter">
-                {period.totalHours.toFixed(2)} hrs
+                {period.totalHours.toFixed(2)} {t("hrs")}
               </span>
             </div>
             <ul className="divide-y divide-zinc-100 dark:divide-white/[0.06]">
@@ -272,17 +274,20 @@ export default async function MyHoursPage() {
                     <div className="min-w-0">
                       <div className="truncate text-sm font-medium text-zinc-800 dark:text-zinc-100">{row.label}</div>
                       <div className="mt-0.5 text-xs text-zinc-500">
-                        In {fmtDT(row.checkedInAt)} · Out {fmtDT(row.checkedOutAt)}
+                        {t("inAt", { time: fmtDT(row.checkedInAt) })} · {t("outAt", { time: fmtDT(row.checkedOutAt) })}
                       </div>
                     </div>
                     <div className="shrink-0 text-right">
-                      <div className="text-sm font-semibold">{row.hours.toFixed(2)}h</div>
+                      <div className="text-sm font-semibold">
+                        {row.hours.toFixed(2)}
+                        {t("h")}
+                      </div>
                       {row.status && <div className="mt-1">{statusChip(row.status)}</div>}
                     </div>
                   </div>
                   <details className="mt-2">
                     <summary className="cursor-pointer text-xs font-semibold text-brand dark:text-brand-lighter">
-                      Request change
+                      {t("requestChange")}
                     </summary>
                     <form action={requestHoursChange} className="mt-2 space-y-2 rounded-md bg-zinc-50 p-3 dark:bg-white/[0.04]">
                       {row.eventStaffId ? (
@@ -291,18 +296,18 @@ export default async function MyHoursPage() {
                         <input type="hidden" name="staff_shift_id" value={row.staffShiftId ?? ""} />
                       )}
                       <div>
-                        <label className="label-xs">New check-in</label>
+                        <label className="label-xs">{t("newCheckInOut")}</label>
                         <input type="datetime-local" name="check_in" className="input w-full" />
                       </div>
                       <div>
-                        <label className="label-xs">New check-out</label>
+                        <label className="label-xs">{t("newCheckInOut")}</label>
                         <input type="datetime-local" name="check_out" className="input w-full" />
                       </div>
                       <div>
-                        <label className="label-xs">Reason</label>
-                        <input name="reason" required className="input w-full" placeholder="What should change?" />
+                        <label className="label-xs">{t("reason")}</label>
+                        <input name="reason" required className="input w-full" placeholder={t("whatShouldChange")} />
                       </div>
-                      <SaveButton savedLabel="Requested">Submit request</SaveButton>
+                      <SaveButton savedLabel={t("requested")}>{t("submitRequest")}</SaveButton>
                     </form>
                   </details>
                 </li>
@@ -315,14 +320,15 @@ export default async function MyHoursPage() {
       {myReqs.length > 0 && (
         <section className="card overflow-hidden">
           <div className="border-b border-zinc-100 px-4 py-3 dark:border-white/[0.06]">
-            <h2 className="text-sm font-semibold">Change requests</h2>
+            <h2 className="text-sm font-semibold">{t("changeRequests")}</h2>
           </div>
           <ul className="divide-y divide-zinc-100 dark:divide-white/[0.06]">
             {myReqs.map((req) => (
               <li key={req.id} className="flex items-start justify-between gap-3 px-4 py-3 text-sm">
                 <div>
                   <div className="text-xs text-zinc-500">
-                    In {fmtDT(req.requested_check_in)} · Out {fmtDT(req.requested_check_out)}
+                    {t("inAt", { time: fmtDT(req.requested_check_in) })} ·{" "}
+                    {t("outAt", { time: fmtDT(req.requested_check_out) })}
                   </div>
                   {req.reason && <div className="mt-0.5 text-zinc-700 dark:text-zinc-300">{req.reason}</div>}
                 </div>
