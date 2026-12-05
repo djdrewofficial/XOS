@@ -140,6 +140,17 @@ Built in, any valid token:
 | timesheet_approve | money.payroll | yes |
 | timesheet_unlock | money.payroll | yes |
 | time_punch_admin_upsert | money.payroll | yes |
+| timeclock_list_clocked_in | money.payroll | |
+| timeclock_list_punches | money.payroll | |
+| timeclock_edit_punch | money.payroll | yes |
+| timeclock_add_punch | money.payroll | yes |
+| timeclock_close_punch | money.payroll | yes |
+| timeclock_delete_punch | money.payroll | yes (always human) |
+| timeclock_approve | money.payroll | yes |
+| timeclock_unapprove | money.payroll | yes |
+| timeclock_recompute_split | money.payroll | yes |
+| timeclock_mark_paid | money.payroll | yes |
+| timeclock_mark_unpaid | money.payroll | yes (always human) |
 | helpers_list | read.settings | |
 | helpers_preview | helpers.run | |
 | helpers_run | helpers.run, plus comms scopes the helper needs | yes |
@@ -272,6 +283,6 @@ Still not tools, on purpose:
 - The permission grid and staff-settings permission checkboxes. An agent must not grant itself access.
 - Spotify export and playlist import. Those use the signed-in staff member's own Spotify login.
 - HighLevel and other OAuth connect buttons. Those are browser redirects.
-- Employee self check-in and an employee filing their own timesheet. Those actions are bound to the signed-in person, not to an office token. Office approval of a correction request is `timesheet_requests`. Approving/locking hourly punch timesheets for payroll is `timesheet_approve` / `timesheet_unlock`; punch ledger reads are `time_punches_list` and `event_staff_time_pay`.
+- Employee self check-in and an employee filing their own timesheet. Those actions are bound to the signed-in person, not to an office token. Office approval of a correction request is `timesheet_requests`. Approving/locking hourly punch timesheets for payroll is `timesheet_approve` / `timesheet_unlock` (and bulk `timeclock_approve` / `timeclock_unapprove`). Punch ledger reads are `time_punches_list`, `event_staff_time_pay`, `timeclock_list_clocked_in`, and `timeclock_list_punches`. Admin punch edits use `timeclock_edit_punch` / `timeclock_add_punch` / `timeclock_close_punch` / `timeclock_delete_punch` / `timeclock_recompute_split`. Bookkeeping marks approved hours paid with `timeclock_mark_paid` (or `payroll_log_payment`); reversing paid is `timeclock_mark_unpaid` and always needs a person.
 
 A dropped response can be retried with the same `Idempotency-Key`. Do not reuse a key for a different action.

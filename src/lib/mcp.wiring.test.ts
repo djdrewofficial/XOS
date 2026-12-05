@@ -19,7 +19,23 @@ const READ_ONLY_RISKY = new Set([
   "payments_proposal_link",
   "time_punches_list",
   "event_staff_time_pay",
+  "timeclock_list_clocked_in",
+  "timeclock_list_punches",
 ]);
+
+function catalogSources() {
+  return (
+    read("src/lib/mcp/tools/office.ts") +
+    "\n" +
+    read("src/lib/mcp/tools/coverage.ts") +
+    "\n" +
+    read("src/lib/mcp/tools/timeClock.ts") +
+    "\n" +
+    read("src/lib/mcp/tools/parity.ts") +
+    "\n" +
+    read("src/lib/mcp/tools/remaining.ts")
+  );
+}
 
 function catalog(source: string) {
   const tools = [];
@@ -33,8 +49,8 @@ function catalog(source: string) {
 
 describe("mcp tool catalog", () => {
   it("names every tool once, with a description and a closed schema", () => {
-    const tools = catalog(read("src/lib/mcp/tools/office.ts") + "\n" + read("src/lib/mcp/tools/coverage.ts") + "\n" + read("src/lib/mcp/tools/parity.ts") + "\n" + read("src/lib/mcp/tools/remaining.ts"));
-    assert.equal(tools.length, 191);
+    const tools = catalog(catalogSources());
+    assert.equal(tools.length, 202);
     const names = tools.map((tool) => tool.name);
     assert.equal(new Set(names).size, names.length);
     assert.ok(names.includes("events_get_join_links"));
@@ -43,7 +59,7 @@ describe("mcp tool catalog", () => {
   });
 
   it("confirms money, deletes, outbound messages, and helper runs", () => {
-    const tools = catalog(read("src/lib/mcp/tools/office.ts") + "\n" + read("src/lib/mcp/tools/coverage.ts") + "\n" + read("src/lib/mcp/tools/parity.ts") + "\n" + read("src/lib/mcp/tools/remaining.ts"));
+    const tools = catalog(catalogSources());
     for (const tool of tools) {
       const risky = tool.scopes.some((scope) => RISKY.test(scope));
       if (risky && !READ_ONLY_RISKY.has(tool.name)) assert.equal(tool.confirm, true, tool.name);
@@ -99,7 +115,7 @@ describe("mcp tool catalog", () => {
   it("documents every tool and stores tokens as hashes", () => {
     const docs = read("docs/mcp.md");
     const migration = read("supabase/migrations/00219_mcp_service_access.sql");
-    for (const tool of catalog(read("src/lib/mcp/tools/office.ts") + "\n" + read("src/lib/mcp/tools/coverage.ts") + "\n" + read("src/lib/mcp/tools/parity.ts") + "\n" + read("src/lib/mcp/tools/remaining.ts"))) assert.match(docs, new RegExp(`\\b${tool.name}\\b`));
+    for (const tool of catalog(catalogSources())) assert.match(docs, new RegExp(`\\b${tool.name}\\b`));
     assert.match(docs, /xos_whoami/);
     assert.match(docs, /xos_confirm/);
     assert.match(migration, /token_hash/);

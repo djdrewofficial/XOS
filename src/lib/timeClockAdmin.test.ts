@@ -158,6 +158,7 @@ describe("admin punch edit permissions + audit wiring", () => {
 
   it("admin punch actions require payroll edit + office + reason/audit", () => {
     const actions = read("src/app/(app)/time-clock/actions.ts");
+    const ops = read("src/lib/timeClockOps.ts");
     for (const fn of [
       "adminUpsertPunch",
       "adminCloseOpenPunch",
@@ -171,21 +172,24 @@ describe("admin punch edit permissions + audit wiring", () => {
     }
     assert.match(actions, /requireModule\("payroll", "edit"/);
     assert.match(actions, /requireOffice\(await getMe/);
-    assert.match(actions, /time_punch_edits/);
-    assert.match(actions, /xos_time_punch_admin_update/);
-    assert.match(actions, /xos_time_punch_admin_soft_delete/);
+    assert.match(actions, new RegExp('from "@/lib/timeClockOps"'));
+    assert.match(actions, /adminEditPunch|adminAddPunch|adminDeletePunch/);
+    assert.match(actions, /opsCloseOpenPunch|adminRecomputeDaySplit|approveTimesheets|unapproveTimesheets/);
     assert.match(actions, /A reason is required for punch edits/);
-    assert.match(actions, /buildDayShiftHandoffPunches/);
-    assert.match(actions, /adminCloseOpenPunch/);
-    assert.match(actions, /adminRecomputeDayHandoffs/);
+    // Shared ops own the DB audit + RPCs (UI + MCP reuse them).
+    assert.match(ops, /time_punch_edits/);
+    assert.match(ops, /xos_time_punch_admin_update/);
+    assert.match(ops, /xos_time_punch_admin_soft_delete/);
+    assert.match(ops, /buildDayShiftHandoffPunches/);
     // Field staff self-punch path must not call requireOffice (they punch themselves).
     const selfStart = actions.indexOf("export async function selfPunch(");
     const selfGeneral = actions.indexOf("export async function selfPunchGeneralShift(");
+    const officeHelper = actions.indexOf("async function officeEditor(");
     const adminStart = actions.indexOf("export async function adminUpsertPunch(");
-    assert.ok(selfStart >= 0 && selfGeneral > selfStart && adminStart > selfGeneral);
+    assert.ok(selfStart >= 0 && selfGeneral > selfStart && officeHelper > selfGeneral && adminStart > officeHelper);
     assert.doesNotMatch(actions.slice(selfStart, selfGeneral), /requireOffice\(/);
-    assert.doesNotMatch(actions.slice(selfGeneral, adminStart), /requireOffice\(/);
-    assert.match(actions.slice(adminStart, adminStart + 400), /requireOffice\(/);
+    assert.doesNotMatch(actions.slice(selfGeneral, officeHelper), /requireOffice\(/);
+    assert.match(actions.slice(officeHelper, adminStart + 400), /requireOffice\(/);
   });
 
   it("admin Time Clock page is office/payroll-only", () => {

@@ -215,18 +215,22 @@ describe("migrations shape (not applied)", () => {
     assert.match(payroll, /status:\s*["']denied["']/);
 
     const clock = readFileSync(join(process.cwd(), "src/app/(app)/time-clock/actions.ts"), "utf8");
+    const ops = readFileSync(join(process.cwd(), "src/lib/timeClockOps.ts"), "utf8");
     assert.match(clock, /applyStaffShiftTimesheetFix/);
     assert.match(clock, /xos_apply_staff_shift_timesheet_fix/);
     assert.doesNotMatch(clock, /p_editor_id/);
     assert.match(clock, /createClient\(\)/);
-    assert.match(clock, /staff_shift_id/);
-    assert.match(clock, /Only open or submitted shifts can be approved/);
-    assert.match(clock, /You can't approve your own shift/);
-    assert.match(clock, /Number\(emp\?\.hourly_rate\)/);
-    assert.match(clock, /findOpenPunch/);
     assert.match(clock, /unlockStaffShift/);
+    assert.match(clock, new RegExp('from "@/lib/timeClockOps"'));
+    // Approve / rate / open-punch rules live in shared ops (UI + MCP).
+    assert.match(ops, /staff_shift_id|staffShiftIds/);
+    assert.match(ops, /Only open or submitted shifts can be approved/);
+    assert.match(ops, /You can't approve your own shift/);
+    assert.match(ops, /Number\(emp\?\.hourly_rate\)/);
+    assert.match(ops, /findOpenPunch/);
     // Must not wipe all punches then insert only one side
     assert.doesNotMatch(clock, /soft-deletes every live punch|for \(const p of existing/);
+    assert.doesNotMatch(ops, /soft-deletes every live punch|for \(const p of existing/);
   });
 
   it("staff-facing setup notes never cite migration filenames", () => {
