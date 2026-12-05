@@ -52,15 +52,23 @@ export default async function PackageDetailPage({
 
   if (!pkg) notFound();
 
-  // version history + which versions events are pinned to
-  const [{ data: versions }, { data: pinnedEvents }] = await Promise.all([
+  // version history + which versions events are pinned to + overtime audit trail
+  const [{ data: versions }, { data: pinnedEvents }, auditRes] = await Promise.all([
     supabase
       .from("package_versions")
       .select("version_no, created_at, snapshot")
       .eq("package_id", id)
       .order("version_no", { ascending: false }),
     supabase.from("events").select("package_version_no").eq("package_id", id),
+    supabase
+      .from("package_audit_log")
+      .select("id, actor, field, old_value, new_value, created_at")
+      .eq("package_id", id)
+      .order("created_at", { ascending: false })
+      .limit(40),
   ]);
+  // tolerate pre-migration 00252 (missing package_audit_log)
+  const auditRows = auditRes.error ? [] : (auditRes.data ?? []);
   const pinCounts = new Map<number, number>();
   (pinnedEvents ?? []).forEach((e) => {
     const v = (e as { package_version_no: number | null }).package_version_no;
@@ -151,7 +159,10 @@ export default async function PackageDetailPage({
       <div className="grid gap-5 lg:grid-cols-2">
         <div className="card p-5">
           <h2 className="card-title">Financial Settings</h2>
-          <p className="mb-3 text-xs text-zinc-500">Changing these will NOT affect previously saved events.</p>
+          <p className="mb-3 text-xs text-zinc-500">
+            Use <strong>Create New Version</strong> for rate changes so events stay on the overtime (and price)
+            they were booked with. <strong>Update Current Version</strong> rewrites the latest snapshot (typos).
+          </p>
           <form action={updatePackageFinancials.bind(null, id)} className="space-y-3">
             <div className="flex gap-5">
               <label className="flex items-center gap-2 text-sm text-zinc-600 dark:text-zinc-400">
@@ -166,24 +177,24 @@ export default async function PackageDetailPage({
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="label-xs">Default Price ($)</label>
-                <input type="number" step="0.01" name="default_price" defaultValue={pkg.default_price} className="input w-full" />
+                <input type="number" step="0.01" min={0} name="default_price" defaultValue={pkg.default_price} className="input w-full" />
               </div>
               <div>
                 <label className="label-xs">Hourly Rate ($, if hourly)</label>
-                <input type="number" step="0.01" name="hourly_rate" defaultValue={pkg.hourly_rate} className="input w-full" />
+                <input type="number" step="0.01" min={0} name="hourly_rate" defaultValue={pkg.hourly_rate} className="input w-full" />
               </div>
               <div>
                 <label className="label-xs">Included Hours</label>
-                <input type="number" step="0.5" name="included_hours" defaultValue={pkg.included_hours} className="input w-full" />
+                <input type="number" step="0.5" min={0} name="included_hours" defaultValue={pkg.included_hours} className="input w-full" />
               </div>
               <div />
               <div>
                 <label className="label-xs">Overtime / Hour ($)</label>
-                <input type="number" step="0.01" name="overtime_hourly" defaultValue={pkg.overtime_hourly} className="input w-full" />
+                <input type="number" step="0.01" min={0} name="overtime_hourly" defaultValue={pkg.overtime_hourly} required className="input w-full" />
               </div>
               <div>
                 <label className="label-xs">Overtime / Half Hour ($)</label>
-                <input type="number" step="0.01" name="overtime_half_hourly" defaultValue={pkg.overtime_half_hourly} className="input w-full" />
+                <input type="number" step="0.01" min={0} name="overtime_half_hourly" defaultValue={pkg.overtime_half_hourly} required className="input w-full" />
               </div>
             </div>
 
@@ -371,64 +382,105 @@ export default async function PackageDetailPage({
   );
 
   /* ---------- TAB: Versions ---------- */
+  const fieldLabel = (field: string) => {
+    if (field === "overtime_hourly") return "Overtime / hour";
+    if (field === "overtime_half_hourly") return "Overtime / half hour";
+    return field;
+  };
   const versionsTab = (
-    <div className="card overflow-hidden">
-      <div className="border-b border-zinc-100 px-5 py-4 dark:border-white/[0.05]">
-        <h2 className="card-title mb-1">Version History</h2>
-        <p className="text-xs text-zinc-500">
-          Events keep the version (price + description) they were sold with — changing this package never reprices
-          past events. Saving with <strong>Create New Version</strong> starts a new entry here; <strong>Update Current
-          Version</strong> fixes the latest one in place (typos).
-        </p>
-      </div>
-      {(versions ?? []).map((v) => {
-        const snap = v.snapshot as {
-          name?: string;
-          default_price?: number;
-          hourly_rate?: number;
-          is_hourly?: boolean;
-          description?: string | null;
-        };
-        const pinned = pinCounts.get(v.version_no) ?? 0;
-        return (
-          <div key={v.version_no} className="flex items-start gap-4 border-t border-zinc-100 px-5 py-3 first:border-t-0 dark:border-white/[0.05]">
-            <span
-              className={`mt-0.5 shrink-0 rounded-md px-2 py-0.5 text-xs font-bold ${
-                v.version_no === currentVersion
-                  ? "bg-gradient-to-r from-brand to-brand-light text-white"
-                  : "bg-black/[0.06] text-zinc-600 dark:bg-white/10 dark:text-zinc-300"
-              }`}
-            >
-              v{v.version_no}
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">
-                {snap.name ?? pkg.name}
-                <span className="ml-2 font-normal text-zinc-500">
-                  {snap.is_hourly ? `${money(Number(snap.hourly_rate ?? 0))}/hr` : money(Number(snap.default_price ?? 0))}
-                </span>
-                {v.version_no === currentVersion && (
-                  <span className="ml-2 text-[10px] font-bold uppercase tracking-wide text-brand dark:text-brand-lighter">current</span>
+    <div className="space-y-5">
+      <div className="card overflow-hidden">
+        <div className="border-b border-zinc-100 px-5 py-4 dark:border-white/[0.05]">
+          <h2 className="card-title mb-1">Version History</h2>
+          <p className="text-xs text-zinc-500">
+            Events keep the version (price + overtime + description) they were sold with — changing this package never
+            reprices past events. Saving with <strong>Create New Version</strong> starts a new entry here;{" "}
+            <strong>Update Current Version</strong> fixes the latest one in place (typos).
+          </p>
+        </div>
+        {(versions ?? []).map((v) => {
+          const snap = v.snapshot as {
+            name?: string;
+            default_price?: number;
+            hourly_rate?: number;
+            is_hourly?: boolean;
+            overtime_hourly?: number;
+            description?: string | null;
+          };
+          const pinned = pinCounts.get(v.version_no) ?? 0;
+          return (
+            <div key={v.version_no} className="flex items-start gap-4 border-t border-zinc-100 px-5 py-3 first:border-t-0 dark:border-white/[0.05]">
+              <span
+                className={`mt-0.5 shrink-0 rounded-md px-2 py-0.5 text-xs font-bold ${
+                  v.version_no === currentVersion
+                    ? "bg-gradient-to-r from-brand to-brand-light text-white"
+                    : "bg-black/[0.06] text-zinc-600 dark:bg-white/10 dark:text-zinc-300"
+                }`}
+              >
+                v{v.version_no}
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">
+                  {snap.name ?? pkg.name}
+                  <span className="ml-2 font-normal text-zinc-500">
+                    {snap.is_hourly ? `${money(Number(snap.hourly_rate ?? 0))}/hr` : money(Number(snap.default_price ?? 0))}
+                    {snap.overtime_hourly != null && (
+                      <> · OT {money(Number(snap.overtime_hourly))}/hr</>
+                    )}
+                  </span>
+                  {v.version_no === currentVersion && (
+                    <span className="ml-2 text-[10px] font-bold uppercase tracking-wide text-brand dark:text-brand-lighter">current</span>
+                  )}
+                </div>
+                {snap.description && (
+                  <p className="mt-0.5 truncate text-xs text-zinc-500">{snap.description}</p>
                 )}
               </div>
-              {snap.description && (
-                <p className="mt-0.5 truncate text-xs text-zinc-500">{snap.description}</p>
-              )}
-            </div>
-            <div className="shrink-0 text-right text-xs text-zinc-400">
-              <div>{new Date(v.created_at).toLocaleDateString()}</div>
-              <div className={pinned > 0 ? "font-semibold text-zinc-600 dark:text-zinc-300" : ""}>
-                {pinned} event{pinned === 1 ? "" : "s"}
+              <div className="shrink-0 text-right text-xs text-zinc-400">
+                <div>{new Date(v.created_at).toLocaleDateString()}</div>
+                <div className={pinned > 0 ? "font-semibold text-zinc-600 dark:text-zinc-300" : ""}>
+                  {pinned} event{pinned === 1 ? "" : "s"}
+                </div>
               </div>
             </div>
-          </div>
-        );
-      })}
-      {(versions ?? []).length === 0 && (
-        <p className="px-5 py-8 text-center text-sm text-zinc-500">
-          No version history yet — run migration 00030, then every save records a version.
-        </p>
-      )}
+          );
+        })}
+        {(versions ?? []).length === 0 && (
+          <p className="px-5 py-8 text-center text-sm text-zinc-500">
+            No version history yet — run migration 00030, then every save records a version.
+          </p>
+        )}
+      </div>
+
+      <div className="card overflow-hidden">
+        <div className="border-b border-zinc-100 px-5 py-4 dark:border-white/[0.05]">
+          <h2 className="card-title mb-1">Overtime Change Log</h2>
+          <p className="text-xs text-zinc-500">Who changed overtime rates, from what to what, and when.</p>
+        </div>
+        {(auditRows ?? []).length === 0 ? (
+          <p className="px-5 py-8 text-center text-sm text-zinc-500">No overtime changes logged yet.</p>
+        ) : (
+          (auditRows ?? []).map((row) => (
+            <div
+              key={row.id}
+              className="flex flex-wrap items-baseline justify-between gap-2 border-t border-zinc-100 px-5 py-3 first:border-t-0 dark:border-white/[0.05]"
+            >
+              <div className="text-sm text-zinc-800 dark:text-zinc-200">
+                <span className="font-semibold">{row.actor}</span>
+                <span className="text-zinc-500"> changed </span>
+                <span className="font-medium">{fieldLabel(row.field)}</span>
+                <span className="text-zinc-500"> from </span>
+                <span className="line-through decoration-zinc-300">{row.old_value != null ? money(Number(row.old_value)) : "—"}</span>
+                <span className="text-zinc-500"> to </span>
+                <span className="font-semibold">{row.new_value != null ? money(Number(row.new_value)) : "—"}</span>
+              </div>
+              <div className="text-xs text-zinc-400">
+                {new Date(row.created_at).toLocaleString()}
+              </div>
+            </div>
+          ))
+        )}
+      </div>
     </div>
   );
 
