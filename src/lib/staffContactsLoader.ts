@@ -107,23 +107,23 @@ async function loadViaJoin(supabase: SupabaseClient, me: Me): Promise<StaffConta
     )
     .in("event_id", visibleIds);
 
-  const rows: StaffContactRow[] = [];
-  for (const ec of (ecs ?? []) as {
+  type EcRow = {
     id: string;
     event_id: string;
     role: string | null;
     is_primary: boolean | null;
-    client:
-      | {
-          id: string;
-          first_name: string | null;
-          last_name: string | null;
-          cell_phone: string | null;
-          email: string | null;
-          organization: string | null;
-        }
-      | null;
-  }[]) {
+    client: {
+      id: string;
+      first_name: string | null;
+      last_name: string | null;
+      cell_phone: string | null;
+      email: string | null;
+      organization: string | null;
+    } | null;
+  };
+  // Supabase types one-to-one embeds as arrays; normalize like fieldStaffLoader.
+  const rows: StaffContactRow[] = [];
+  for (const ec of (ecs ?? []) as unknown as EcRow[]) {
     const ev = eventMap.get(ec.event_id);
     const c = ec.client;
     if (!ev || !c) continue;
