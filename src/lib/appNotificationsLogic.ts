@@ -1,6 +1,6 @@
 /* Pure helpers for couple-app notifications (no DB / server-only). */
 
-import { CLIENT_APP_SCHEME } from "@/lib/clientApp";
+import { CLIENT_APP_SCHEME, CLIENT_WEBVIEW_BASE_ORIGIN } from "@/lib/clientApp";
 
 export const APP_NOTIF_TABS = [
   "home",
@@ -195,6 +195,17 @@ export function originsFromHtml(html: string): string[] {
       /* ignore */
     }
   }
+  return [...origins].slice(0, 20);
+}
+
+/**
+ * Origins the couple-app WebView may navigate to for a custom screen.
+ * Always includes CLIENT_WEBVIEW_BASE_ORIGIN — build 34 loads HTML with that
+ * baseUrl and opens Safari if it is missing from this list.
+ */
+export function allowedOriginsForScreen(embedHtml: string | null | undefined): string[] {
+  const origins = new Set<string>([CLIENT_WEBVIEW_BASE_ORIGIN]);
+  for (const o of originsFromHtml(embedHtml ?? "")) origins.add(o);
   return [...origins].slice(0, 20);
 }
 
