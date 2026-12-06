@@ -1,6 +1,9 @@
 /** iOS bundle id from xpress-client app.json (expo.ios.bundleIdentifier). */
 export const CLIENT_IOS_BUNDLE_ID = "com.xpressentertainment.client";
 
+/** Android applicationId from xpress-client app.json (expo.android.package). */
+export const CLIENT_ANDROID_PACKAGE_NAME = "com.xpressentertainment.client";
+
 /** URL scheme from xpress-client app.json (expo.scheme). */
 export const CLIENT_APP_SCHEME = "xpressclient";
 
