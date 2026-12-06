@@ -11,7 +11,8 @@
 --
 -- Personas: master_admin, admin, salesperson (office) · employee (DJ on event A,
 -- "Setup / Takedown" on event B, nothing on C) · marketing (no assignments) ·
--- employee linked only via accounts.employee_id (must still be field staff) ·
+-- employee linked only via accounts.employee_id (assigned to A; 00255 resolves
+-- their employee id so they see A's contacts) ·
 -- client (primary client of A)
 -- · guest (event_app_members guest on A) · anon.
 --
@@ -57,7 +58,8 @@ values ('f5000000-0000-4000-8000-000000000006', 'staff', 'f5e00000-0000-4000-800
 insert into clients (id, first_name, last_name, cell_phone, email) values
   ('f5c00000-0000-4000-8000-00000000000a', 'Client', 'A', '(555) 010-0001', 'fs-a@test.invalid'),
   ('f5c00000-0000-4000-8000-00000000000b', 'Client', 'B', '(555) 010-0002', 'fs-b@test.invalid'),
-  ('f5c00000-0000-4000-8000-00000000000c', 'Client', 'C', '(555) 010-0003', 'fs-c@test.invalid');
+  ('f5c00000-0000-4000-8000-00000000000c', 'Client', 'C', '(555) 010-0003', 'fs-c@test.invalid'),
+  ('f5c00000-0000-4000-8000-00000000000d', 'Planner', 'A', '(555) 010-0004', 'fs-planner-a@test.invalid');
 
 insert into accounts (auth_user_id, account_type, client_id)
 values ('f5000000-0000-4000-8000-000000000007', 'client', 'f5c00000-0000-4000-8000-00000000000a');
@@ -81,9 +83,17 @@ insert into payments (event_id, amount, status) values
   ('f5a00000-0000-4000-8000-00000000000a', 500, 'approved'),
   ('f5a00000-0000-4000-8000-00000000000c', 600, 'approved');
 
+insert into event_clients (id, event_id, client_id, role, is_primary) values
+  ('f5ec0000-0000-4000-8000-0000000000a1', 'f5a00000-0000-4000-8000-00000000000a', 'f5c00000-0000-4000-8000-00000000000a', 'Bride', true),
+  ('f5ec0000-0000-4000-8000-0000000000a2', 'f5a00000-0000-4000-8000-00000000000a', 'f5c00000-0000-4000-8000-00000000000d', 'Planner', false),
+  ('f5ec0000-0000-4000-8000-0000000000b1', 'f5a00000-0000-4000-8000-00000000000b', 'f5c00000-0000-4000-8000-00000000000b', 'Client', true),
+  ('f5ec0000-0000-4000-8000-0000000000c1', 'f5a00000-0000-4000-8000-00000000000c', 'f5c00000-0000-4000-8000-00000000000c', 'Client', true);
+
 insert into event_staff (id, event_id, employee_id, role, pay_type, flat_wage) values
   ('f5d00000-0000-4000-8000-0000000000a4', 'f5a00000-0000-4000-8000-00000000000a', 'f5e00000-0000-4000-8000-000000000004', 'DJ', 'flat', 150),
   ('f5d00000-0000-4000-8000-0000000000b4', 'f5a00000-0000-4000-8000-00000000000b', 'f5e00000-0000-4000-8000-000000000004', 'Setup / Takedown', 'flat', 80),
+  -- accounts-linked employee (auth only via accounts.employee_id) assigned to A — 00255
+  ('f5d00000-0000-4000-8000-0000000000a6', 'f5a00000-0000-4000-8000-00000000000a', 'f5e00000-0000-4000-8000-000000000006', 'DJ', 'flat', 120),
   ('f5d00000-0000-4000-8000-0000000000a9', 'f5a00000-0000-4000-8000-00000000000a', 'f5e00000-0000-4000-8000-000000000009', 'MC', 'flat', 999),
   ('f5d00000-0000-4000-8000-0000000000c9', 'f5a00000-0000-4000-8000-00000000000c', 'f5e00000-0000-4000-8000-000000000009', 'DJ', 'flat', 777);
 
@@ -145,7 +155,7 @@ begin
       (p.name, 'documents visible',
         (select count(*) = 1 from documents where event_id = 'f5a00000-0000-4000-8000-00000000000a')),
       (p.name, 'every flat_wage visible in xos_fs_event_staff',
-        (select count(*) = 4 from xos_fs_event_staff where id::text like 'f5d00000-%' and flat_wage is not null)),
+        (select count(*) = 5 from xos_fs_event_staff where id::text like 'f5d00000-%' and flat_wage is not null)),
       (p.name, 'all event files + storage objects',
         (select count(*) = 4 from event_files where path like 'f5a00000-%/fs-%')
         and (select count(*) = 4 from storage.objects where bucket_id = 'event-files' and name like 'f5a00000-%/fs-%')),
@@ -213,8 +223,13 @@ insert into _r (persona, check_name, ok) values
     (select count(*) = 2 from storage.objects where bucket_id = 'event-files' and name like 'f5a00000-%/fs-%')
     and not exists (select 1 from storage.objects where name like '%/fs-contract.pdf')),
   ('employee', 'clients: A and B (assigned), not C',
-    (select count(*) = 2 from clients where id::text like 'f5c00000-%')
+    (select count(*) = 3 from clients where id::text like 'f5c00000-%')
+    and exists (select 1 from clients where id = 'f5c00000-0000-4000-8000-00000000000a')
+    and exists (select 1 from clients where id = 'f5c00000-0000-4000-8000-00000000000d') -- Planner
     and not exists (select 1 from clients where id = 'f5c00000-0000-4000-8000-00000000000c')),
+  ('employee', 'event_clients includes Planner on A, hides C',
+    exists (select 1 from event_clients where id = 'f5ec0000-0000-4000-8000-0000000000a2' and role = 'Planner')
+    and not exists (select 1 from event_clients where event_id = 'f5a00000-0000-4000-8000-00000000000c')),
   ('employee', 'conversations: A (DJ) only — not B (Setup role), not C',
     (select count(*) = 1 from hl_conversations where id like 'fs-test-conv-%')
     and exists (select 1 from hl_conversations where id = 'fs-test-conv-a')),
@@ -320,6 +335,22 @@ begin
   exception when others then
     insert into _r (persona, check_name, ok) values ('employee', 'write: payments insert blocked', true);
   end;
+  -- clients update: blocked for field staff (00255 read-only)
+  begin
+    update clients set cell_phone = 'hacked' where id = 'f5c00000-0000-4000-8000-00000000000a';
+    get diagnostics n = row_count;
+    insert into _r (persona, check_name, ok) values ('employee', 'write: clients update blocked', n = 0);
+  exception when others then
+    insert into _r (persona, check_name, ok) values ('employee', 'write: clients update blocked', true);
+  end;
+  -- event_clients insert: blocked
+  begin
+    insert into event_clients (event_id, client_id, role) values
+      ('f5a00000-0000-4000-8000-00000000000a', 'f5c00000-0000-4000-8000-00000000000b', 'Guest');
+    insert into _r (persona, check_name, ok) values ('employee', 'write: event_clients insert blocked', false);
+  exception when others then
+    insert into _r (persona, check_name, ok) values ('employee', 'write: event_clients insert blocked', true);
+  end;
   -- sms to DJ client A: allowed; to C: blocked
   begin
     insert into sms_log (client_id, to_number, body) values ('f5c00000-0000-4000-8000-00000000000a', '+15550100001', 'fs test');
@@ -337,32 +368,41 @@ end
 $w$;
 reset role;
 
--- ───────────── marketing + accounts-linked employee (no assignments) ─────────────
-do $fs$
-declare p record;
-begin
-  for p in select * from (values
-    ('marketing', 'f5000000-0000-4000-8000-000000000005'),
-    ('accounts_linked_employee', 'f5000000-0000-4000-8000-000000000006')) v(name, uid)
-  loop
-    perform set_config('request.jwt.claims', json_build_object('sub', p.uid, 'role', 'authenticated')::text, true);
-    set local role authenticated;
-    insert into _r (persona, check_name, ok) values
-      (p.name, 'is field staff', xos_is_field_staff()),
-      (p.name, 'no events (base or view)',
-        (select count(*) = 0 from events where id::text like 'f5a00000-%')
-        and (select count(*) = 0 from xos_fs_events where id::text like 'f5a00000-%')),
-      (p.name, 'no payments / packages / documents',
-        (select count(*) = 0 from payments where event_id::text like 'f5a00000-%')
-        and (select count(*) = 0 from packages where id = 'f5b00000-0000-4000-8000-000000000001')
-        and (select count(*) = 0 from documents where event_id::text like 'f5a00000-%')),
-      (p.name, 'no conversations, no files',
-        (select count(*) = 0 from hl_conversations where id like 'fs-test-conv-%')
-        and (select count(*) = 0 from storage.objects where name like 'f5a00000-%/fs-%'));
-    reset role;
-  end loop;
-end
-$fs$;
+-- ───────────── marketing (no assignments) ─────────────
+select set_config('request.jwt.claims', json_build_object('sub', 'f5000000-0000-4000-8000-000000000005', 'role', 'authenticated')::text, true);
+set local role authenticated;
+insert into _r (persona, check_name, ok) values
+  ('marketing', 'is field staff', xos_is_field_staff()),
+  ('marketing', 'no events (base or view)',
+    (select count(*) = 0 from events where id::text like 'f5a00000-%')
+    and (select count(*) = 0 from xos_fs_events where id::text like 'f5a00000-%')),
+  ('marketing', 'no payments / packages / documents',
+    (select count(*) = 0 from payments where event_id::text like 'f5a00000-%')
+    and (select count(*) = 0 from packages where id = 'f5b00000-0000-4000-8000-000000000001')
+    and (select count(*) = 0 from documents where event_id::text like 'f5a00000-%')),
+  ('marketing', 'no conversations, no files',
+    (select count(*) = 0 from hl_conversations where id like 'fs-test-conv-%')
+    and (select count(*) = 0 from storage.objects where name like 'f5a00000-%/fs-%'));
+reset role;
+
+-- ───────────── accounts-linked employee (assigned to A via 00255 employee-id fix) ─────────────
+select set_config('request.jwt.claims', json_build_object('sub', 'f5000000-0000-4000-8000-000000000006', 'role', 'authenticated')::text, true);
+set local role authenticated;
+insert into _r (persona, check_name, ok) values
+  ('accounts_linked_employee', 'is field staff', xos_is_field_staff()),
+  ('accounts_linked_employee', 'resolves employee id via accounts',
+    xos_current_employee_id() = 'f5e00000-0000-4000-8000-000000000006'),
+  ('accounts_linked_employee', 'sees assigned event A only',
+    (select count(*) = 1 from xos_fs_events where id::text like 'f5a00000-%')
+    and exists (select 1 from xos_fs_events where id = 'f5a00000-0000-4000-8000-00000000000a')
+    and not exists (select 1 from xos_fs_events where id = 'f5a00000-0000-4000-8000-00000000000c')),
+  ('accounts_linked_employee', 'clients of A (incl Planner), not C',
+    exists (select 1 from clients where id = 'f5c00000-0000-4000-8000-00000000000a')
+    and exists (select 1 from clients where id = 'f5c00000-0000-4000-8000-00000000000d')
+    and not exists (select 1 from clients where id = 'f5c00000-0000-4000-8000-00000000000c')),
+  ('accounts_linked_employee', 'no payments',
+    (select count(*) = 0 from payments where event_id::text like 'f5a00000-%'));
+reset role;
 
 -- ───────────── client of A (unchanged behaviour) ─────────────
 select set_config('request.jwt.claims', json_build_object('sub', 'f5000000-0000-4000-8000-000000000007', 'role', 'authenticated')::text, true);
