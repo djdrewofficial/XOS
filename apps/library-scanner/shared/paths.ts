@@ -3,7 +3,13 @@
  *  Absolute paths, traversal, mount prefixes, and home-dir segments are rejected.
  */
 
-const FORBIDDEN_SEGMENT = /^(users|volumes|home|private|var|tmp|etc|library)$/i;
+/** A first segment like this means an absolute path had its leading "/" stripped
+    (e.g. "Users/drew/…", "private/var/…"). Deeper "Home" / "Library" folders are
+    ordinary album or crate names and stay allowed. */
+const FORBIDDEN_FIRST_SEGMENT = /^(users|volumes|home|private|var|tmp|etc|library)$/i;
+/** A "Users" or "Volumes" folder at any depth (e.g. a copied home folder,
+    "Backup/Users/drew/…") would put a computer username or mount name on the server. */
+const FORBIDDEN_FOLDER_SEGMENT = /^(users|volumes)$/i;
 
 export type PathValidationResult =
   | { ok: true; path: string }
@@ -48,27 +54,17 @@ export function validateDriveRelativePath(input: string): PathValidationResult {
   if (path.length > 1200) {
     return { ok: false, reason: "too_long" };
   }
-  if (path.includes("..")) {
-    return { ok: false, reason: "path_traversal" };
-  }
-
-  const segments = path.split("/").filter(Boolean);
+  const segments = path.split("/");
   for (const seg of segments) {
     if (seg === "." || seg === "..") {
       return { ok: false, reason: "path_traversal" };
     }
-    if (FORBIDDEN_SEGMENT.test(seg)) {
-      return { ok: false, reason: "home_or_system_segment" };
-    }
-    // Reject bare username-looking first segments commonly seen under /Users/
-    // when someone strips the prefix incorrectly: "drew/Music/..."
-    // We only hard-reject known system folder names above; username rejection
-    // is covered by forbidding Users/Volumes/home segments and absolute paths.
   }
-
-  // Reject paths that still look like stripped home directories
-  if (/^Users\//i.test(path) || /^Volumes\//i.test(path) || /^home\//i.test(path)) {
-    return { ok: false, reason: "forbidden_prefix" };
+  if (segments.slice(0, -1).some((seg) => FORBIDDEN_FOLDER_SEGMENT.test(seg))) {
+    return { ok: false, reason: "home_or_system_segment" };
+  }
+  if (FORBIDDEN_FIRST_SEGMENT.test(segments[0] ?? "")) {
+    return { ok: false, reason: "home_or_system_segment" };
   }
 
   return { ok: true, path };

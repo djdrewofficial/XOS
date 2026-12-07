@@ -185,8 +185,9 @@ create table public.dj_library_folders (
     check (
       char_length(relative_path) between 1 and 1000
       and relative_path not like '/%'
-      and relative_path not like '%..%'
-      and relative_path !~* '(^|/)(users|volumes|home)(/|$)'
+      and relative_path !~ '(^|/)\.\.?(/|$)'
+      and relative_path !~* '^(users|volumes|home|private|var|tmp|etc|library)(/|$)'
+      and relative_path !~* '(^|/)(users|volumes)/'
     ),
   constraint dj_library_folders_drive_path_uidx
     unique (drive_id, relative_path)
@@ -239,8 +240,9 @@ create table public.dj_library_tracks (
     check (
       char_length(relative_path) between 1 and 1200
       and relative_path not like '/%'
-      and relative_path not like '%..%'
-      and relative_path !~* '(^|/)(users|volumes|home)(/|$)'
+      and relative_path !~ '(^|/)\.\.?(/|$)'
+      and relative_path !~* '^(users|volumes|home|private|var|tmp|etc|library)(/|$)'
+      and relative_path !~* '(^|/)(users|volumes)/'
     ),
   constraint dj_library_tracks_drive_path_uidx
     unique (drive_id, relative_path)
