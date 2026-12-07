@@ -6,9 +6,10 @@ import { z } from "zod";
 
 export const runtime = "nodejs";
 
+// Unknown keys (e.g. a hostname from an old build) are stripped, never stored:
+// Mac hostnames usually embed the owner's name.
 const bodySchema = z.object({
   code: z.string().min(8).max(20),
-  hostname: z.string().max(200).optional(),
   appVersion: z.string().max(40).optional(),
 });
 
@@ -33,7 +34,6 @@ export async function POST(req: Request) {
   await recordRateHit(admin, "library_pair_ip", ip, 60_000);
 
   const result = await exchangePairingCode(admin, parsed.data.code, {
-    hostname: parsed.data.hostname,
     appVersion: parsed.data.appVersion,
   });
   if (!result.ok) {

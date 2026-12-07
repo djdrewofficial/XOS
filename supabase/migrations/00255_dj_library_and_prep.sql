@@ -19,6 +19,7 @@ as $$
   select e.id
   from public.employees e
   where e.auth_user_id = (select auth.uid())
+    and e.is_active
   limit 1
 $$;
 
@@ -37,6 +38,7 @@ as $$
       select e.permission_tier in ('master_admin', 'admin')
       from public.employees e
       where e.auth_user_id = (select auth.uid())
+        and e.is_active
       limit 1
     ),
     false
@@ -71,7 +73,6 @@ create table public.dj_library_devices (
   label text not null,
   platform text not null default 'macos'
     check (platform = 'macos'),
-  hostname text,
   app_version text,
   last_seen_at timestamptz,
   revoked_at timestamptz,
@@ -79,8 +80,6 @@ create table public.dj_library_devices (
   updated_at timestamptz not null default now(),
   constraint dj_library_devices_label_check
     check (char_length(btrim(label)) between 1 and 120),
-  constraint dj_library_devices_hostname_check
-    check (hostname is null or char_length(hostname) <= 200),
   constraint dj_library_devices_app_version_check
     check (app_version is null or char_length(app_version) <= 40)
 );

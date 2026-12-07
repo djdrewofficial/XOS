@@ -53,6 +53,14 @@ export async function authenticateLibraryDevice(
   if (!device || device.revoked_at) {
     return { ok: false, status: 401, error: "device_revoked" };
   }
+  const { data: employee } = await admin
+    .from("employees")
+    .select("id, is_active")
+    .eq("id", device.employee_id as string)
+    .maybeSingle();
+  if (!employee || employee.is_active === false) {
+    return { ok: false, status: 401, error: "employee_inactive" };
+  }
 
   await admin
     .from("dj_library_device_tokens")

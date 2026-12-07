@@ -35,7 +35,7 @@ npm start            # launch previously built dist/
 
 1. In XOS open **Settings → Library** and create a pairing code for this Mac (format `ABCD-EFGH`, ~15 min TTL, single use).
 2. Launch the scanner, enter the code, click **Pair**.
-3. The app `POST`s `{ code, hostname, appVersion }` to `{XOS_BASE_URL}/api/library/pair`.
+3. The app `POST`s `{ code, appVersion }` to `{XOS_BASE_URL}/api/library/pair`.
 4. The returned device bearer token is stored in the **macOS Keychain** via `keytar` (service `com.xpressdjs.library-scanner`). A mode-0600 file fallback is used only if keytar is unavailable.
 
 ## Scan

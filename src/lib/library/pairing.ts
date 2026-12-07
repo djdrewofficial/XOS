@@ -32,7 +32,7 @@ export async function createPairingCode(
 export async function exchangePairingCode(
   admin: SupabaseClient,
   codeRaw: string,
-  opts: { hostname?: string; appVersion?: string } = {},
+  opts: { appVersion?: string } = {},
 ): Promise<
   | {
       ok: true;
@@ -65,13 +65,34 @@ export async function exchangePairingCode(
     return { ok: false, status: 401, error: "code_expired" };
   }
 
+  const { data: employee } = await admin
+    .from("employees")
+    .select("id, is_active")
+    .eq("id", row.employee_id as string)
+    .maybeSingle();
+  if (!employee || employee.is_active === false) {
+    return { ok: false, status: 401, error: "invalid_code" };
+  }
+
+  // Claim the code atomically so two concurrent exchanges cannot both mint a token.
+  const nowIso = new Date().toISOString();
+  const { data: claimed } = await admin
+    .from("dj_library_pairing_codes")
+    .update({ consumed_at: nowIso })
+    .eq("id", row.id as string)
+    .is("consumed_at", null)
+    .gt("expires_at", nowIso)
+    .select("id");
+  if (!claimed?.length) {
+    return { ok: false, status: 401, error: "code_consumed" };
+  }
+
   const { data: device, error: deviceErr } = await admin
     .from("dj_library_devices")
     .insert({
       employee_id: row.employee_id,
       label: row.device_label,
       platform: "macos",
-      hostname: opts.hostname ?? null,
       app_version: opts.appVersion ?? null,
       last_seen_at: new Date().toISOString(),
     })
@@ -94,10 +115,7 @@ export async function exchangePairingCode(
 
   await admin
     .from("dj_library_pairing_codes")
-    .update({
-      consumed_at: new Date().toISOString(),
-      consumed_device_id: device.id,
-    })
+    .update({ consumed_device_id: device.id })
     .eq("id", row.id);
 
   return {

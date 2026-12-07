@@ -74,7 +74,6 @@ export const ingestActionSchema = z.discriminatedUnion("type", [
 export const ingestRequestSchema = z.object({
   idempotencyKey: z.string().min(8).max(200),
   appVersion: z.string().max(40).optional(),
-  hostname: z.string().max(200).optional(),
   snapshotWatermark: z.string().max(200).optional(),
   actions: z.array(ingestActionSchema).min(1).max(1000),
 });

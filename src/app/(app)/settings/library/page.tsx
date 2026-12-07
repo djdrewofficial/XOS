@@ -25,7 +25,7 @@ export default async function LibrarySettingsPage() {
   let devicesQuery = admin
     .from("dj_library_devices")
     .select(
-      "id, label, hostname, app_version, last_seen_at, revoked_at, created_at, employee_id, employees(first_name, last_name)",
+      "id, label, app_version, last_seen_at, revoked_at, created_at, employee_id, employees(first_name, last_name)",
     )
     .order("created_at", { ascending: false });
   if (!isAdmin) devicesQuery = devicesQuery.eq("employee_id", me.employeeId);
@@ -62,7 +62,6 @@ export default async function LibrarySettingsPage() {
               devices={(devices ?? []).map((d) => ({
                 id: d.id as string,
                 label: d.label as string,
-                hostname: (d.hostname as string | null) ?? null,
                 appVersion: (d.app_version as string | null) ?? null,
                 lastSeenAt: (d.last_seen_at as string | null) ?? null,
                 revokedAt: (d.revoked_at as string | null) ?? null,

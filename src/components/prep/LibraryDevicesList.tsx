@@ -6,7 +6,6 @@ import { revokeLibraryDevice } from "@/app/(app)/settings/library/actions";
 export type LibraryDeviceRow = {
   id: string;
   label: string;
-  hostname: string | null;
   appVersion: string | null;
   lastSeenAt: string | null;
   revokedAt: string | null;
@@ -40,8 +39,7 @@ export default function LibraryDevicesList({
             </div>
             <div className="text-xs text-zinc-500">
               {showOwner && d.ownerName ? `${d.ownerName} · ` : ""}
-              {d.hostname || "hostname unknown"}
-              {d.appVersion ? ` · v${d.appVersion}` : ""}
+              {d.appVersion ? `v${d.appVersion}` : "version unknown"}
               {d.lastSeenAt ? ` · last seen ${new Date(d.lastSeenAt).toLocaleString()}` : ""}
             </div>
           </div>

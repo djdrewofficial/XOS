@@ -224,12 +224,11 @@ export async function processIngestBatch(
     return { ok: false, status: 500, error: e instanceof Error ? e.message : "ingest_failed" };
   }
 
-  if (req.hostname || req.appVersion) {
+  if (req.appVersion) {
     await admin
       .from("dj_library_devices")
       .update({
-        hostname: req.hostname ?? undefined,
-        app_version: req.appVersion ?? undefined,
+        app_version: req.appVersion,
         last_seen_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       })

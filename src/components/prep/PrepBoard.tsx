@@ -55,7 +55,7 @@ export default function PrepBoard({
   sections,
 }: {
   eventId: string;
-  devices: { id: string; label: string; hostname: string | null }[];
+  devices: { id: string; label: string }[];
   selectedDeviceId: string | null;
   prepRunId: string | null;
   sections: Section[];
@@ -124,7 +124,6 @@ export default function PrepBoard({
               {devices.map((d) => (
                 <option key={d.id} value={d.id}>
                   {d.label}
-                  {d.hostname ? ` (${d.hostname})` : ""}
                 </option>
               ))}
             </select>

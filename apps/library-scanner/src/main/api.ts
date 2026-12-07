@@ -2,7 +2,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import type { IngestAction, IngestRequest } from "../../shared/ingest";
-import { APP_VERSION, INGEST_BATCH_SIZE, getHostname } from "./config";
+import { APP_VERSION, INGEST_BATCH_SIZE } from "./config";
 import { getDeviceToken } from "./keychain";
 
 export class ApiError extends Error {
@@ -36,7 +36,6 @@ export async function pairDevice(
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify({
       code: code.trim(),
-      hostname: getHostname(),
       appVersion: APP_VERSION,
     }),
   });
@@ -84,7 +83,6 @@ export async function ingestActions(
     const payload: IngestRequest = {
       idempotencyKey: batchIdempotencyKey(slice),
       appVersion: APP_VERSION,
-      hostname: getHostname(),
       snapshotWatermark: opts?.snapshotWatermark,
       actions: slice,
     };

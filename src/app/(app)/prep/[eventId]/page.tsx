@@ -34,7 +34,7 @@ export default async function PrepModePage({
 
   let devicesQuery = admin
     .from("dj_library_devices")
-    .select("id, label, hostname, last_seen_at, revoked_at, employee_id")
+    .select("id, label, last_seen_at, revoked_at, employee_id")
     .is("revoked_at", null)
     .order("label");
   if (!isAdmin) devicesQuery = devicesQuery.eq("employee_id", me.employeeId);
@@ -206,7 +206,6 @@ export default async function PrepModePage({
           devices={(devices ?? []).map((d) => ({
             id: d.id as string,
             label: d.label as string,
-            hostname: (d.hostname as string | null) ?? null,
           }))}
           selectedDeviceId={deviceId}
           prepRunId={prepRunId}
