@@ -190,8 +190,11 @@ function wire(): void {
         prepRunId,
         format,
         name,
-      })) as { written: string[]; format: string };
-      $("export-result").textContent = `Wrote ${result.format}: ${result.written.join(", ")}`;
+      })) as { written: string[]; skipped?: { relativePath: string }[]; format: string };
+      const skipped = result.skipped?.length
+        ? ` — skipped ${result.skipped.length} track(s) on drives that aren't connected`
+        : "";
+      $("export-result").textContent = `Wrote ${result.format}: ${result.written.join(", ")}${skipped}`;
     } catch (err) {
       showError($("export-error"), err instanceof Error ? err.message : "Export failed");
     }
