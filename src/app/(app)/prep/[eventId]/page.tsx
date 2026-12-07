@@ -4,6 +4,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getMe, requireModule } from "@/lib/auth";
 import PrepBoard from "@/components/prep/PrepBoard";
+import { loadPrepSongs, resolvePrepView } from "@/lib/library/prep";
 
 export const dynamic = "force-dynamic";
 
@@ -42,8 +43,15 @@ export default async function PrepModePage({
     devicesError && /relation|does not exist|schema cache/i.test(devicesError.message),
   );
 
-  const deviceId = sp.device || devices?.[0]?.id || null;
-  let prepRunId = sp.run || null;
+  const { deviceId, prepRunId } = setupNeeded
+    ? { deviceId: null, prepRunId: null }
+    : await resolvePrepView(admin, {
+        eventId,
+        caller: { employeeId: me.employeeId, isAdmin },
+        devices: (devices ?? []).map((d) => ({ id: d.id as string })),
+        deviceParam: sp.device,
+        runParam: sp.run,
+      });
   let sections: {
     sectionId: string;
     name: string;
@@ -71,27 +79,14 @@ export default async function PrepModePage({
   }[] = [];
 
   if (!setupNeeded && deviceId) {
-    const { data: run } = prepRunId
-      ? await admin.from("dj_prep_runs").select("id, device_id").eq("id", prepRunId).maybeSingle()
-      : await admin
-          .from("dj_prep_runs")
-          .select("id, device_id")
-          .eq("event_id", eventId)
-          .eq("device_id", deviceId)
-          .maybeSingle();
-    if (run) prepRunId = run.id as string;
-
-    const [{ data: planningSections }, { data: songs }] = await Promise.all([
+    const [{ data: planningSections }, { songs }] = await Promise.all([
       admin
         .from("planning_sections")
-        .select("id, name, sort_order")
+        .select("id, title, sort_order, deleted_by_host_at")
         .eq("event_id", eventId)
+        .is("deleted_by_host_at", null)
         .order("sort_order"),
-      admin
-        .from("planning_songs")
-        .select("id, section_id, title, artist, duration_ms, must_play, do_not_play, sort_order")
-        .eq("event_id", eventId)
-        .order("sort_order"),
+      loadPrepSongs(admin, eventId),
     ]);
 
     let matches: {
@@ -175,7 +170,7 @@ export default async function PrepModePage({
       ).length;
       return {
         sectionId: sec.id as string,
-        name: (sec.name as string) || "Untitled",
+        name: (sec.title as string) || "Untitled",
         sortOrder: (sec.sort_order as number) ?? 0,
         missingCount,
         songs: secSongs,

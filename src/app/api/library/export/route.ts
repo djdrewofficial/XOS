@@ -40,7 +40,7 @@ export async function POST(req: Request) {
 
   const { data: run } = await admin
     .from("dj_prep_runs")
-    .select("id, device_id, employee_id")
+    .select("id, event_id, device_id, employee_id")
     .eq("id", parsed.data.prepRunId)
     .maybeSingle();
   if (!run || run.device_id !== authResult.auth.deviceId) {
@@ -52,7 +52,11 @@ export async function POST(req: Request) {
 
   await recordRateHit(admin, "library_export_token", authResult.auth.tokenId, 60_000);
 
-  const selections = await buildExportSelections(admin, parsed.data.prepRunId);
+  const selections = await buildExportSelections(admin, {
+    id: run.id as string,
+    event_id: run.event_id as string,
+    device_id: run.device_id as string,
+  });
   const exportId = await recordExport(admin, {
     prepRunId: parsed.data.prepRunId,
     format: parsed.data.format,

@@ -6,13 +6,23 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { getMe } from "@/lib/auth";
 import {
   ensurePrepRun,
+  loadPrepRunForCaller,
   regeneratePrepMatches,
   setPrepDecision,
   buildExportSelections,
   recordExport,
+  type PrepCaller,
 } from "@/lib/library/prep";
 
-async function requirePrepAccess(eventId: string) {
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function requireUuid(value: unknown, label: string): string {
+  if (typeof value !== "string" || !UUID_RE.test(value)) throw new Error(`Invalid ${label}.`);
+  return value;
+}
+
+async function requirePrepAccess(eventIdRaw: unknown): Promise<{ eventId: string; caller: PrepCaller }> {
+  const eventId = requireUuid(eventIdRaw, "event");
   const supabase = await createClient();
   const me = await getMe(supabase);
   if (!me || me.accountType !== "staff" || !me.employeeId) {
@@ -28,11 +38,12 @@ async function requirePrepAccess(eventId: string) {
       .maybeSingle();
     if (!staff) throw new Error("You are not assigned to this event.");
   }
-  return me;
+  return { eventId, caller: { employeeId: me.employeeId, isAdmin } };
 }
 
-export async function startOrSelectPrepRun(eventId: string, deviceId: string) {
-  const me = await requirePrepAccess(eventId);
+export async function startOrSelectPrepRun(eventIdRaw: string, deviceIdRaw: string) {
+  const { eventId, caller } = await requirePrepAccess(eventIdRaw);
+  const deviceId = requireUuid(deviceIdRaw, "device");
   const admin = createAdminClient();
   const { data: device } = await admin
     .from("dj_library_devices")
@@ -40,8 +51,7 @@ export async function startOrSelectPrepRun(eventId: string, deviceId: string) {
     .eq("id", deviceId)
     .maybeSingle();
   if (!device || device.revoked_at) throw new Error("Device not found.");
-  const isAdmin = me.role === "master_admin" || me.role === "admin";
-  if (!isAdmin && device.employee_id !== me.employeeId) {
+  if (!caller.isAdmin && device.employee_id !== caller.employeeId) {
     throw new Error("That computer belongs to another DJ.");
   }
   const prepRunId = await ensurePrepRun(admin, {
@@ -54,47 +64,52 @@ export async function startOrSelectPrepRun(eventId: string, deviceId: string) {
   return { prepRunId };
 }
 
-export async function rematchPrep(eventId: string, prepRunId: string) {
-  await requirePrepAccess(eventId);
+export async function rematchPrep(eventIdRaw: string, prepRunIdRaw: string) {
+  const { eventId, caller } = await requirePrepAccess(eventIdRaw);
   const admin = createAdminClient();
-  await regeneratePrepMatches(admin, prepRunId);
+  const run = await loadPrepRunForCaller(admin, caller, eventId, requireUuid(prepRunIdRaw, "prep run"));
+  await regeneratePrepMatches(admin, run.id);
   revalidatePath(`/prep/${eventId}`);
 }
 
 export async function decidePrepSong(
-  eventId: string,
-  prepRunId: string,
-  planningSongId: string,
+  eventIdRaw: string,
+  prepRunIdRaw: string,
+  planningSongIdRaw: string,
   decision: "pick" | "skip" | "missing",
-  trackId?: string | null,
+  trackIdRaw?: string | null,
 ) {
-  await requirePrepAccess(eventId);
+  const { eventId, caller } = await requirePrepAccess(eventIdRaw);
   const admin = createAdminClient();
-  await setPrepDecision(admin, { prepRunId, planningSongId, decision, trackId });
+  const run = await loadPrepRunForCaller(admin, caller, eventId, requireUuid(prepRunIdRaw, "prep run"));
+  await setPrepDecision(admin, {
+    run,
+    planningSongId: requireUuid(planningSongIdRaw, "song"),
+    decision,
+    trackId: trackIdRaw ? requireUuid(trackIdRaw, "track") : null,
+  });
   revalidatePath(`/prep/${eventId}`);
 }
 
 export async function prepareExportPayload(
-  eventId: string,
-  prepRunId: string,
+  eventIdRaw: string,
+  prepRunIdRaw: string,
   format: "serato_crate" | "m3u8",
-  name: string,
+  nameRaw: string,
 ) {
-  const me = await requirePrepAccess(eventId);
+  const { eventId, caller } = await requirePrepAccess(eventIdRaw);
+  if (format !== "serato_crate" && format !== "m3u8") throw new Error("Invalid format.");
+  const name = String(nameRaw ?? "").trim().slice(0, 200);
+  if (!name) throw new Error("Name required.");
   const admin = createAdminClient();
-  const { data: run } = await admin
-    .from("dj_prep_runs")
-    .select("id, device_id, employee_id")
-    .eq("id", prepRunId)
-    .maybeSingle();
-  if (!run) throw new Error("Prep run not found.");
-  const selections = await buildExportSelections(admin, prepRunId);
+  const run = await loadPrepRunForCaller(admin, caller, eventId, requireUuid(prepRunIdRaw, "prep run"));
+  const selections = await buildExportSelections(admin, run);
   const exportId = await recordExport(admin, {
-    prepRunId,
+    prepRunId: run.id,
     format,
     name,
     selections,
-    deviceId: run.device_id as string,
+    deviceId: run.device_id,
     tokenId: null,
   });
   revalidatePath(`/prep/${eventId}`);
@@ -102,8 +117,8 @@ export async function prepareExportPayload(
     exportId,
     format,
     name,
-    deviceId: run.device_id as string,
-    employeeId: me.employeeId,
+    deviceId: run.device_id,
+    employeeId: caller.employeeId,
     selections,
   };
 }
