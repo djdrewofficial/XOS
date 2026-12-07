@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { generateLibraryPairingCode } from "@/app/(app)/settings/library/actions";
+import { generateLibraryPairingCode } from "@/app/(app)/account/library/actions";
 
 export default function LibraryPairingPanel() {
   const [label, setLabel] = useState("Studio MacBook");

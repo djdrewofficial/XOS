@@ -195,8 +195,8 @@ export default async function PrepModePage({
       {setupNeeded ? (
         <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
           One-time setup needed: apply migration <code>00255_dj_library_and_prep.sql</code>, then pair a Mac under{" "}
-          <Link href="/settings/library" className="underline">
-            Settings → Music Library Scanner
+          <Link href="/account/library" className="underline">
+            My Account → Music Library
           </Link>
           .
         </div>

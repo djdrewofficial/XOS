@@ -1,12 +1,12 @@
 import Link from "next/link";
 
-/* Shared header for the My Account area: Profile + Security + Time Off tabs.
+/* Shared header for the My Account area: Profile + Security + Time Off + Music Library tabs.
    Security stays its own route (/account/security) because the middleware
    redirects there to force 2FA enrollment. */
 export default function AccountNav({
   active,
 }: {
-  active: "profile" | "security" | "time-off";
+  active: "profile" | "security" | "time-off" | "library";
 }) {
   const tab = (href: string, label: string, key: string) => (
     <Link
@@ -23,6 +23,7 @@ export default function AccountNav({
         {tab("/account", "Profile", "profile")}
         {tab("/account/security", "Security", "security")}
         {tab("/account/time-off", "Time Off", "time-off")}
+        {tab("/account/library", "Music Library", "library")}
       </div>
     </div>
   );

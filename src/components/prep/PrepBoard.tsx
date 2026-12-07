@@ -95,8 +95,8 @@ export default function PrepBoard({
     return (
       <div className="rounded-lg border border-zinc-200 p-6 text-sm dark:border-white/10">
         No paired computers. Pair a Mac under{" "}
-        <a href="/settings/library" className="text-brand underline">
-          Settings → Music Library Scanner
+        <a href="/account/library" className="text-brand underline">
+          My Account → Music Library
         </a>
         , scan your folders, then come back here.
       </div>

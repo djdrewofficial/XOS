@@ -1,7 +1,7 @@
 "use client";
 
 import { useTransition } from "react";
-import { revokeLibraryDevice } from "@/app/(app)/settings/library/actions";
+import { revokeLibraryDevice } from "@/app/(app)/account/library/actions";
 
 export type LibraryDeviceRow = {
   id: string;

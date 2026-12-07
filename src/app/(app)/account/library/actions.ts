@@ -23,7 +23,7 @@ export async function generateLibraryPairingCode(deviceLabel: string) {
     me.employeeId!,
     deviceLabel?.trim() || "Mac",
   );
-  revalidatePath("/settings/library");
+  revalidatePath("/account/library");
   return result;
 }
 
@@ -41,5 +41,5 @@ export async function revokeLibraryDevice(deviceId: string) {
     throw new Error("Not authorized.");
   }
   await revokeDevice(admin, deviceId);
-  revalidatePath("/settings/library");
+  revalidatePath("/account/library");
 }
