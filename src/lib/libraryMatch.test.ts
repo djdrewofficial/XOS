@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { normalizeSong, stringSimilarity } from "../../apps/library-scanner/shared/normalize";
-import { matchRequest, scoreCandidate } from "../../apps/library-scanner/shared/match";
+import { matchAll, matchRequest, scoreCandidate } from "../../apps/library-scanner/shared/match";
 
 describe("library song normalization", () => {
   it("strips accents, feat, and remaster suffixes", () => {
@@ -92,5 +92,41 @@ describe("library matching", () => {
       { ...tracks[1]!, title: "Perfect", versionTags: [] },
     );
     assert.ok(close.score >= far.score);
+  });
+});
+
+describe("library matching at library scale", () => {
+  it("matches 100 requests against 30k tracks quickly and finds the right file", () => {
+    const tracks = Array.from({ length: 30_000 }, (_, i) => ({
+      id: `t${i}`,
+      title: `Track Number ${i} Groove`,
+      artist: `Producer ${i % 500}`,
+      relativePath: `Bulk/${i}.mp3`,
+    }));
+    tracks.push({ id: "hit", title: "Despacito", artist: "Luis Fonsi", relativePath: "Latin/Despacito.mp3" });
+    const requests = Array.from({ length: 100 }, (_, i) => ({ id: `r${i}`, title: `Song ${i} Title`, artist: `Singer ${i}` }));
+    requests.push({ id: "want", title: "Despacito", artist: "Luis Fonsi" });
+    const started = performance.now();
+    const out = matchAll(requests, tracks, { topN: 5 });
+    const elapsed = performance.now() - started;
+    assert.equal(out.get("want")?.[0]?.trackId, "hit");
+    assert.ok(elapsed < 5000, `matching took ${Math.round(elapsed)}ms`);
+  });
+
+  it("falls back to 'Artist - Title' from the file name for untagged files", () => {
+    const out = matchAll(
+      [{ id: "r", title: "September", artist: "Earth, Wind & Fire" }],
+      [
+        { id: "untagged", title: null, artist: null, relativePath: "Funk/03 - Earth, Wind & Fire - September.mp3" },
+        { id: "other", title: "Other", artist: "Someone", relativePath: "x.mp3" },
+      ],
+    );
+    assert.equal(out.get("r")?.[0]?.trackId, "untagged");
+    assert.ok((out.get("r")?.[0]?.score ?? 0) >= 70);
+  });
+
+  it("gives no artist credit when both artists are blank", () => {
+    const s = scoreCandidate({ id: "r", title: "Zzz", artist: "" }, { id: "t", title: "Qqq", artist: "", relativePath: "q.mp3" });
+    assert.ok(s.score < 25);
   });
 });

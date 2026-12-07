@@ -50,6 +50,13 @@ export type MatchOptions = {
   requestBpm?: number | null;
 };
 
+type PreparedTrack = {
+  track: MatchCandidateTrack;
+  cand: NormalizedSong;
+  tags: string[];
+  isrc: string | null;
+};
+
 function versionLabel(tags: string[]): "clean" | "explicit" | "unknown" {
   if (isCleanVersion(tags)) return "clean";
   if (isExplicitVersion(tags)) return "explicit";
@@ -73,26 +80,40 @@ function bpmScore(reqBpm: number | null | undefined, candBpm: number | null | un
   return 0;
 }
 
-export function scoreCandidate(
-  request: MatchRequest,
-  track: MatchCandidateTrack,
-  opts: MatchOptions = {},
-): ScoredMatch {
-  const reasons: MatchReason[] = [];
-  const req = normalizeSong(request.title, request.artist ?? "");
-  const tags = track.versionTags?.length
-    ? [...track.versionTags].sort()
-    : normalizeSong(track.title ?? "", track.artist ?? "").versionTags;
-  const cand = normalizeSong(track.title ?? "", track.artist ?? "");
-  cand.versionTags = tags;
+/** Untagged files: take "Artist - Title" (minus a leading track number) from the file name. */
+export function titleArtistFromPath(relativePath: string): { title: string; artist: string } {
+  const base = relativePath.split("/").pop() ?? "";
+  const stem = base.replace(/\.[^.]+$/, "").replace(/^\d{1,3}\s*[-._)]?\s+/, "").trim();
+  const dash = stem.indexOf(" - ");
+  if (dash > 0) return { artist: stem.slice(0, dash).trim(), title: stem.slice(dash + 3).trim() };
+  return { title: stem, artist: "" };
+}
 
+function prepareTrack(track: MatchCandidateTrack): PreparedTrack {
+  let title = track.title?.trim() ?? "";
+  let artist = track.artist?.trim() ?? "";
+  if (!title) {
+    const fromPath = titleArtistFromPath(track.relativePath);
+    title = fromPath.title;
+    artist = artist || fromPath.artist;
+  }
+  const cand = normalizeSong(title, artist);
+  const tags = track.versionTags?.length ? [...track.versionTags].sort() : cand.versionTags;
+  cand.versionTags = tags;
+  return { track, cand, tags, isrc: track.isrc?.trim().toUpperCase() || null };
+}
+
+function scorePrepared(
+  request: MatchRequest,
+  req: NormalizedSong,
+  prepared: PreparedTrack,
+  opts: MatchOptions,
+): ScoredMatch {
+  const { track, cand, tags } = prepared;
+  const reasons: MatchReason[] = [];
   let score = 0;
 
-  if (
-    request.isrc &&
-    track.isrc &&
-    request.isrc.trim().toUpperCase() === track.isrc.trim().toUpperCase()
-  ) {
+  if (request.isrc && prepared.isrc && request.isrc.trim().toUpperCase() === prepared.isrc) {
     score += 40;
     reasons.push({ code: "isrc_exact", weight: 40 });
   }
@@ -106,7 +127,8 @@ export function scoreCandidate(
     reasons.push({ code: "title_exact", weight: 10 });
   }
 
-  const artistSim = stringSimilarity(req.artist, cand.artist);
+  // Two blank artists are not evidence of a match.
+  const artistSim = req.artist && cand.artist ? stringSimilarity(req.artist, cand.artist) : 0;
   const artistWeight = artistSim * 25;
   score += artistWeight;
   reasons.push({ code: "artist_similarity", detail: artistSim.toFixed(3), weight: artistWeight });
@@ -134,8 +156,6 @@ export function scoreCandidate(
     reasons.push({ code: "serato_plays", detail: String(plays), weight: boost });
   }
 
-  // Soft preference: prefer clean when both exist is handled by ranking UI;
-  // here we only label.
   if (request.doNotPlay) {
     score = Math.min(score, 5);
     reasons.push({ code: "do_not_play", weight: -100 });
@@ -154,16 +174,18 @@ export function scoreCandidate(
   };
 }
 
-/** Rank candidates for one request. Skips do_not_play requests entirely. */
-export function matchRequest(
+export function scoreCandidate(
   request: MatchRequest,
-  tracks: MatchCandidateTrack[],
+  track: MatchCandidateTrack,
   opts: MatchOptions = {},
-): ScoredMatch[] {
-  if (request.doNotPlay) return [];
+): ScoredMatch {
+  return scorePrepared(request, normalizeSong(request.title, request.artist ?? ""), prepareTrack(track), opts);
+}
+
+function rank(request: MatchRequest, req: NormalizedSong, pool: PreparedTrack[], opts: MatchOptions): ScoredMatch[] {
   const topN = opts.topN ?? 5;
-  const scored = tracks
-    .map((t) => scoreCandidate(request, t, opts))
+  const scored = pool
+    .map((t) => scorePrepared(request, req, t, opts))
     .filter((s) => s.score >= 25)
     .sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
@@ -174,14 +196,59 @@ export function matchRequest(
   return scored.slice(0, topN).map((s, i) => ({ ...s, reasons: [...s.reasons, { code: "rank", detail: String(i + 1), weight: 0 }] }));
 }
 
+/** Rank candidates for one request. Skips do_not_play requests entirely. */
+export function matchRequest(
+  request: MatchRequest,
+  tracks: MatchCandidateTrack[],
+  opts: MatchOptions = {},
+): ScoredMatch[] {
+  if (request.doNotPlay) return [];
+  return rank(request, normalizeSong(request.title, request.artist ?? ""), tracks.map(prepareTrack), opts);
+}
+
+/** Index key: first 4 letters of a word, so "dancin"/"dancing" and small
+    misspellings past the 4th letter still meet. */
+function tokenKeys(n: NormalizedSong): string[] {
+  const words = `${n.title} ${n.artist}`.split(" ").filter((w) => w.length >= 2);
+  return [...new Set(words.map((w) => w.slice(0, 4)))];
+}
+
+/** Match every request against one library. Each track is normalized once and
+    only tracks sharing a word prefix (or the ISRC) with a request are scored —
+    a library of tens of thousands of files is otherwise songs × tracks work. */
 export function matchAll(
   requests: MatchRequest[],
   tracks: MatchCandidateTrack[],
   opts: MatchOptions = {},
 ): Map<string, ScoredMatch[]> {
+  const prepared = tracks.map(prepareTrack);
+  const byKey = new Map<string, number[]>();
+  const byIsrc = new Map<string, number[]>();
+  prepared.forEach((p, i) => {
+    for (const k of tokenKeys(p.cand)) {
+      const list = byKey.get(k);
+      if (list) list.push(i);
+      else byKey.set(k, [i]);
+    }
+    if (p.isrc) {
+      const list = byIsrc.get(p.isrc);
+      if (list) list.push(i);
+      else byIsrc.set(p.isrc, [i]);
+    }
+  });
+
   const out = new Map<string, ScoredMatch[]>();
-  for (const req of requests) {
-    out.set(req.id, matchRequest(req, tracks, opts));
+  for (const request of requests) {
+    if (request.doNotPlay) {
+      out.set(request.id, []);
+      continue;
+    }
+    const req = normalizeSong(request.title, request.artist ?? "");
+    const idx = new Set<number>();
+    for (const k of tokenKeys(req)) for (const i of byKey.get(k) ?? []) idx.add(i);
+    const isrc = request.isrc?.trim().toUpperCase();
+    if (isrc) for (const i of byIsrc.get(isrc) ?? []) idx.add(i);
+    out.set(request.id, rank(request, req, [...idx].map((i) => prepared[i]!), opts));
   }
   return out;
 }
