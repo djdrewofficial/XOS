@@ -8,6 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "test": "node --import ./scripts/register-ts-ext.mjs --experimental-strip-types --experimental-detect-module --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test src/lib/*.test.ts",
+    "test:pg": "bash scripts/pg-replay/replay.sh scripts/pg-replay/tests/*.sql",
     "db:snapshot": "node scripts/db-snapshot.mjs",
     "db:storage-snapshot": "node scripts/storage-snapshot.mjs"
   },
