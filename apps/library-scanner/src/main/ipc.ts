@@ -10,6 +10,8 @@ import {
 import { writeExportPayload } from "./exportWrite";
 import { clearDeviceToken, getDeviceToken, setDeviceToken } from "./keychain";
 import { type ScanProgress, scanFolders } from "./scan";
+import { saveSnapshot } from "./snapshotStore";
+import { normalizeBaseUrl, syncScanResults } from "../../shared/syncClient";
 
 let scanning = false;
 
@@ -37,7 +39,7 @@ export function registerIpcHandlers(): void {
 
   ipcMain.handle("config:setBaseUrl", async (_e, baseUrl: string) => {
     const cfg = loadConfig();
-    cfg.baseUrl = String(baseUrl || "").replace(/\/+$/, "");
+    cfg.baseUrl = normalizeBaseUrl(String(baseUrl ?? ""));
     saveConfig(cfg);
     return cfg.baseUrl;
   });
@@ -123,16 +125,16 @@ export function registerIpcHandlers(): void {
     const started = Date.now();
     try {
       const results = await scanFolders(cfg.folders, sendProgress);
-      const actions = results.flatMap((r) => r.actions);
       const upserts = results.reduce((n, r) => n + r.upserts, 0);
       const removals = results.reduce((n, r) => n + r.removals, 0);
       const filesSeen = results.reduce((n, r) => n + r.filesSeen, 0);
 
-      if (actions.length) {
-        await ingestActions(cfg.baseUrl, actions, {
-          snapshotWatermark: new Date().toISOString(),
-        });
-      }
+      const snapshotWatermark = new Date().toISOString();
+      await syncScanResults(
+        results,
+        (actions) => ingestActions(cfg.baseUrl, actions, { snapshotWatermark }),
+        saveSnapshot,
+      );
 
       const summary: LastSyncSummary = {
         at: new Date().toISOString(),

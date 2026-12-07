@@ -7,6 +7,7 @@
 import { app, BrowserWindow, shell } from "electron";
 import { join } from "node:path";
 import { registerIpcHandlers } from "./ipc";
+import { isSafeExternalUrl } from "../../shared/syncClient";
 
 const isMac = process.platform === "darwin";
 
@@ -28,8 +29,12 @@ function createWindow(): void {
 
   win.loadFile(join(__dirname, "../renderer/index.html"));
   win.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    if (isSafeExternalUrl(url)) void shell.openExternal(url);
     return { action: "deny" };
+  });
+  win.webContents.on("will-navigate", (event, url) => {
+    event.preventDefault();
+    if (isSafeExternalUrl(url)) void shell.openExternal(url);
   });
 }
 

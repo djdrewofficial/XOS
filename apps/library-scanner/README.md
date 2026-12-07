@@ -45,7 +45,7 @@ npm start            # launch previously built dist/
 3. Reads tags with `music-metadata` (≈2s per-file timeout). Failures become empty tags; the file is still indexed by path/size/mtime.
 4. Resolves **drive identity** with `diskutil info` Volume UUID → `hashVolumeIdentity` (never sends absolute paths).
 5. **Internal drive** paths are relative to `$HOME` (e.g. `Music/DJ/track.mp3`). External volumes use paths relative to `/Volumes/<Label>`.
-6. Loads a hidden per-drive snapshot from app `userData/drive-snapshots/<identity>.xos-library-snapshot.json`, diffs with `shared/snapshot`, and `POST`s batches (≤1000 actions, idempotency keys) to `/api/library/ingest` with `Authorization: Bearer <token>`.
+6. Loads a hidden per-drive snapshot from app `userData/drive-snapshots/<identity>.xos-library-snapshot.json`, diffs with `shared/snapshot`, and `POST`s batches (≤1000 actions) to `/api/library/ingest` with `Authorization: Bearer <token>`. Each batch key is derived from a per-scan id + batch position + content, so network errors, 429 and 5xx are retried with the identical request and the server replays the stored result instead of applying it twice. The new snapshot is saved only after every batch was accepted, so a failed upload is simply resent on the next scan. The base URL must be `https://` (plain `http://` only for `localhost`).
 7. Serato play history: reads CSV exports under `~/Music/_Serato_/History` (or `/Volumes/<Label>/_Serato_/History`). Binary `.session` parsing is stubbed empty for now; missing folders return `[]`. Other DJ apps use stub adapters in `shared/history.ts`.
 
 ## Export
@@ -53,8 +53,8 @@ npm start            # launch previously built dist/
 1. Enter a Prep run UUID + name + format (`serato_crate` or `m3u8`).
 2. App calls `POST /api/library/export` (or accepts an equivalent payload via IPC `export:writePayload`).
 3. Writes:
-   - **Serato `.crate`** via `encodeSeratoCrate` → `~/Music/_Serato_/Subcrates` (internal) or `<drive>/_Serato_/Subcrates` (external).
-   - **m3u8** via `encodeM3u8` → `~/Music` or the external drive root.
+   - **Serato `.crate`** (planned in `shared/exportPlan.ts`): one crate per drive. Internal tracks → `~/Music/_Serato_/Subcrates`, with paths relative to `/` (the home prefix, e.g. `Users/drew/`, is re-attached on the Mac; the server only has home-relative paths). Each connected external drive → `<drive>/_Serato_/Subcrates` with volume-relative paths. Drives are matched by volume identity hash; tracks on unplugged drives are skipped and reported, never written into another drive's crate.
+   - **m3u8** → `~/Music/<name>.m3u8` with absolute local paths (so one playlist can span drives). The file stays on the Mac.
 
 ## Signing & notarization (Apple)
 
@@ -96,6 +96,8 @@ Coverage (imports from `../shared`):
 - `tests/paths.test.ts` — drive-relative path validation + volume identity hash
 - `tests/crate.test.ts` — Serato crate byte-level round trip vs `tests/fixtures/sample.crate`
 - `tests/snapshot.test.ts` — incremental snapshot diff / apply
+- `tests/export-plan.test.ts` — crate/m3u8 placement and paths per drive
+- `tests/sync-client.test.ts` — https base URL, retry with stable idempotency keys, snapshot saved only after upload
 - `tests/normalize-match.test.ts` — title normalization + prep matching
 
 ## Repo integration

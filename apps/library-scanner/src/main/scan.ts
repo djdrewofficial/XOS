@@ -10,6 +10,7 @@ import { normalizeSong } from "../../shared/normalize";
 import {
   applyDiffToSnapshot,
   diffSnapshots,
+  type DriveSnapshot,
   type SnapshotTrack,
 } from "../../shared/snapshot";
 import type { IngestAction, SongUpdateAction } from "../../shared/ingest";
@@ -23,7 +24,7 @@ import {
 import { TAG_READ_TIMEOUT_MS } from "./config";
 import { inspectDrive, toDriveRelativePath, type DriveInfo } from "./drive";
 import { SERATO_ADAPTER } from "./seratoHistory";
-import { loadSnapshot, saveSnapshot } from "./snapshotStore";
+import { loadSnapshot } from "./snapshotStore";
 
 export type ScanProgress = {
   phase: "walk" | "tags" | "history" | "diff" | "done";
@@ -55,6 +56,8 @@ export type ScannedTrack = {
 export type FolderScanResult = {
   drive: DriveInfo;
   actions: IngestAction[];
+  /** Persist with saveSnapshot only after the server accepted `actions`. */
+  nextSnapshot: DriveSnapshot;
   filesSeen: number;
   upserts: number;
   removals: number;
@@ -357,12 +360,10 @@ export async function scanFolders(
       });
     }
 
-    const next = applyDiffToSnapshot(previous, diff, drive.volumeIdentity);
-    saveSnapshot(next);
-
     results.push({
       drive,
       actions,
+      nextSnapshot: applyDiffToSnapshot(previous, diff, drive.volumeIdentity),
       filesSeen: files.length,
       upserts: diff.upserts.length,
       removals: diff.removals.length,

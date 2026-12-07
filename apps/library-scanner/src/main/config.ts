@@ -1,6 +1,7 @@
 import { app } from "electron";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { normalizeBaseUrl } from "../../shared/syncClient";
 
 export const APP_VERSION = "0.1.0";
 export const DEFAULT_XOS_BASE_URL = "https://xos.xpressdjs.com";
@@ -33,9 +34,17 @@ function configPath(): string {
   return join(app.getPath("userData"), "scanner-config.json");
 }
 
+function safeBaseUrl(value: unknown, fallback: string): string {
+  try {
+    return normalizeBaseUrl(String(value || fallback));
+  } catch {
+    return DEFAULT_XOS_BASE_URL;
+  }
+}
+
 export function loadConfig(): PersistedConfig {
   const fallback: PersistedConfig = {
-    baseUrl: process.env.XOS_BASE_URL?.trim() || DEFAULT_XOS_BASE_URL,
+    baseUrl: safeBaseUrl(process.env.XOS_BASE_URL?.trim(), DEFAULT_XOS_BASE_URL),
     folders: [],
     deviceId: null,
     tokenPrefix: null,
@@ -47,7 +56,7 @@ export function loadConfig(): PersistedConfig {
     if (!existsSync(p)) return fallback;
     const raw = JSON.parse(readFileSync(p, "utf8")) as Partial<PersistedConfig>;
     return {
-      baseUrl: (raw.baseUrl || fallback.baseUrl).replace(/\/+$/, ""),
+      baseUrl: safeBaseUrl(raw.baseUrl, fallback.baseUrl),
       folders: Array.isArray(raw.folders) ? raw.folders.filter((f) => typeof f === "string") : [],
       deviceId: raw.deviceId ?? null,
       tokenPrefix: raw.tokenPrefix ?? null,

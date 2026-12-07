@@ -1,7 +1,8 @@
 /** HTTP helpers for XOS library endpoints. */
 
-import { createHash, randomUUID } from "node:crypto";
-import type { IngestAction, IngestRequest } from "../../shared/ingest";
+import { randomUUID } from "node:crypto";
+import type { IngestAction } from "../../shared/ingest";
+import { IngestHttpError, ingestBatches, normalizeBaseUrl } from "../../shared/syncClient";
 import { APP_VERSION, INGEST_BATCH_SIZE } from "./config";
 import { getDeviceToken } from "./keychain";
 
@@ -30,7 +31,7 @@ export async function pairDevice(
   baseUrl: string,
   code: string,
 ): Promise<{ deviceId: string; token: string; tokenPrefix: string; label: string }> {
-  const url = `${baseUrl.replace(/\/+$/, "")}/api/library/pair`;
+  const url = `${normalizeBaseUrl(baseUrl)}/api/library/pair`;
   const res = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
@@ -54,12 +55,6 @@ export async function pairDevice(
   };
 }
 
-function batchIdempotencyKey(actions: IngestAction[]): string {
-  const hash = createHash("sha256");
-  hash.update(JSON.stringify(actions));
-  return `ingest-${hash.digest("hex").slice(0, 24)}-${randomUUID().slice(0, 8)}`;
-}
-
 export type IngestBatchResult = {
   batches: number;
   accepted: number;
@@ -72,41 +67,22 @@ export async function ingestActions(
   opts?: { snapshotWatermark?: string },
 ): Promise<IngestBatchResult> {
   if (!actions.length) return { batches: 0, accepted: 0, raw: [] };
-  const headers = await authHeaders();
-  const root = baseUrl.replace(/\/+$/, "");
-  const raw: unknown[] = [];
-  let accepted = 0;
-  let batches = 0;
-
-  for (let i = 0; i < actions.length; i += INGEST_BATCH_SIZE) {
-    const slice = actions.slice(i, i + INGEST_BATCH_SIZE);
-    const payload: IngestRequest = {
-      idempotencyKey: batchIdempotencyKey(slice),
+  const token = await getDeviceToken();
+  if (!token) throw new ApiError("not_paired", 401);
+  try {
+    return await ingestBatches({
+      baseUrl,
+      token,
+      actions,
+      scanId: randomUUID(),
       appVersion: APP_VERSION,
+      batchSize: INGEST_BATCH_SIZE,
       snapshotWatermark: opts?.snapshotWatermark,
-      actions: slice,
-    };
-    const res = await fetch(`${root}/api/library/ingest`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(payload),
     });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new ApiError(
-        typeof (body as { error?: string }).error === "string"
-          ? (body as { error: string }).error
-          : "ingest_failed",
-        res.status,
-        body,
-      );
-    }
-    batches += 1;
-    accepted += slice.length;
-    raw.push(body);
+  } catch (err) {
+    if (err instanceof IngestHttpError) throw new ApiError(err.message, err.status, err.body);
+    throw err;
   }
-
-  return { batches, accepted, raw };
 }
 
 export type ExportSelection = {
@@ -132,7 +108,7 @@ export async function fetchExport(
   opts: { prepRunId: string; format: "serato_crate" | "m3u8"; name: string },
 ): Promise<ExportPayload> {
   const headers = await authHeaders();
-  const res = await fetch(`${baseUrl.replace(/\/+$/, "")}/api/library/export`, {
+  const res = await fetch(`${normalizeBaseUrl(baseUrl)}/api/library/export`, {
     method: "POST",
     headers,
     body: JSON.stringify(opts),
