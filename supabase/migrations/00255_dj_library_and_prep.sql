@@ -360,7 +360,9 @@ create table public.dj_prep_selections (
   id uuid primary key default gen_random_uuid(),
   prep_run_id uuid not null references public.dj_prep_runs (id) on delete cascade,
   planning_song_id uuid not null references public.planning_songs (id) on delete cascade,
-  track_id uuid references public.dj_library_tracks (id) on delete set null,
+  -- cascade, not set null: a 'pick' row must keep its track (check below), so
+  -- set null would make every track/drive/device delete fail.
+  track_id uuid references public.dj_library_tracks (id) on delete cascade,
   decision text not null
     check (decision in ('pick', 'skip', 'missing')),
   sort_order int not null default 0,
