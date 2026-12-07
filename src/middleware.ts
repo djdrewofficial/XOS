@@ -104,7 +104,8 @@ export async function middleware(request: NextRequest) {
       p.startsWith("/api/places") || p.startsWith("/api/mobile/") ||
       p.startsWith("/api/music/") || p.startsWith("/api/cron/") ||
       p.startsWith("/api/unsubscribe/") || p.startsWith("/api/fireflies/") ||
-      p.startsWith("/api/comms-delivery") || p === "/api/mcp" || p.startsWith("/api/mcp/oauth/");
+      p.startsWith("/api/comms-delivery") || p === "/api/mcp" || p.startsWith("/api/mcp/oauth/") ||
+      p.startsWith("/api/library/");
     if (!machineEndpoint && request.headers.get("x-origin-verify") !== originSecret) {
       return new NextResponse("Forbidden", { status: 403 });
     }
@@ -224,6 +225,7 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith("/api/comms-delivery") ||
     pathname === "/api/mcp" ||
     pathname.startsWith("/api/mcp/oauth/") ||
+    pathname.startsWith("/api/library/") ||
     pathname === "/api/passkey/authenticate/options" ||
     pathname === "/api/passkey/authenticate/verify";
   // The mobile reset bridge and join-link landing are public for a signed-out

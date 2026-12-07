@@ -1287,6 +1287,9 @@ export default async function EventDetailPage({
           <a href={`/portal/plan/${id}`} target="_blank" className="btn-primary">
             Open planner ↗
           </a>
+          <a href={`/prep/${id}`} className="btn-ghost px-4 py-2 text-sm">
+            Prep Mode
+          </a>
           <SpotifyExport
             eventId={id}
             connected={spotifyConn.connected}

@@ -125,6 +125,7 @@ const SECTIONS: { heading: string; items: Entry[] }[] = [
           { href: "/settings/general", label: "General", icon: faGear, module: "settings" },
           { href: "/settings/permissions", label: "Permissions", icon: faLock, module: "settings" },
           { href: "/settings/mcp", label: "Agent Access", icon: faKey, module: "settings" },
+          { href: "/settings/library", label: "Music Library Scanner", icon: faMusic, module: "settings" },
           { href: "/settings/time-clock", label: "Time Clock", icon: faClock, module: "settings" },
           { href: "/settings/work-types", label: "Work Types", icon: faSliders, module: "settings" },
           { href: "/settings/custom-fields", label: "Custom Fields", icon: faPenToSquare, module: "settings" },

@@ -33,7 +33,7 @@ export type ModuleDef = {
 export const MODULES: ModuleDef[] = [
   { key: "dashboard", label: "Dashboard", routes: ["/"] },
   { key: "inbox", label: "Inbox", routes: ["/inbox"] },
-  { key: "events", label: "Events", routes: ["/events"] },
+  { key: "events", label: "Events", routes: ["/events", "/prep"] },
   { key: "clients", label: "Clients", routes: ["/clients"] },
   { key: "documents", label: "Documents", routes: ["/documents"] },
   { key: "venues", label: "Venues", routes: ["/venues"] },

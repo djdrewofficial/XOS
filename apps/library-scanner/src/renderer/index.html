@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; connect-src 'none';"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>XOS Library Scanner</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="hero">
+        <div class="brand">XOS</div>
+        <p class="tagline">Library Scanner</p>
+        <p class="sub">
+          Index tags &amp; play history on this Mac. Audio never leaves the machine.
+        </p>
+      </header>
+
+      <section class="panel" id="pair-panel">
+        <h2>Pairing</h2>
+        <p class="hint">
+          Generate a code in XOS → Settings → Library, then enter it here. The device token
+          is stored in your macOS Keychain.
+        </p>
+        <div class="row">
+          <label class="status-pill" id="pair-status">Checking…</label>
+          <span class="muted" id="pair-meta"></span>
+        </div>
+        <div class="row gap">
+          <input
+            id="pair-code"
+            type="text"
+            placeholder="ABCD-EFGH"
+            maxlength="20"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <button id="btn-pair" class="primary">Pair</button>
+          <button id="btn-unpair" class="ghost" hidden>Unpair</button>
+        </div>
+        <details class="advanced">
+          <summary>Server URL</summary>
+          <div class="row gap">
+            <input id="base-url" type="url" placeholder="https://xos.xpressdjs.com" />
+            <button id="btn-save-url" class="ghost">Save</button>
+          </div>
+        </details>
+        <p class="error" id="pair-error" hidden></p>
+      </section>
+
+      <section class="panel">
+        <h2>Folders</h2>
+        <p class="hint">Pick music folders to scan recursively. AppleDouble <code>._</code> files are skipped.</p>
+        <ul id="folder-list" class="folder-list"></ul>
+        <div class="row gap">
+          <button id="btn-add-folders" class="primary">Add folders…</button>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Scan &amp; sync</h2>
+        <div class="row gap">
+          <button id="btn-scan" class="primary">Scan</button>
+          <span class="muted" id="scan-state">Idle</span>
+        </div>
+        <div class="progress" id="progress-wrap" hidden>
+          <div class="progress-bar"><div id="progress-fill"></div></div>
+          <p class="muted" id="progress-text"></p>
+        </div>
+        <div class="summary" id="sync-summary">
+          <p class="muted">No sync yet.</p>
+        </div>
+        <p class="error" id="scan-error" hidden></p>
+      </section>
+
+      <section class="panel">
+        <h2>Export helper</h2>
+        <p class="hint">
+          Pull a Prep export from XOS and write a Serato <code>.crate</code> (or m3u8) onto the drive.
+          Internal libraries write to <code>~/Music/_Serato_/Subcrates</code>.
+        </p>
+        <div class="grid">
+          <label>
+            Prep run ID
+            <input id="export-run-id" type="text" placeholder="uuid" />
+          </label>
+          <label>
+            Name
+            <input id="export-name" type="text" placeholder="Saturday Wedding" value="XOS Prep" />
+          </label>
+          <label>
+            Format
+            <select id="export-format">
+              <option value="serato_crate">Serato .crate</option>
+              <option value="m3u8">m3u8 playlist</option>
+            </select>
+          </label>
+        </div>
+        <div class="row gap">
+          <button id="btn-export" class="primary">Export</button>
+        </div>
+        <p class="muted" id="export-result"></p>
+        <p class="error" id="export-error" hidden></p>
+      </section>
+
+      <footer class="footer">
+        <span>Mac only · metadata sync only · never uploads audio</span>
+      </footer>
+    </div>
+    <script src="./renderer.js"></script>
+  </body>
+</html>
