@@ -445,16 +445,40 @@ export async function saveEventAddonWording(db: EditorDb, eventId: string, event
   return patch;
 }
 
-export async function saveStaffLog(db: EditorDb, eventId: string, staffId: string, input: { action: string; field?: string; role?: string; flatWage?: number | null; startTime?: string | null; endTime?: string | null; notes?: string | null; portalVisible?: boolean }) {
+/** Matches event_staff.pay_type CHECK (flat|hourly) from the initial schema. */
+export const STAFF_PAY_TYPES = ["flat", "hourly"] as const;
+export type StaffPayType = (typeof STAFF_PAY_TYPES)[number];
+
+const LOCKED_TIMESHEET = new Set(["approved", "locked", "paid"]);
+
+export async function saveStaffLog(
+  db: EditorDb,
+  eventId: string,
+  staffId: string,
+  input: {
+    action: string;
+    field?: string;
+    role?: string;
+    flatWage?: number | null;
+    /** Optional. Writes event_staff.pay_type. */
+    payType?: StaffPayType;
+    /** Optional. Writes event_staff.hourly_rate_override. null clears (falls back to employee profile rate). */
+    hourlyRateOverride?: number | null;
+    startTime?: string | null;
+    endTime?: string | null;
+    notes?: string | null;
+    portalVisible?: boolean;
+  },
+) {
   const rowId = id(staffId, "Staff");
-  id(eventId, "Event");
+  const event = id(eventId, "Event");
   if (input.action === "mark") {
     if (!(STAFF_MARKS as readonly string[]).includes(String(input.field))) throw new Error("That staff stamp is not recognized.");
-    await must(db.from("event_staff").update({ [String(input.field)]: new Date().toISOString() }).eq("id", rowId).eq("event_id", eventId), "Stamping staff");
+    await must(db.from("event_staff").update({ [String(input.field)]: new Date().toISOString() }).eq("id", rowId).eq("event_id", event), "Stamping staff");
     return { field: input.field, notifies: input.field === "confirmed_at" };
   }
   if (input.action === "portal") {
-    await must(db.from("event_staff").update({ portal_visible: input.portalVisible === true }).eq("id", rowId).eq("event_id", eventId), "Updating the staff portal");
+    await must(db.from("event_staff").update({ portal_visible: input.portalVisible === true }).eq("id", rowId).eq("event_id", event), "Updating the staff portal");
     return { portal_visible: input.portalVisible === true };
   }
   if (input.action !== "details") throw new Error("Staff action must be mark, details, or portal.");
@@ -465,11 +489,55 @@ export async function saveStaffLog(db: EditorDb, eventId: string, staffId: strin
     if (!Number.isFinite(wage) || wage < 0) throw new Error("Wage must be a number.");
     patch.flat_wage = wage;
   }
+  if (input.payType !== undefined) {
+    if (!(STAFF_PAY_TYPES as readonly string[]).includes(input.payType)) {
+      throw new Error("Pay type must be flat or hourly.");
+    }
+    patch.pay_type = input.payType;
+  }
+  if (input.hourlyRateOverride !== undefined) {
+    if (input.hourlyRateOverride === null) {
+      patch.hourly_rate_override = null;
+    } else {
+      const rate = Number(input.hourlyRateOverride);
+      if (!Number.isFinite(rate) || rate < 0) throw new Error("Hourly rate override must be a non-negative number.");
+      patch.hourly_rate_override = rate;
+    }
+  }
   if (input.startTime !== undefined) patch.start_time = input.startTime;
   if (input.endTime !== undefined) patch.end_time = input.endTime;
   if (input.notes !== undefined) patch.notes = input.notes;
   if (!Object.keys(patch).length) throw new Error("Nothing to update.");
-  await must(db.from("event_staff").update(patch).eq("id", rowId).eq("event_id", eventId), "Saving staff details");
+
+  // Match updateStaffDetails: write pay_type / hourly_rate_override only — no flat_wage
+  // clear and no timesheet_amount / timesheet_rate recalculation. Refuse pay edits on
+  // approved/locked/paid timesheets so payroll history stays intact.
+  const payTouched = input.payType !== undefined || input.hourlyRateOverride !== undefined;
+  let before: { pay_type: unknown; hourly_rate_override: unknown } | null = null;
+  if (payTouched) {
+    const current = await must(
+      db
+        .from("event_staff")
+        .select("pay_type, hourly_rate_override, timesheet_status")
+        .eq("id", rowId)
+        .eq("event_id", event),
+      "Loading staff assignment",
+    );
+    const row = (Array.isArray(current) ? current[0] : current) as Row | undefined;
+    if (!row) throw new Error("Staff assignment not found.");
+    const status = String(row.timesheet_status ?? "open");
+    if (LOCKED_TIMESHEET.has(status)) {
+      throw new Error(`This timesheet is ${status}. Unlock it before changing pay type or hourly rate.`);
+    }
+    before = { pay_type: row.pay_type ?? "flat", hourly_rate_override: row.hourly_rate_override ?? null };
+  }
+
+  await must(db.from("event_staff").update(patch).eq("id", rowId).eq("event_id", event), "Saving staff details");
+  // Echo written fields (MCP audit records this result). When pay fields change, also
+  // include before values so the audit trail has both sides.
+  if (before) {
+    return { ...patch, before };
+  }
   return patch;
 }
 
