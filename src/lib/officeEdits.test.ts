@@ -396,6 +396,96 @@ describe("office parity handlers", () => {
   });
 });
 
+describe("saveStaffLog pay type and hourly override", () => {
+  const eventId = "99999999-9999-4999-8999-999999999999";
+  const staffId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+
+  it("writes pay_type and hourly_rate_override and echoes before values", async () => {
+    const { db, tables } = memoryDb({
+      event_staff: [
+        {
+          id: staffId,
+          event_id: eventId,
+          pay_type: "flat",
+          flat_wage: 200,
+          hourly_rate_override: null,
+          timesheet_status: "open",
+        },
+      ],
+    });
+    const result = await saveStaffLog(db, eventId, staffId, {
+      action: "details",
+      payType: "hourly",
+      hourlyRateOverride: 35,
+    });
+    assert.equal(tables.event_staff[0].pay_type, "hourly");
+    assert.equal(tables.event_staff[0].hourly_rate_override, 35);
+    assert.equal(tables.event_staff[0].flat_wage, 200);
+    assert.equal(result.pay_type, "hourly");
+    assert.equal(result.hourly_rate_override, 35);
+    assert.deepEqual(result.before, { pay_type: "flat", hourly_rate_override: null });
+  });
+
+  it("clears hourly_rate_override when null is passed", async () => {
+    const { db, tables } = memoryDb({
+      event_staff: [
+        {
+          id: staffId,
+          event_id: eventId,
+          pay_type: "hourly",
+          hourly_rate_override: 40,
+          timesheet_status: "open",
+        },
+      ],
+    });
+    const result = await saveStaffLog(db, eventId, staffId, {
+      action: "details",
+      hourlyRateOverride: null,
+    });
+    assert.equal(tables.event_staff[0].hourly_rate_override, null);
+    assert.equal(result.hourly_rate_override, null);
+    assert.equal((result.before as { hourly_rate_override: number }).hourly_rate_override, 40);
+  });
+
+  it("refuses pay edits on locked, approved, or paid timesheets", async () => {
+    for (const status of ["locked", "approved", "paid"] as const) {
+      const { db } = memoryDb({
+        event_staff: [
+          {
+            id: staffId,
+            event_id: eventId,
+            pay_type: "hourly",
+            hourly_rate_override: 25,
+            timesheet_status: status,
+          },
+        ],
+      });
+      await assert.rejects(
+        () => saveStaffLog(db, eventId, staffId, { action: "details", payType: "flat" }),
+        new RegExp(status),
+      );
+    }
+  });
+
+  it("still allows role edits without touching pay on a locked timesheet", async () => {
+    const { db, tables } = memoryDb({
+      event_staff: [
+        {
+          id: staffId,
+          event_id: eventId,
+          role: "DJ",
+          pay_type: "hourly",
+          timesheet_status: "locked",
+        },
+      ],
+    });
+    const result = await saveStaffLog(db, eventId, staffId, { action: "details", role: "MC" });
+    assert.equal(tables.event_staff[0].role, "MC");
+    assert.equal(result.role, "MC");
+    assert.equal(result.before, undefined);
+  });
+});
+
 describe("spotify without a new login", () => {
   it("uses a stored connection and refuses to start one", () => {
     assert.deepEqual(spotifyExistingConnection({ connected: false }), { ok: false, reason: "needs_connect" });

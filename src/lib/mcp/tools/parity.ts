@@ -516,21 +516,57 @@ export const parityTools: LiveTool[] = [
   },
   {
     name: "events_staff_log",
-    description: "Stamp staff notified, confirmed, or checked in, edit their assignment, or set portal visibility. A wage requires payroll scope.",
+    description:
+      "Stamp staff notified, confirmed, or checked in; edit assignment details (role, flat wage, pay_type flat|hourly, hourly_rate_override, start/end times, notes); or set portal visibility. flat_wage, pay_type, and hourly_rate_override require money.payroll. Pass hourly_rate_override null to clear and use the employee profile rate. Pay type / rate edits are refused when the timesheet is approved, locked, or paid.",
     scopes: ["write.events"],
     confirm: true,
-    inputSchema: obj({ event_id: UUID, staff_id: UUID, action: { type: "string", enum: ["mark", "details", "portal"] }, field: STR, role: STR, flat_wage: { type: "number" }, start_time: STR, end_time: STR, notes: STR, portal_visible: { type: "boolean" } }, ["event_id", "staff_id", "action"]),
+    inputSchema: obj(
+      {
+        event_id: UUID,
+        staff_id: UUID,
+        action: { type: "string", enum: ["mark", "details", "portal"] },
+        field: STR,
+        role: STR,
+        flat_wage: { type: "number" },
+        pay_type: {
+          type: "string",
+          enum: ["flat", "hourly"],
+          description: "Writes event_staff.pay_type (CHECK allows flat or hourly).",
+        },
+        hourly_rate_override: {
+          type: "number",
+          minimum: 0,
+          description: "Writes event_staff.hourly_rate_override. Pass null to clear and fall back to the employee profile hourly rate.",
+        },
+        start_time: STR,
+        end_time: STR,
+        notes: STR,
+        portal_visible: { type: "boolean" },
+      },
+      ["event_id", "staff_id", "action"],
+    ),
     async authorize(args, ctx) {
-      if (s(args, "action") === "details" && "flat_wage" in args && !ctx.token.scopes.includes("money.payroll")) {
+      const moneyField =
+        "flat_wage" in args || "pay_type" in args || "hourly_rate_override" in args;
+      if (s(args, "action") === "details" && moneyField && !ctx.token.scopes.includes("money.payroll")) {
         throw new McpScopeError("Saving a wage needs money.payroll.");
       }
     },
     async execute(args, ctx) {
+      const payType = args.pay_type === "flat" || args.pay_type === "hourly" ? args.pay_type : undefined;
+      const hourlyRateOverride =
+        "hourly_rate_override" in args
+          ? args.hourly_rate_override === null || typeof args.hourly_rate_override === "number"
+            ? (args.hourly_rate_override as number | null)
+            : undefined
+          : undefined;
       return saveStaffLog(db(ctx), s(args, "event_id")!, s(args, "staff_id")!, {
         action: s(args, "action")!,
         field: s(args, "field") ?? undefined,
         role: s(args, "role") ?? undefined,
         flatWage: typeof args.flat_wage === "number" ? args.flat_wage : undefined,
+        payType,
+        hourlyRateOverride,
         startTime: s(args, "start_time"),
         endTime: s(args, "end_time"),
         notes: s(args, "notes"),
