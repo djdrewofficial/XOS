@@ -58,7 +58,14 @@ export async function liveMcpScopesForUser(admin: SupabaseClient, userId: string
     .select("id, permission_tier")
     .eq("auth_user_id", userId)
     .maybeSingle();
-  if (!emp || !isRole(emp.permission_tier as string)) return null;
+  if (!emp) {
+    // Same owner break-glass as resolveOAuthStaffUser: the OWNER_EMAILS login has
+    // no employee row and connected as master_admin. Callers now fail closed on
+    // null, so without this every owner-approved connector would stop working.
+    const { data: authUser } = await admin.auth.admin.getUserById(userId);
+    return isOwnerEmail(authUser?.user?.email) ? mcpScopesForRole("master_admin") : null;
+  }
+  if (!isRole(emp.permission_tier as string)) return null;
   const role = emp.permission_tier as Role;
   if (role === "employee" || role === "marketing") return null;
   if (role === "master_admin") return mcpScopesForRole(role);
