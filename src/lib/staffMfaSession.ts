@@ -4,8 +4,14 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { sessionIdFromAccessToken } from "@/lib/mfaStepUpCookie";
 import { TWO_FA_REQUIRED_ROLES, type Role } from "@/lib/permissions";
 
-/** How long a recorded staff MFA proof lasts (matches web email/passkey cookies). */
-export const STAFF_MFA_SESSION_TTL_SEC = 12 * 60 * 60;
+/** A proof is bound to one Supabase session id, so it ends when that session
+    does (sign-out / revocation). The apps can't re-prompt mid-session the way
+    the web /2fa redirect does, so a short TTL would 403 a signed-in DJ hours
+    later. The cap only bounds abandoned rows. */
+export const STAFF_MFA_SESSION_TTL_SEC = 400 * 24 * 60 * 60;
+
+/** PostgREST / Postgres codes for "00256 not applied yet" (missing table or function). */
+const MISSING_OBJECT_CODES = new Set(["PGRST202", "PGRST205", "42883", "42P01"]);
 
 export type StaffMfaMethod = "sso" | "email" | "passkey" | "totp";
 
@@ -40,8 +46,9 @@ export type StaffMfaCheck =
 
 /** True when this Bearer session may call staff /api/mobile/* endpoints.
     Couples never hit this helper (requireMobileStaffModule rejects them first).
-    Existing sessions created before migration 00256 are grandfathered until
-    staff_mfa_rollout.grandfather_until so the live staff app keeps working. */
+    Until staff_mfa_rollout.grandfather_until every staff session is accepted,
+    so the live apps (the couple app's staff mode has no MFA step yet) keep
+    working while they ship one. */
 export async function staffSessionHasMfa(input: {
   supabase: SupabaseClient;
   accessToken: string;
@@ -51,8 +58,10 @@ export async function staffSessionHasMfa(input: {
 }): Promise<StaffMfaCheck> {
   if (!TWO_FA_REQUIRED_ROLES.has(input.role)) return { ok: true, reason: "not_required" };
 
+  // Bearer clients hold no stored session, so the JWT must be passed in or
+  // supabase-js reports currentLevel null and TOTP (aal2) sessions look bare.
   try {
-    const { data: aal } = await input.supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+    const { data: aal } = await input.supabase.auth.mfa.getAuthenticatorAssuranceLevel(input.accessToken);
     if (aal?.currentLevel === "aal2") return { ok: true, reason: "aal2" };
   } catch {
     /* fall through to recorded / grandfathered proofs */
@@ -72,11 +81,13 @@ export async function staffSessionHasMfa(input: {
     .maybeSingle();
   if (row) return { ok: true, reason: "recorded" };
 
-  const { data: grandpa } = await admin.rpc("xos_staff_session_grandfathered", {
+  const { data: grandpa, error: grandpaError } = await admin.rpc("xos_staff_session_grandfathered", {
     p_session_id: sessionId,
     p_user_id: input.userId,
   });
   if (grandpa === true) return { ok: true, reason: "grandfathered" };
+  // Code deployed before the migration: nothing is enforced yet, same as before 00256.
+  if (grandpaError?.code && MISSING_OBJECT_CODES.has(grandpaError.code)) return { ok: true, reason: "grandfathered" };
 
   return { ok: false, reason: "missing" };
 }

@@ -828,9 +828,11 @@ grant select on public.event_couple_view to authenticated, service_role;
 -- 14. H2 — server-side record of a staff session's second factor, for the
 --     mobile staff API. The web keeps its signed cookies; the app has none, so
 --     /api/mobile/sso/exchange and /api/mobile/mfa/email record the proof here
---     (service role only). Sessions that already existed when this migration
---     ran are grandfathered until grandfather_until so the live app keeps
---     working; after that every staff app session needs a proof (or aal2).
+--     (service role only). Until grandfather_until every staff app session is
+--     accepted: the couple app's staff mode has no MFA step yet, and a cut-off
+--     by session age would lock out anyone who signs in after deploy. After
+--     that every staff app session needs a proof (or aal2). Move the date with
+--     `update staff_mfa_rollout set grandfather_until = ...` if the apps need longer.
 -- ---------------------------------------------------------------------------
 create table if not exists public.staff_mfa_sessions (
   session_id uuid primary key,
@@ -854,22 +856,18 @@ revoke all on public.staff_mfa_rollout from public, anon, authenticated;
 grant all on public.staff_mfa_rollout to service_role;
 insert into public.staff_mfa_rollout (id) values (true) on conflict (id) do nothing;
 
+-- The caller has already validated the JWT (and its session) with Supabase Auth;
+-- the arguments are kept so a per-session rule can be added without an API change.
 create or replace function public.xos_staff_session_grandfathered(p_session_id uuid, p_user_id uuid)
 returns boolean
 language sql
 stable
 security definer
-set search_path = public, auth
+set search_path = public
 as $$
-  select exists (
-    select 1
-    from auth.sessions s
-    cross join public.staff_mfa_rollout r
-    where s.id = p_session_id
-      and s.user_id = p_user_id
-      and s.created_at < r.enforce_since
-      and now() < r.grandfather_until
-  );
+  select p_session_id is not null
+     and p_user_id is not null
+     and exists (select 1 from public.staff_mfa_rollout r where now() < r.grandfather_until);
 $$;
 revoke all on function public.xos_staff_session_grandfathered(uuid, uuid) from public, anon, authenticated;
 grant execute on function public.xos_staff_session_grandfathered(uuid, uuid) to service_role;
