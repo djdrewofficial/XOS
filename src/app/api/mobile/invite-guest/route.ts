@@ -4,6 +4,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { resolveEventRole } from "@/lib/planning";
 import { lookupMobileAccountKind } from "@/lib/mobileCouple";
 import { sendAccountInvite } from "@/lib/accounts";
+import { clientIp, isRateLimited, recordRateHit } from "@/lib/rateLimit";
 
 /* Invite a partner or planner from the couple's app. The host (couple) submits a
    name + email + relationship; we create/refresh the event_guests row and send the
@@ -36,11 +37,25 @@ export async function POST(req: Request) {
   if (!firstName || !lastName) return NextResponse.json({ error: "First and last name are required." }, { status: 400 });
   if (!EMAIL_RE.test(email)) return NextResponse.json({ error: "A valid email is required." }, { status: 400 });
 
+  const adminRl = createAdminClient();
+  const ip = clientIp(req) ?? uid;
+  const HOUR = 60 * 60 * 1000;
+  if (await isRateLimited(adminRl, "mobile-invite:user", uid, 20, HOUR) || await isRateLimited(adminRl, "mobile-invite:ip", ip, 40, HOUR)) {
+    return NextResponse.json({ error: "Too many invites. Try again later." }, { status: 429 });
+  }
+  await recordRateHit(adminRl, "mobile-invite:user", uid, HOUR);
+  await recordRateHit(adminRl, "mobile-invite:ip", ip, HOUR);
+
   // Only the couple (host) or staff can invite people to an event.
   const accountType = await lookupMobileAccountKind(rls, uid);
   if (!accountType) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   const role = await resolveEventRole(rls, uid, accountType, eventId);
   if (role !== "staff" && role !== "host") return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (role === "staff") {
+    const { enforceStaffModuleForEventRole } = await import("@/lib/mobileStaffEventGate");
+    const denied = await enforceStaffModuleForEventRole(rls, token, role, "events", "edit");
+    if (denied) return denied;
+  }
 
   const admin = createAdminClient();
 

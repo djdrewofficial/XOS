@@ -4,6 +4,7 @@
 import "server-only";
 import { createHmac, randomBytes, timingSafeEqual } from "crypto";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { fetchWithTimeout } from "@/lib/fetchTimeout";
 
 export const SPOTIFY_SCOPES =
   "playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private";
@@ -83,7 +84,7 @@ export function buildAuthUrl(redirectUri: string, state: string): string {
 
 async function tokenRequest(body: Record<string, string>) {
   const { id, secret } = creds();
-  const res = await fetch("https://accounts.spotify.com/api/token", {
+  const res = await fetchWithTimeout("https://accounts.spotify.com/api/token", {
     method: "POST",
     headers: {
       Authorization: "Basic " + Buffer.from(`${id}:${secret}`).toString("base64"),
@@ -102,7 +103,7 @@ export async function exchangeAndStore(code: string, redirectUri: string, userId
   let spotifyUserId: string | null = null;
   let displayName: string | null = null;
   try {
-    const me = await fetch("https://api.spotify.com/v1/me", { headers: { Authorization: `Bearer ${tok.access_token}` } });
+    const me = await fetchWithTimeout("https://api.spotify.com/v1/me", { headers: { Authorization: `Bearer ${tok.access_token}` } });
     if (me.ok) {
       const j = (await me.json()) as { id?: string; display_name?: string };
       spotifyUserId = j.id ?? null;
@@ -169,7 +170,7 @@ async function spotifyUserId(userId: string, token: string): Promise<string | nu
   const admin = createAdminClient();
   const { data } = await admin.from("spotify_accounts").select("spotify_user_id").eq("auth_user_id", userId).maybeSingle();
   if (data?.spotify_user_id) return data.spotify_user_id as string;
-  const me = await fetch("https://api.spotify.com/v1/me", { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
+  const me = await fetchWithTimeout("https://api.spotify.com/v1/me", { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
   if (!me.ok) return null;
   const j = (await me.json()) as { id?: string };
   const id = j.id ?? null;
@@ -187,7 +188,7 @@ export async function createSpotifyPlaylist(
   if (!token) return { error: "not_connected" };
   const sid = await spotifyUserId(userId, token);
   if (!sid) return { error: "no_profile" };
-  const res = await fetch(`https://api.spotify.com/v1/users/${encodeURIComponent(sid)}/playlists`, {
+  const res = await fetchWithTimeout(`https://api.spotify.com/v1/users/${encodeURIComponent(sid)}/playlists`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ name: name.slice(0, 100), description: description.slice(0, 300), public: false }),
@@ -205,7 +206,7 @@ export async function addTracksToSpotifyPlaylist(userId: string, playlistId: str
   const token = await getValidAccessToken(userId);
   if (!token) return false;
   for (let i = 0; i < uris.length; i += 100) {
-    const res = await fetch(`https://api.spotify.com/v1/playlists/${playlistId}/tracks`, {
+    const res = await fetchWithTimeout(`https://api.spotify.com/v1/playlists/${playlistId}/tracks`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({ uris: uris.slice(i, i + 100) }),
@@ -236,7 +237,7 @@ export async function listUserPlaylists(userId: string): Promise<SpotifyPlaylist
   const out: SpotifyPlaylistLite[] = [];
   let url: string | null = "https://api.spotify.com/v1/me/playlists?limit=50";
   while (url) {
-    const res: Response = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
+    const res: Response = await fetchWithTimeout(url, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
     if (!res.ok) break;
     const j = (await res.json()) as { items: SpotifyApiPlaylist[]; next: string | null };
     for (const p of j.items ?? []) {
@@ -274,7 +275,7 @@ export async function getPlaylistTracks(userId: string, playlistId: string): Pro
   let url: string | null =
     `https://api.spotify.com/v1/playlists/${playlistId}/tracks?limit=100&fields=next,items(track(id,name,duration_ms,preview_url,external_ids,external_urls,artists(name),album(name,images)))`;
   while (url) {
-    const res: Response = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
+    const res: Response = await fetchWithTimeout(url, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
     if (!res.ok) break;
     const j = (await res.json()) as { items: { track: SpotifyApiTrack | null }[]; next: string | null };
     for (const it of j.items ?? []) {
@@ -308,7 +309,7 @@ export async function fetchPlaylistTracksStrict(userId: string, playlistId: stri
   let url: string | null =
     `https://api.spotify.com/v1/playlists/${playlistId}/tracks?limit=100&fields=next,items(track(id,name,duration_ms,preview_url,external_ids,external_urls,artists(name),album(name,images)))`;
   while (url) {
-    const res: Response = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
+    const res: Response = await fetchWithTimeout(url, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
     if (!res.ok) return null; // fail closed — caller skips reconciliation
     const j = (await res.json()) as { items: { track: SpotifyApiTrack | null }[]; next: string | null };
     for (const it of j.items ?? []) {

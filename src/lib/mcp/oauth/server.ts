@@ -426,6 +426,14 @@ async function rotateRefreshToken(
     return err(400, "invalid_grant", "resource does not match the authorized audience");
   }
 
+  // Claim the presented refresh BEFORE minting replacements. A concurrent
+  // reuse loses the race, sees revoked_at, and we burn the whole grant.
+  const claimed = await store.revokeRefresh(row.id, now, null);
+  if (!claimed) {
+    await store.revokeGrant(row.grant_token_id, now);
+    return err(400, "invalid_grant", "Refresh token revoked");
+  }
+
   await store.revokeAccessForGrant(grant.id, now);
   const access = generateOpaqueToken("xos_at_");
   const nextRefresh = generateOpaqueToken("xos_rt_");
@@ -437,7 +445,7 @@ async function rotateRefreshToken(
     resource: row.resource,
     expires_at: isoPlus(now, REFRESH_TOKEN_TTL_SEC),
   });
-  await store.revokeRefresh(row.id, now, newRefresh.id);
+  void newRefresh;
   await store.insertAccessToken({
     token_hash: access.hash,
     grant_token_id: grant.id,

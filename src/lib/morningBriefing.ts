@@ -2,6 +2,7 @@ import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { chatComplete, isOpenAIConfigured } from "@/lib/openai";
 import { sendBrandedEmail } from "@/lib/mailgun";
+import { companyLocalDate, DEFAULT_COMPANY_TZ } from "@/lib/companyTimezone";
 
 /* Daily morning briefing: gather the day's operational picture, let GPT write a
    friendly skimmable summary, and email it to the office. Runs from the
@@ -9,7 +10,7 @@ import { sendBrandedEmail } from "@/lib/mailgun";
    staff AI use of event info — every listed event can go to the model. */
 
 const DAY = 86400000;
-const iso = (d: Date) => d.toISOString().slice(0, 10);
+const iso = (d: Date, tz = DEFAULT_COMPANY_TZ) => companyLocalDate(tz, d);
 
 export async function previewMorningDigest(admin: SupabaseClient, to = "events@xpressdjs.com"): Promise<{ to: string; subject: string; body: string }> {
   const todayStr = iso(new Date());
@@ -19,10 +20,12 @@ export async function previewMorningDigest(admin: SupabaseClient, to = "events@x
 }
 
 export async function sendMorningBriefing(admin: SupabaseClient, to = "events@xpressdjs.com") {
+  const { data: cs } = await admin.from("company_settings").select("timezone").eq("id", true).maybeSingle();
+  const tz = (cs?.timezone as string) || DEFAULT_COMPANY_TZ;
   const today = new Date();
-  const todayStr = iso(today);
-  const in7 = iso(new Date(today.getTime() + 7 * DAY));
-  const in14 = iso(new Date(today.getTime() + 14 * DAY));
+  const todayStr = iso(today, tz);
+  const in7 = iso(new Date(today.getTime() + 7 * DAY), tz);
+  const in14 = iso(new Date(today.getTime() + 14 * DAY), tz);
 
   const [{ data: events }, { data: dues }, { data: unsigned }] = await Promise.all([
     admin

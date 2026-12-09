@@ -2,6 +2,8 @@
    and pay for hourly assignments. Settings flags (rounding / OT / min hours /
    travel / breaks / geofence) are applied here so every rule stays editable. */
 
+import { companyLocalInstant, DEFAULT_COMPANY_TZ } from "@/lib/companyTimezone";
+
 export type PunchLite = {
   punch_type: "in" | "out" | string;
   punched_at: string;
@@ -153,14 +155,14 @@ export function isMissedPunch(input: {
   graceMinutes: number;
   hasInPunch: boolean;
   now?: Date;
+  /** IANA zone for interpreting eventDate+startTime (default America/New_York). */
+  timeZone?: string;
 }): boolean {
   if (input.hasInPunch || !input.eventDate || !input.startTime) return false;
   const now = input.now ?? new Date();
-  const [hh, mm] = input.startTime.split(":").map(Number);
-  if (Number.isNaN(hh)) return false;
-  const start = new Date(`${input.eventDate}T${String(hh).padStart(2, "0")}:${String(mm || 0).padStart(2, "0")}:00`);
-  // Interpret scheduled local wall time as UTC-naive comparison against now in local —
-  // call sites pass company-local ISO dates; use epoch compare with grace.
+  // Company-local wall clock → absolute instant (Netlify is UTC; M15).
+  const start = companyLocalInstant(input.eventDate, input.startTime, input.timeZone || DEFAULT_COMPANY_TZ);
+  if (!start) return false;
   const due = start.getTime() + (input.graceMinutes || 0) * 60_000;
   return now.getTime() > due;
 }

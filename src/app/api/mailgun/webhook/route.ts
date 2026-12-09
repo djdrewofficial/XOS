@@ -20,8 +20,14 @@ type MailgunPayload = {
   };
 };
 
+const MAX_SIGNATURE_AGE_SEC = 15 * 60;
+
 function verify(sig: MailgunSignature | undefined, signingKey: string): boolean {
   if (!sig?.timestamp || !sig?.token || !sig?.signature) return false;
+  const ts = Number(sig.timestamp);
+  if (!Number.isFinite(ts)) return false;
+  // Reject replayed signatures older than 15 minutes (M16).
+  if (Math.abs(Date.now() / 1000 - ts) > MAX_SIGNATURE_AGE_SEC) return false;
   const digest = createHmac("sha256", signingKey)
     .update(sig.timestamp + sig.token)
     .digest("hex");

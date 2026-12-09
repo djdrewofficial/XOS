@@ -63,8 +63,9 @@ export function supabaseStore(admin: SupabaseClient): McpStore {
         try {
           const live = await liveMcpScopesForUser(admin, approvedBy);
           if (live) token.scopes = live;
+          else return { ok: false, reason: "invalid" }; // fail closed: demoted / gone
         } catch {
-          // Keep frozen grant scopes if live lookup fails.
+          return { ok: false, reason: "invalid" };
         }
       }
       return { ok: true, token };

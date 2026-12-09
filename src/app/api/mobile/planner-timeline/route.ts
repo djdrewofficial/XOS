@@ -28,7 +28,12 @@ async function authedSession(token: string, eventId: string) {
   if (!accountType) return null;
   const role = await resolveEventRole(rls, uid, accountType, eventId);
   if (!role) return null;
-  return { role, userId: uid };
+  if (role === "staff") {
+    const { enforceStaffModuleForEventRole } = await import("@/lib/mobileStaffEventGate");
+    const denied = await enforceStaffModuleForEventRole(rls, token, role, "events", "edit");
+    if (denied) return null;
+  }
+  return { role, userId: uid, rls, token };
 }
 
 export async function GET(req: Request) {

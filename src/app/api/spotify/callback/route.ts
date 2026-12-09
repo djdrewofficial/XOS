@@ -36,7 +36,11 @@ export async function GET(request: Request) {
   // (No cookie is shared with the native in-app browser, so this leg stays
   // HMAC-only; see the audit note in spotifyAuth.ts.)
   if (parsed?.mobile) {
-    const ret = parsed.ret || "xpressclient://spotify-callback";
+    const raw = parsed.ret || "xpressclient://spotify-callback";
+    const ret =
+      raw === "xpressclient://spotify-callback" || /^xpressclient:\/\/spotify-callback([?#].*)?$/.test(raw)
+        ? raw
+        : "xpressclient://spotify-callback";
     const sep = ret.includes("?") ? "&" : "?";
     if (error || !code) return NextResponse.redirect(`${ret}${sep}spotify=error`);
     const ok = await exchangeAndStore(code, spotifyRedirectUri(origin), parsed.uid);

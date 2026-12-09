@@ -4,6 +4,7 @@ import ViboDownload from "@/components/ViboDownload";
 import ViboInvite from "@/components/ViboInvite";
 import RawEmbed from "@/components/RawEmbed";
 import { loadEventJourney } from "@/lib/eventJourney";
+import { safeAbsoluteHttpUrl } from "@/lib/safeRedirect";
 
 /* PUBLIC Vibo planning page — the post-payment "let's start planning" screen.
    Explains Vibo, device-aware download links, the join link (set by the Zapier
@@ -62,7 +63,7 @@ export default async function ViboPage({ params }: { params: Promise<{ token: st
 
   const journey = await loadEventJourney(supabase, event.journey_type_id);
   const first = (event.client as { first_name?: string } | null)?.first_name ?? "there";
-  const viboLink = ((event.custom_fields as Record<string, string>) ?? {}).vibo_link || "";
+  const viboLink = safeAbsoluteHttpUrl(((event.custom_fields as Record<string, string>) ?? {}).vibo_link) || "";
   const s = (js ?? {}) as {
     vibo_intro?: string;
     vibo_video_url?: string | null;

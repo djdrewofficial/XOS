@@ -1,5 +1,7 @@
 "use client";
 
+import { safeStaffNext } from "@/lib/staffSso";
+
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import AuthenticatorCodeField from "@/components/AuthenticatorCodeField";
@@ -99,8 +101,8 @@ export default function TwoFactorChallengePage() {
         console.warn("remember device:", remembered.error);
       }
     }
-    const next = new URLSearchParams(window.location.search).get("next");
-    if (next && next.startsWith("/sso/")) {
+    const next = safeStaffNext(new URLSearchParams(window.location.search).get("next"));
+    if (next) {
       window.location.assign(next);
       return;
     }

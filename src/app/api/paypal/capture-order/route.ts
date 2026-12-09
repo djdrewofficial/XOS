@@ -56,10 +56,18 @@ export async function POST(req: Request) {
   }
 
   const result = await capturePaypalOrder(orderId);
-  if (!result.ok) return NextResponse.json({ error: result.error }, { status: 502 });
+  if (!result.ok) return NextResponse.json({ error: "Payment could not be completed." }, { status: 502 });
   const { capture } = result;
   if (!capture.completed || !capture.captureId || capture.amount == null) {
     return NextResponse.json({ error: "Payment was not completed." }, { status: 402 });
+  }
+  // M6: the order's custom_id must match this pay_token's event, and currency USD.
+  if (capture.customId && capture.customId !== info.eventId) {
+    console.error("[paypal] custom_id mismatch", capture.customId, info.eventId);
+    return NextResponse.json({ error: "Payment does not match this event." }, { status: 409 });
+  }
+  if (capture.currencyCode && capture.currencyCode.toUpperCase() !== "USD") {
+    return NextResponse.json({ error: "Unexpected payment currency." }, { status: 409 });
   }
 
   // recordPaypalPayment splits the convenience fee out and credits the base.

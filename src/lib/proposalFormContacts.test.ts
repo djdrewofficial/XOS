@@ -26,11 +26,12 @@ describe("ProposalForm couple contacts (PR87 regression)", () => {
     assert.match(actionsSrc, /loadEventPartyLayout/);
     assert.match(actionsSrc, /holderId/);
     assert.match(actionsSrc, /partnerBId/);
-    // Holder write always includes email + cell (empty string clears / fills), like pre-PR87
-    assert.match(
-      actionsSrc,
-      /first_name: clean\(formData\.get\("a_first"\)\)[\s\S]*email: clean\(formData\.get\("a_email"\)\)[\s\S]*cell_phone: clean\(formData\.get\("a_cell"\)\)/,
-    );
+    // H7: name/org always write; email/phone only when the client has no login
+    // (pay_token must not rewrite credentials that sync onto auth).
+    assert.match(actionsSrc, /clientHasLogin/);
+    assert.match(actionsSrc, /first_name: clean\(formData\.get\("a_first"\)\)/);
+    assert.match(actionsSrc, /if \(!linked\) \{[\s\S]*update\.email = clean\(formData\.get\("a_email"\)\)[\s\S]*update\.cell_phone = clean\(formData\.get\("a_cell"\)\)/);
+    assert.match(actionsSrc, /Intentionally do NOT syncClientLoginPhone/);
     // Partner B gate matches pre-PR87
     assert.match(actionsSrc, /formData\.has\("b_first"\) \|\| formData\.has\("b_email"\)/);
   });

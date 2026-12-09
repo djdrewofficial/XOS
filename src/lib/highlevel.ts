@@ -7,11 +7,13 @@ import {
   type EmailCommsLogInput,
 } from "@/lib/emailCommsLog";
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
 // toE164 lives in lib/phone (neutral module) so lib/smsOptOut can use it without a
 // circular import back to this file. Re-exported below for existing importers.
 import { toE164 } from "@/lib/phone";
 import { isPhoneOptedOut, recordSmsOptSignal, classifySmsKeyword } from "@/lib/smsOptOut";
 import { smsMarketingDrainDecision, type MarketingHistoryRow } from "@/lib/smsMarketingConsent";
+import { fetchWithTimeout } from "@/lib/fetchTimeout";
 
 /* ============ HighLevel (LeadConnector API v2) config ============
    Set in .env.local (and Netlify env for prod):
@@ -45,7 +47,7 @@ async function hlFetch(
 ): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; error: string }> {
   const { token } = highlevelConfig();
   try {
-    const res = await fetch(`${API_BASE}${path}`, {
+    const res = await fetchWithTimeout(`${API_BASE}${path}`, {
       method: body ? "POST" : "GET",
       headers: {
         Authorization: `Bearer ${token}`,
@@ -921,25 +923,26 @@ export async function processSmsOutbox(
   }
 
   const supabase = client ?? (await createClient());
+  const admin = createAdminClient();
   // Atomically claim queued rows (queued -> sending) before sending. This drain
   // fires from many inline call sites + the 10-min cron + the mobile drain, so a
   // plain `where status='queued'` select left every row claimable for the whole
   // provider round-trip — two overlapping drains would text the same client
   // twice. claim_sms_outbox flips each row under FOR UPDATE SKIP LOCKED so a row
-  // is only ever handed to the one caller that owns it.
+  // is only ever handed to the one caller that owns it. service_role-only (00256).
   const onlyIds = opts?.onlyIds;
   if (onlyIds && onlyIds.length === 0) return { sent: 0, failed: 0, suppressed: 0, skipped: null };
   const fromStatus = opts?.fromStatus ?? "queued";
   const { data: claimed, error: queueError } = onlyIds
     ? fromStatus === "sending"
-      ? await supabase.from("sms_log").select("*").in("id", onlyIds).eq("status", "sending")
-      : await supabase
+      ? await admin.from("sms_log").select("*").in("id", onlyIds).eq("status", "sending")
+      : await admin
         .from("sms_log")
         .update({ status: "sending", claimed_at: new Date().toISOString() })
         .in("id", onlyIds)
         .eq("status", "queued")
         .select("*")
-    : await supabase.rpc("claim_sms_outbox", { p_limit: 50 });
+    : await admin.rpc("claim_sms_outbox", { p_limit: 50 });
 
   // A failed claim must NOT masquerade as an empty queue ("sent 0, healthy") —
   // surface it so the cron reports failure instead of silently sending nothing.
@@ -1132,7 +1135,7 @@ export async function processSmsOutbox(
       replyMessageId: msg.reply_to_message_id ?? null,
     });
     if (result.ok) {
-      await supabase
+      const { error: markSentErr } = await admin
         .from("sms_log")
         .update({
           status: "sent",
@@ -1141,7 +1144,13 @@ export async function processSmsOutbox(
           provider_message_id: result.messageId,
           error: null,
         })
-        .eq("id", msg.id);
+        .eq("id", msg.id)
+        .eq("status", "sending");
+      if (markSentErr) {
+        console.error("processSmsOutbox: mark sent failed for", msg.id, markSentErr.message);
+        failed++;
+        continue;
+      }
       sent++;
     } else {
       await fail(result.error);

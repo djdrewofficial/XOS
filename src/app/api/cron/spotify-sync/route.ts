@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { syncAllSections } from "@/lib/spotifySync";
+import { bearerMatchesSecret } from "@/lib/timingSafe";
 
 /* Hourly Spotify live-sync: re-pull every section that's bound to a Spotify
    playlist and reconcile its songs. Trigger with Authorization: Bearer
@@ -10,9 +11,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
 function authorized(req: Request): boolean {
-  const secret = process.env.CRON_SECRET;
-  if (!secret) return false;
-  return (req.headers.get("authorization") ?? "") === `Bearer ${secret}`;
+  return bearerMatchesSecret(req.headers.get("authorization"), process.env.CRON_SECRET);
 }
 
 async function run(req: Request) {

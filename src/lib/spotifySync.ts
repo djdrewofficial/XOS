@@ -6,6 +6,7 @@
 import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { fetchPlaylistTracksStrict } from "@/lib/spotifyAuth";
+import { companyLocalDate, DEFAULT_COMPANY_TZ } from "@/lib/companyTimezone";
 
 type Admin = ReturnType<typeof createAdminClient>;
 
@@ -82,7 +83,8 @@ export async function reconcileSection(admin: Admin, section: SyncSectionRow): P
     hourly cron). Past/archived events are skipped so the working set stays small
     as events pile up. */
 export async function syncAllSections(admin: Admin): Promise<{ sections: number; added: number; removed: number }> {
-  const today = new Date().toISOString().slice(0, 10);
+  const { data: csTz } = await admin.from("company_settings").select("timezone").eq("id", true).maybeSingle();
+  const today = companyLocalDate((csTz?.timezone as string) || DEFAULT_COMPANY_TZ);
   const { data: sections } = await admin
     .from("planning_sections")
     .select("id, event_id, song_limit, spotify_sync_playlist_id, spotify_sync_user_id, events!inner(event_date, archived_at)")

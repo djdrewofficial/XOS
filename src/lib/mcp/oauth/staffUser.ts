@@ -23,6 +23,9 @@ export async function resolveOAuthStaffUser(
   let role: Role | null = emp && isRole(emp.permission_tier as string) ? (emp.permission_tier as Role) : null;
   if (!role && isOwnerEmail(user.email)) role = "master_admin";
   if (!role) return null;
+  // Field staff (employee / marketing / null tier) must not connect agents that
+  // run on the service role with company-wide event reads (H5).
+  if (role === "employee" || role === "marketing") return null;
 
   let can: Record<string, Access> | undefined;
   if (role === "master_admin") {
@@ -57,6 +60,7 @@ export async function liveMcpScopesForUser(admin: SupabaseClient, userId: string
     .maybeSingle();
   if (!emp || !isRole(emp.permission_tier as string)) return null;
   const role = emp.permission_tier as Role;
+  if (role === "employee" || role === "marketing") return null;
   if (role === "master_admin") return mcpScopesForRole(role);
   const [{ data: roleRows }, { data: userRows }] = await Promise.all([
     admin.from("role_permissions").select("module, access").eq("role", role),

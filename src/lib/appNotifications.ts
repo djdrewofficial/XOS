@@ -1002,12 +1002,11 @@ export async function processAppNotificationOutbox(
   admin: SupabaseClient,
   limit = 50,
 ): Promise<{ sent: number; failed: number; error?: string }> {
-  const { data: rows, error } = await admin
-    .from("app_notification_log")
-    .select("id, auth_user_id, title, body, deep_link, screen_id, event_id, send_push, show_as_popup, status")
-    .eq("status", "queued")
-    .order("queued_at", { ascending: true })
-    .limit(limit);
+  // Atomic claim (00256): overlapping drains must not send the same push twice.
+  const { data: rows, error } = await admin.rpc("claim_app_notification_outbox", {
+    p_limit: limit,
+    p_stale_seconds: 900,
+  });
   if (error) return { sent: 0, failed: 0, error: error.message };
 
   let sent = 0;

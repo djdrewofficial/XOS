@@ -29,12 +29,18 @@ type SongRow = {
 
 const MAX_SONGS = 400;
 
-async function requireStaffUser() {
+async function requireStaffUser(eventId: string) {
   await requireModule("events", "view", { mode: "throw" });
   const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();
+  if (!user) throw new Error("Not signed in");
+  const { requireEventTouch } = await import("@/lib/fieldStaff");
+  const { getMe } = await import("@/lib/auth");
+  const me = await getMe(supabase);
+  if (!me) throw new Error("Not signed in");
+  await requireEventTouch(supabase, me, eventId);
   return user;
 }
 
@@ -105,8 +111,12 @@ export async function resolvePlannerTracksForExport(
   eventId: string,
   sectionIds: string[],
 ): Promise<{ needsConnect?: boolean; needsReconnect?: boolean; error?: string; sections?: ResolvedSection[]; truncated?: boolean }> {
-  const user = await requireStaffUser();
-  if (!user) return { error: "You're not signed in." };
+  let user: { id: string };
+  try {
+    user = await requireStaffUser(eventId);
+  } catch {
+    return { error: "You're not signed in." };
+  }
   if (!sectionIds.length) return { error: "Pick at least one section." };
 
   const conn = await getSpotifyConnection(user.id);
@@ -196,8 +206,12 @@ export async function createSpotifyPlaylistsFromConfirmed(
   eventId: string,
   picks: { sectionId: string; trackIds: string[] }[],
 ): Promise<{ needsConnect?: boolean; needsReconnect?: boolean; error?: string; results?: SpotifyExportResult[] }> {
-  const user = await requireStaffUser();
-  if (!user) return { error: "You're not signed in." };
+  let user: { id: string };
+  try {
+    user = await requireStaffUser(eventId);
+  } catch {
+    return { error: "You're not signed in." };
+  }
   const wanted = picks.filter((p) => p.trackIds?.length);
   if (!wanted.length) return { error: "Nothing selected to export." };
 

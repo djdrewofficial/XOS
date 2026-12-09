@@ -203,11 +203,14 @@ export function supabaseOAuthStore(admin: SupabaseClient): OAuthStore {
     },
 
     async revokeRefresh(id, now, replacedById = null) {
-      const { error } = await admin
+      const { data, error } = await admin
         .from("mcp_oauth_refresh_tokens")
         .update({ revoked_at: now.toISOString(), replaced_by_id: replacedById })
-        .eq("id", id);
+        .eq("id", id)
+        .is("revoked_at", null)
+        .select("id");
       if (error) throw new Error("Could not revoke the refresh token.");
+      return (data?.length ?? 0) > 0;
     },
 
     async revokeRefreshForGrant(grantTokenId, now) {

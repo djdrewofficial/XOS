@@ -180,7 +180,7 @@ export default function PhotoBoothModule({ eventId, canEdit, isStaff }: { eventI
   }
 
   // From the preview modal. Confirm before replacing an existing pick.
-  function useDesign(d: BoothDesign) {
+  function boothDesign(d: BoothDesign) {
     if (!canEdit) return;
     if (design && design.src !== d.src) {
       const ok = window.confirm(
@@ -372,7 +372,7 @@ export default function PhotoBoothModule({ eventId, canEdit, isStaff }: { eventI
                   <FontAwesomeIcon icon={faCircleCheck} /> This is your selected design
                 </div>
               ) : canEdit ? (
-                <button onClick={() => useDesign(preview)} className="btn-primary w-full py-2.5 text-base">
+                <button onClick={() => boothDesign(preview)} className="btn-primary w-full py-2.5 text-base">
                   Use This Design
                 </button>
               ) : (

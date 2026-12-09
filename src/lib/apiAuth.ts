@@ -99,7 +99,9 @@ export async function requireApiMaster(supabase?: Client): Promise<NextResponse 
 
 /** Require the mobile caller to be a STAFF login with at least `need` access to
     `moduleKey`. Returns null when allowed, else a JSON error Response (401 invalid
-    token / 403 not staff or lacking module access). */
+    token / 403 not staff or lacking module access / 403 MFA required).
+    MFA: native aal2, a recorded staff_mfa_sessions row (SSO / email / passkey),
+    or a grandfathered pre-00256 session. Couples never reach this helper. */
 export async function requireMobileStaffModule(
   supabase: Client,
   token: string,
@@ -113,6 +115,19 @@ export async function requireMobileStaffModule(
   }
   if (!accessAtLeast(me.can[moduleKey] ?? "none", need)) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+  const { staffSessionHasMfa } = await import("@/lib/staffMfaSession");
+  const mfa = await staffSessionHasMfa({
+    supabase,
+    accessToken: token,
+    userId: me.userId,
+    role: me.role,
+  });
+  if (!mfa.ok) {
+    return NextResponse.json(
+      { error: "Two-factor sign-in required", code: "mfa_required" },
+      { status: 403 },
+    );
   }
   return null;
 }

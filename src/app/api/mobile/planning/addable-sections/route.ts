@@ -26,6 +26,11 @@ export async function GET(req: Request) {
   if (!accountType) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   const role = await resolveEventRole(rls, uid, accountType, eventId);
   if (role !== "staff" && role !== "host") return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (role === "staff") {
+    const { enforceStaffModuleForEventRole } = await import("@/lib/mobileStaffEventGate");
+    const denied = await enforceStaffModuleForEventRole(rls, token, role, "events", "edit");
+    if (denied) return denied;
+  }
 
   const admin = createAdminClient();
 

@@ -61,6 +61,11 @@ async function gate(req: Request, eventId: string): Promise<Gate> {
   if (!accountType) return json({ error: UGC_ERRORS.noAccess }, 403);
   const role = await resolveEventRole(rls, caller.userId, accountType, eventId);
   if (!role) return json({ error: UGC_ERRORS.noAccess }, 403);
+  if (role === "staff") {
+    const { enforceStaffModuleForEventRole } = await import("@/lib/mobileStaffEventGate");
+    const denied = await enforceStaffModuleForEventRole(rls, bearerToken(req), role, "events", "edit");
+    if (denied) return denied;
+  }
   return { caller, role, rls };
 }
 

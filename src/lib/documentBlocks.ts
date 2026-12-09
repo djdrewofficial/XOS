@@ -4,6 +4,8 @@
    Money smart blocks accept optional UI-editable `options` (fee table columns,
    payment notes, unpaid-only schedule, summary labels, etc.). */
 
+import sanitizeHtml from "sanitize-html";
+
 export type FeeTableOptions = {
   /** Show package/add-on description under the name. Default true. */
   showDescriptions?: boolean;
@@ -203,13 +205,40 @@ export function sanitizeBlockOptions(type: DocBlock["type"], raw: unknown): DocB
   return undefined;
 }
 
+const DOC_TABLE_ATTRS = [
+  "width", "height", "align", "valign", "bgcolor", "border", "cellpadding", "cellspacing",
+  "colspan", "rowspan", "nowrap",
+];
+
+/** Allowlist sanitizer for document/offer HTML (M9). Replaces the old regex. */
 export function sanitizeDocumentHtml(html: string): string {
-  return html
-    .replace(/<script[\s\S]*?<\/script>/gi, "")
-    .replace(/<iframe[\s\S]*?<\/iframe>/gi, "")
-    .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "")
-    .replace(/javascript:/gi, "")
-    .replace(/https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|10\.\d+|192\.168\.\d+|169\.254\.\d+|172\.(?:1[6-9]|2\d|3[0-1])\.\d+)[^\s"'<>]*/gi, "");
+  if (!html) return "";
+  return sanitizeHtml(html, {
+    allowedTags: [
+      "a", "b", "i", "u", "s", "em", "strong", "small", "sub", "sup", "mark",
+      "p", "div", "span", "br", "hr", "blockquote", "pre", "code",
+      "h1", "h2", "h3", "h4", "h5", "h6",
+      "ul", "ol", "li",
+      "table", "thead", "tbody", "tfoot", "tr", "td", "th", "caption", "colgroup", "col", "center", "font",
+      "img", "details", "summary",
+    ],
+    allowedAttributes: {
+      "*": ["style", "class", "align", "valign", "dir", "title", "width", "height", "bgcolor", "color", "id"],
+      a: ["href", "name", "target", "rel"],
+      img: ["src", "alt", "width", "height"],
+      font: ["color", "face", "size"],
+      table: DOC_TABLE_ATTRS,
+      td: DOC_TABLE_ATTRS,
+      th: DOC_TABLE_ATTRS,
+      tr: DOC_TABLE_ATTRS,
+      details: ["open", "class"],
+      summary: ["class"],
+    },
+    allowedSchemes: ["http", "https", "mailto", "tel"],
+    allowedSchemesByTag: { img: ["http", "https"] },
+    allowProtocolRelative: false,
+    disallowedTagsMode: "discard",
+  });
 }
 
 export function sanitizeBlocks(value: unknown): DocBlock[] {

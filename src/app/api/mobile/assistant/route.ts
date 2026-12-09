@@ -30,22 +30,22 @@ export async function POST(req: Request) {
   }
   const userId = userData.user.id;
 
-  // Master-Admin gate (mirrors getMe): no account/employee row ⇒ owner ⇒ master.
-  const { data: account } = await supabase
-    .from("accounts")
-    .select("account_type, employee_id")
-    .eq("auth_user_id", userId)
-    .maybeSingle();
-  if (account && account.account_type !== "staff") {
+  // Same RBAC as the web (getMobileMe) — never treat a missing employee row as
+  // master_admin except for the configured OWNER_EMAILS break-glass (M4).
+  const { getMobileMe } = await import("@/lib/auth");
+  const me = await getMobileMe(supabase, token);
+  if (!me || me.accountType !== "staff" || me.role !== "master_admin") {
     return NextResponse.json({ error: "Not authorized." }, { status: 403 });
   }
-  const empQuery = account?.employee_id
-    ? supabase.from("employees").select("permission_tier").eq("id", account.employee_id)
-    : supabase.from("employees").select("permission_tier").eq("auth_user_id", userId);
-  const { data: emp } = await empQuery.maybeSingle();
-  const tier = (emp?.permission_tier as string | undefined) ?? "master_admin";
-  if (tier !== "master_admin") {
-    return NextResponse.json({ error: "Not authorized." }, { status: 403 });
+  const { staffSessionHasMfa } = await import("@/lib/staffMfaSession");
+  const mfa = await staffSessionHasMfa({
+    supabase,
+    accessToken: token,
+    userId: me.userId,
+    role: me.role,
+  });
+  if (!mfa.ok) {
+    return NextResponse.json({ error: "Two-factor sign-in required", code: "mfa_required" }, { status: 403 });
   }
 
   if (!isOpenAIConfigured()) {

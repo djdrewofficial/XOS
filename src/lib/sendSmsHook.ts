@@ -56,6 +56,9 @@ export type SendSmsHookDeps = {
   now?: () => number;
   log?: (message: string, fields?: Record<string, string>) => void;
   guards?: SendSmsGuards;
+  /** Persistent (DB) rate limit — return true when the phone / global bucket is full (M16).
+      When set, replaces the in-memory limiter (which is ineffective across serverless instances). */
+  isDbRateLimited?: (phone: string) => Promise<boolean>;
 };
 
 /** "Your Xpress code is 123456. It expires in 10 minutes." */
@@ -270,7 +273,10 @@ export async function handleSendSmsHook(req: Request, deps: SendSmsHookDeps): Pr
     return success();
   }
 
-  if (!withinRateLimit(guards, phone, now)) {
+  const rateOk = deps.isDbRateLimited
+    ? !(await deps.isDbRateLimited(phone))
+    : withinRateLimit(guards, phone, now);
+  if (!rateOk) {
     log("send-sms hook rate limited", { phoneTail: phoneTail(phone) });
     return surfaced(429, "Too many login codes for this number. Try again in a few minutes.");
   }

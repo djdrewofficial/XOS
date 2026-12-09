@@ -192,9 +192,26 @@ async function handle(
         sinceIso: queuedSince,
       });
       await fireHelperWebhook(admin, helperId, eventId);
-      const drainer = me.fieldStaff ? admin : supabase;
-      await processOutbox(drainer);
-      await processSmsOutbox(drainer);
+      // L5: drain only rows this helper just queued for this event (never the company queue).
+      const [{ data: emailRows }, { data: smsRows }] = await Promise.all([
+        admin
+          .from("email_log")
+          .select("id")
+          .eq("event_id", eventId)
+          .gte("created_at", queuedSince)
+          .in("status", ["queued", "sending"]),
+        admin
+          .from("sms_log")
+          .select("id")
+          .eq("event_id", eventId)
+          .gte("created_at", queuedSince)
+          .in("status", ["queued", "sending"]),
+      ]);
+      const onlyIds = [...(emailRows ?? []), ...(smsRows ?? [])].map((r) => r.id as string);
+      if (onlyIds.length) {
+        await processOutbox(admin, { onlyIds });
+        await processSmsOutbox(admin, { onlyIds });
+      }
       return {};
     }
 
@@ -691,26 +708,29 @@ async function handle(
       const docLabel = docTypeClientLabel(doc.doc_type);
       const bundle = await loadEventBundle(supabase, eventId);
       if (!bundle) throw new HttpError("Could not load event data for the email.", 500);
-      check(
-        (
-          await supabase.from("email_log").insert({
-            event_id: eventId,
-            to_address: clientEmail,
-            from_name: cs?.from_name ?? companyName,
-            from_address: cs?.from_email ?? null,
-            reply_to: cs?.reply_to ?? null,
-            subject: `Your ${docLabel} is ready, ${firstName}! 🎉`,
-            body_html: agreementEmailHtml({
-              bundle,
-              docLabel,
-              firstName,
-              buttonUrl: `${appUrl()}/sign/${doc.access_token}`,
-              companyName,
-            }),
-          })
-        ).error,
-      );
-      await processOutbox(supabase);
+      const { data: queuedEmail, error: queueErr } = await supabase
+        .from("email_log")
+        .insert({
+          event_id: eventId,
+          to_address: clientEmail,
+          from_name: cs?.from_name ?? companyName,
+          from_address: cs?.from_email ?? null,
+          reply_to: cs?.reply_to ?? null,
+          subject: `Your ${docLabel} is ready, ${firstName}! 🎉`,
+          body_html: agreementEmailHtml({
+            bundle,
+            docLabel,
+            firstName,
+            buttonUrl: `${appUrl()}/sign/${doc.access_token}`,
+            companyName,
+          }),
+        })
+        .select("id")
+        .single();
+      check(queueErr);
+      if (queuedEmail?.id) {
+        await processOutbox(admin, { onlyIds: [queuedEmail.id as string] });
+      }
       await supabase
         .from("documents")
         .update({ status: "sent", visible_to_client: true, updated_at: new Date().toISOString() })

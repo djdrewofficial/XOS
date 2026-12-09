@@ -42,14 +42,18 @@ export function mcpScopesFromAccess(can: Record<string, Access>): McpScope[] {
   if (accessAtLeast(level("payments"), "view")) add("money");
   if (accessAtLeast(level("payroll"), "view")) add("money.payroll");
 
-  if (accessAtLeast(level("events"), "edit") || accessAtLeast(level("clients"), "edit")) {
-    add("delete");
+  // Comms / helpers follow their own modules — do not grant delete+SMS to every
+  // events:edit salesperson (H5). Delete stays on settings:edit (office cleanup).
+  if (accessAtLeast(level("inbox"), "edit") || accessAtLeast(level("clients"), "edit")) {
     add("comms.email");
     add("comms.sms");
-    add("comms.contract");
-    add("helpers.run");
   }
-  if (accessAtLeast(level("settings"), "edit")) add("comms.webhook");
+  if (accessAtLeast(level("documents"), "edit")) add("comms.contract");
+  if (accessAtLeast(level("settings"), "edit")) {
+    add("helpers.run");
+    add("comms.webhook");
+    add("delete");
+  }
 
   return MCP_SCOPES.filter((scope) => selected.has(scope));
 }

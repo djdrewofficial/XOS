@@ -47,8 +47,14 @@ export default function SignPanel({
   // mobile than an interval countdown, which throttles when the tab blurs)
   useEffect(() => {
     if (!signed || !forward) return;
+    // Relative paths and absolute http(s) only — never javascript: (M10).
+    const safe =
+      (forward.startsWith("/") && !forward.startsWith("//") && !/[\r\n]/.test(forward) && forward) ||
+      (/^https?:\/\//i.test(forward) && !/[\s<>"'\\\r\n]/.test(forward) && forward) ||
+      null;
+    if (!safe) return;
     const t = setTimeout(() => {
-      window.location.href = forward;
+      window.location.href = safe;
     }, 1500);
     return () => clearTimeout(t);
   }, [signed, forward]);

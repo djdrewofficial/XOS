@@ -140,7 +140,7 @@ describe("mcp protocol", () => {
     const other = issued(["money"], { id: "other-token" });
     addToken(row);
     addToken(other.row);
-    let ran: unknown[] = [];
+    const ran: unknown[] = [];
     const pay: LiveTool = {
       name: "payments_add",
       description: "Record a payment",

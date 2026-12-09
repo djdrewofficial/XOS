@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { refreshConversation, syncHighLevelConversations } from "@/lib/highlevel";
 import { dispatchNotification } from "@/lib/notify";
+import { headerMatchesSecret } from "@/lib/timingSafe";
 
 /* Real-time inbound push from HighLevel (PUBLIC route — exempted in middleware).
    Wire it in GHL: Automation → Workflow, trigger "Customer Replied" →
@@ -30,8 +31,7 @@ function findString(obj: unknown, keys: string[]): string | null {
 }
 
 export async function POST(req: Request) {
-  const secret = process.env.CRON_SECRET;
-  if (!secret || req.headers.get("x-xos-key") !== secret) {
+  if (!headerMatchesSecret(req.headers.get("x-xos-key"), process.env.CRON_SECRET)) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
 

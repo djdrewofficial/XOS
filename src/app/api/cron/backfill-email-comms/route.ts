@@ -3,6 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { recordXosEmailInComms } from "@/lib/highlevel";
 import { deriveCommsSource } from "@/lib/emailCommsLog";
+import { bearerMatchesSecret, timingSafeEqualString } from "@/lib/timingSafe";
 
 /* Idempotent backfill: re-run the shared Comms/GHL logging step for past
    email_log sends that are missing a local hl_messages mirror and/or have a
@@ -20,11 +21,11 @@ export const dynamic = "force-dynamic";
 
 async function authorized(req: Request, admin: SupabaseClient): Promise<boolean> {
   const header = req.headers.get("authorization") ?? "";
+  if (bearerMatchesSecret(header, process.env.CRON_SECRET)) return true;
   const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
   if (!token) return false;
-  if (process.env.CRON_SECRET && token === process.env.CRON_SECRET) return true;
   const { data } = await admin.from("cron_auth").select("token").limit(1).maybeSingle();
-  return !!data?.token && token === data.token;
+  return !!data?.token && timingSafeEqualString(token, data.token);
 }
 
 async function run(req: Request) {
