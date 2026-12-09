@@ -1,3 +1,5 @@
+import { fetchWithTimeout } from "@/lib/fetchTimeout";
+
 /* OpenAI helper — server-only. The API key never reaches the browser; all calls
    go through XOS server routes. Model defaults to the newest general model and
    is overridable via OPENAI_MODEL. */
@@ -33,7 +35,7 @@ export async function chatCompleteRaw(
     body.tool_choice = "auto";
   }
 
-  const res = await fetch("https://api.openai.com/v1/chat/completions", {
+  const res = await fetchWithTimeout("https://api.openai.com/v1/chat/completions", {
     method: "POST",
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
     body: JSON.stringify(body),

@@ -222,6 +222,8 @@ export type ConsentPageInput = {
   accountLabel: string;
   csrfToken: string;
   query: AuthorizeQuery;
+  /** Live scopes this staffer would grant (shown on the Allow screen). */
+  scopes?: string[];
 };
 
 /** Minimal Allow / Cancel confirmation HTML (no scope picker). */
@@ -232,6 +234,12 @@ export function renderAuthorizeConsentHtml(input: ConsentPageInput): string {
     value == null
       ? ""
       : `<input type="hidden" name="${escHtml(name)}" value="${escHtml(value)}">`;
+  const scopeList = (input.scopes ?? [])
+    .map((s) => `<li>${escHtml(s)}</li>`)
+    .join("");
+  const scopesBlock = scopeList
+    ? `<div class="meta"><strong>Permissions</strong><ul style="margin:6px 0 0;padding-left:18px;color:#5c5c66">${scopeList}</ul></div>`
+    : "";
 
   return `<!doctype html>
 <html lang="en">
@@ -267,6 +275,7 @@ button{flex:1;border:0;border-radius:12px;padding:14px;font-size:15px;font-weigh
 <strong>Signed in as</strong>
 <span>${escHtml(input.accountLabel)}</span>
 </div>
+${scopesBlock}
 <input type="hidden" name="csrf" value="${escHtml(input.csrfToken)}">
 ${hidden("response_type", q.response_type)}
 ${hidden("client_id", q.client_id)}

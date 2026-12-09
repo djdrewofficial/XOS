@@ -5,6 +5,7 @@ import { processSmsOutbox, syncHighLevelConversations } from "@/lib/highlevel";
 import { processAppNotificationOutbox, runScheduledAppNotifications } from "@/lib/appNotifications";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { isRateLimited, recordRateHit } from "@/lib/rateLimit";
+import { bearerMatchesSecret, timingSafeEqualString } from "@/lib/timingSafe";
 
 /* Protected outbox drainer. Driven every minute by pg_cron (cron.schedule job
    'xos-drain-outbox' → net.http_post here) — the reliable path on this project,
@@ -15,14 +16,14 @@ export const dynamic = "force-dynamic";
 
 async function authorized(req: Request, admin: SupabaseClient): Promise<boolean> {
   const header = req.headers.get("authorization") ?? "";
+  // 1) Netlify env secret (external scheduler / Netlify scheduled function).
+  if (bearerMatchesSecret(header, process.env.CRON_SECRET)) return true;
   const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
   if (!token) return false;
-  // 1) Netlify env secret (external scheduler / Netlify scheduled function).
-  if (process.env.CRON_SECRET && token === process.env.CRON_SECRET) return true;
   // 2) DB-stored token used by the pg_cron drain job. service-role bypasses the
   //    RLS on cron_auth, so only trusted server contexts can read it.
   const { data } = await admin.from("cron_auth").select("token").limit(1).maybeSingle();
-  return !!data?.token && token === data.token;
+  return !!data?.token && timingSafeEqualString(token, data.token);
 }
 
 async function run(req: Request) {

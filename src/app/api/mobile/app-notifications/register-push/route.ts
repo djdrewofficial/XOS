@@ -3,7 +3,9 @@ import { createClient } from "@supabase/supabase-js";
 import { requireMobileUser } from "@/lib/mobileCouple";
 
 /* Register (or refresh) an Expo push token for the couple app (xpress-client).
-   Separate from staff device_tokens — see app_device_tokens (migration 00242). */
+   Separate from staff device_tokens — see app_device_tokens (migration 00242).
+   Uses xos_register_app_push_token (00256) so a second account on the same
+   device can take the token over (RLS alone blocked updating another user's row). */
 export async function POST(req: Request) {
   const caller = await requireMobileUser(req);
   if (caller instanceof NextResponse) return caller;
@@ -24,18 +26,12 @@ export async function POST(req: Request) {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 
-  const { error } = await supabase.from("app_device_tokens").upsert(
-    {
-      auth_user_id: caller.userId,
-      expo_push_token: pushToken,
-      platform: platform ?? null,
-      device_name: deviceName ?? null,
-      is_active: true,
-      last_seen_at: new Date().toISOString(),
-    },
-    { onConflict: "expo_push_token" },
-  );
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  const { error } = await supabase.rpc("xos_register_app_push_token", {
+    p_token: pushToken,
+    p_platform: platform ?? null,
+    p_device_name: deviceName ?? null,
+  });
+  if (error) return NextResponse.json({ error: "Could not register push token" }, { status: 500 });
 
   return NextResponse.json({ ok: true });
 }

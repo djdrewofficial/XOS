@@ -23,7 +23,16 @@ export async function POST(req: Request) {
   const raw = await req.text();
 
   const secret = process.env.FIREFLIES_WEBHOOK_SECRET;
-  if (secret && !verify(raw, req.headers.get("x-hub-signature"), secret)) {
+  // Fail closed when the secret is unset (M16) — never accept unsigned webhooks
+  // in production. Local/dev can set FIREFLIES_WEBHOOK_ALLOW_UNSIGNED=1.
+  if (!secret) {
+    if (process.env.FIREFLIES_WEBHOOK_ALLOW_UNSIGNED === "1") {
+      /* allow unsigned in explicit local/dev mode */
+    } else {
+      console.error("[fireflies webhook] FIREFLIES_WEBHOOK_SECRET is not set");
+      return NextResponse.json({ error: "webhook not configured" }, { status: 503 });
+    }
+  } else if (!verify(raw, req.headers.get("x-hub-signature"), secret)) {
     return NextResponse.json({ error: "bad signature" }, { status: 401 });
   }
 

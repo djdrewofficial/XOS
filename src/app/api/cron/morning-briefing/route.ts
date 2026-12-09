@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { sendMorningBriefing } from "@/lib/morningBriefing";
+import { bearerMatchesSecret } from "@/lib/timingSafe";
 
 /* Daily GPT morning briefing → emailed to the office. Trigger from the Netlify
    scheduled function (or any scheduler) with Authorization: Bearer <CRON_SECRET>. */
@@ -9,15 +10,13 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 function authorized(req: Request): boolean {
-  const secret = process.env.CRON_SECRET;
-  if (!secret) return false;
-  return (req.headers.get("authorization") ?? "") === `Bearer ${secret}`;
+  return bearerMatchesSecret(req.headers.get("authorization"), process.env.CRON_SECRET);
 }
 
 async function run(req: Request) {
   if (!authorized(req)) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   const url = new URL(req.url);
-  const to = url.searchParams.get("to") || "events@xpressdjs.com";
+  const to = "events@xpressdjs.com";
   const admin = createAdminClient();
   try {
     const result = await sendMorningBriefing(admin, to);

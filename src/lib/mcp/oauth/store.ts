@@ -30,7 +30,9 @@ export type OAuthStore = {
   revokeAccessForGrant(grantTokenId: string, now: Date): Promise<void>;
   insertRefreshToken(row: Omit<OAuthRefreshTokenRow, "id" | "created_at" | "revoked_at" | "replaced_by_id"> & { id?: string }): Promise<OAuthRefreshTokenRow>;
   findRefreshByHash(hash: string): Promise<OAuthRefreshTokenRow | null>;
-  revokeRefresh(id: string, now: Date, replacedById?: string | null): Promise<void>;
+  /** Atomically claim a live refresh token. Returns false if already revoked
+      (concurrent reuse) so the caller can revoke the whole grant. */
+  revokeRefresh(id: string, now: Date, replacedById?: string | null): Promise<boolean>;
   revokeRefreshForGrant(grantTokenId: string, now: Date): Promise<void>;
 };
 
@@ -177,10 +179,10 @@ export function memoryOAuthStore(): {
     },
     async revokeRefresh(id, now, replacedById = null) {
       const row = refresh.find((r) => r.id === id);
-      if (row) {
-        row.revoked_at = now.toISOString();
-        if (replacedById) row.replaced_by_id = replacedById;
-      }
+      if (!row || row.revoked_at) return false;
+      row.revoked_at = now.toISOString();
+      if (replacedById) row.replaced_by_id = replacedById;
+      return true;
     },
     async revokeRefreshForGrant(grantTokenId, now) {
       for (const row of refresh) {

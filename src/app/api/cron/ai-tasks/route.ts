@@ -4,6 +4,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { sendMorningBriefing } from "@/lib/morningBriefing";
 import { sendStaffBriefings } from "@/lib/staffBriefing";
 import { runVendorMatching } from "@/lib/vendorMatch";
+import { bearerMatchesSecret, timingSafeEqualString } from "@/lib/timingSafe";
 
 /* Hourly dispatcher for the daily AI tasks. Reads ai_tasks (managed in
    Settings → AI Assistant) and runs each enabled task once on its configured
@@ -16,11 +17,11 @@ export const maxDuration = 120;
 
 async function authorized(req: Request, admin: SupabaseClient): Promise<boolean> {
   const header = req.headers.get("authorization") ?? "";
+  if (bearerMatchesSecret(header, process.env.CRON_SECRET)) return true;
   const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
   if (!token) return false;
-  if (process.env.CRON_SECRET && token === process.env.CRON_SECRET) return true;
   const { data } = await admin.from("cron_auth").select("token").limit(1).maybeSingle();
-  return !!data?.token && token === data.token;
+  return !!data?.token && timingSafeEqualString(token, data.token);
 }
 
 function localParts(tz: string): { hour: number; date: string } {
@@ -47,6 +48,29 @@ async function run(req: Request) {
     const cfg = (t.config ?? {}) as { recipients?: string; hour?: number };
     const due = force || ((cfg.hour ?? 7) === hour && t.last_run_on !== date);
     if (!due) continue;
+    // Claim the day slot BEFORE sending so overlapping cron ticks cannot double-fire (M12).
+    if (!force) {
+      const { data: claimed } = await admin
+        .from("ai_tasks")
+        .update({ last_run_on: date })
+        .eq("key", t.key)
+        .eq("enabled", true)
+        .neq("last_run_on", date)
+        .select("key");
+      // Also claim rows where last_run_on is null
+      const got = claimed?.length
+        ? claimed
+        : (
+            await admin
+              .from("ai_tasks")
+              .update({ last_run_on: date })
+              .eq("key", t.key)
+              .eq("enabled", true)
+              .is("last_run_on", null)
+              .select("key")
+          ).data;
+      if (!got?.length) continue;
+    }
     try {
       if (t.key === "morning_briefing") {
         await sendMorningBriefing(admin, cfg.recipients || "events@xpressdjs.com");
@@ -57,9 +81,11 @@ async function run(req: Request) {
       } else {
         continue;
       }
-      await admin.from("ai_tasks").update({ last_run_on: date }).eq("key", t.key);
+      if (force) await admin.from("ai_tasks").update({ last_run_on: date }).eq("key", t.key);
       ran.push({ key: t.key, ok: true });
     } catch (e) {
+      // Roll back the claim so the next tick can retry.
+      if (!force) await admin.from("ai_tasks").update({ last_run_on: t.last_run_on }).eq("key", t.key);
       ran.push({ key: t.key, ok: false, error: e instanceof Error ? e.message : "failed" });
     }
   }

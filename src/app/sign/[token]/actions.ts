@@ -14,6 +14,7 @@ import { loadEventJourney } from "@/lib/eventJourney";
 import { sendAccountInvite } from "@/lib/accounts";
 import { ESIGN_CONSENT_VERSION, esignConsentText } from "@/lib/esignConsent";
 import type { SignResult } from "./signResult";
+import { escapeHtml } from "@/lib/eventAccess";
 
 /* The legally-relevant act: validates intent + consent, freezes a content hash,
    records the full audit trail, locks the document, notifies the office, and
@@ -123,7 +124,12 @@ export async function signDocument(
       .select("after_sign_url, after_sign_helper_id")
       .eq("id", doc.template_id)
       .maybeSingle();
-    afterSignUrl = t?.after_sign_url ?? null;
+    {
+      const raw = t?.after_sign_url ?? null;
+      if (raw && raw.startsWith("/") && !raw.startsWith("//") && !/[\r\n]/.test(raw)) afterSignUrl = raw;
+      else if (raw && /^https?:\/\//i.test(raw) && !/[\s<>"'\\\r\n]/.test(raw)) afterSignUrl = raw;
+      else afterSignUrl = null;
+    }
     // Default forward: payment page on a normal journey, or the final app/
     // onboarding page on a no-payment venue-partner journey. Relative on purpose
     // — the redirect is client-side same-origin.
@@ -188,7 +194,7 @@ export async function signDocument(
       subject: `Signed copy: ${doc.title}`,
       body_html: signingEmailHtml({
         heading: "You're all set! 🎉",
-        bodyHtml: `<p>Thank you, ${signerName.split(" ")[0]}! Your <strong>${docTypeClientLabel(doc.doc_type)}</strong> was signed on ${signedAt.toLocaleDateString()}.</p><p>Keep this email — the button below opens your signed copy any time, and you can print or save it as a PDF.</p>`,
+        bodyHtml: `<p>Thank you, ${escapeHtml(signerName.split(" ")[0])}! Your <strong>${docTypeClientLabel(doc.doc_type)}</strong> was signed on ${signedAt.toLocaleDateString("en-US", { timeZone: "America/New_York" })}.</p><p>Keep this email — the button below opens your signed copy any time, and you can print or save it as a PDF.</p>`,
         buttonLabel: `View My Signed ${docTypeClientLabel(doc.doc_type)}`,
         buttonUrl: `${appUrl()}/sign/${token}`,
         companyName,

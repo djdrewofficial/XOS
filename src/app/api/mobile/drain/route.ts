@@ -6,12 +6,9 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { processOutbox } from "@/lib/mailgun";
 import { processSmsOutbox } from "@/lib/highlevel";
 
-/* Drain the email + SMS outboxes immediately — called by the XOS Mobile app
-   right after it queues work (booking helpers, template emails, texts), so
-   sends are instant like the web instead of waiting for the 10-min cron.
-   Auth: the app's Supabase JWT as a Bearer token (route is middleware-exempt).
-   Gated on inbox=edit (the messaging-send capability) so a staffer who can't
-   send messages on the web can't flush the outbox from the app either. */
+/* Drain specific email + SMS outbox rows immediately — called by the XOS Mobile
+   app right after it queues work. Auth: Bearer JWT. Gated on inbox access.
+   L5: never drains the whole company queue; body.onlyIds is required (max 50). */
 export async function POST(req: Request) {
   const token = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
   if (!token) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -22,20 +19,25 @@ export async function POST(req: Request) {
     {
       global: { headers: { Authorization: `Bearer ${token}` } },
       auth: { persistSession: false, autoRefreshToken: false },
-    }
+    },
   );
   const me = await getMobileMe(supabase, token);
   if (!me) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  // field staff queue texts with inbox VIEW (send-sms checks the DJ rule) and
-  // their session can't read what the drain enriches with (00218): drain
-  // service-role for them. The drain only sends what's already queued.
   const denied = await requireMobileStaffModule(supabase, token, "inbox", me.fieldStaff ? "view" : "edit");
   if (denied) return denied;
-  const drainer = me.fieldStaff ? createAdminClient() : supabase;
 
+  const body = (await req.json().catch(() => ({}))) as { onlyIds?: unknown };
+  const onlyIds = Array.isArray(body.onlyIds)
+    ? body.onlyIds.filter((id): id is string => typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id)).slice(0, 50)
+    : [];
+  if (!onlyIds.length) {
+    return NextResponse.json({ ok: true, email: { sent: 0, failed: 0 }, sms: { sent: 0, failed: 0 } });
+  }
+
+  const admin = createAdminClient();
   const [email, sms] = await Promise.all([
-    processOutbox(drainer),
-    processSmsOutbox(drainer),
+    processOutbox(admin, { onlyIds }),
+    processSmsOutbox(admin, { onlyIds }),
   ]);
   return NextResponse.json({ ok: true, email, sms });
 }

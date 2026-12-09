@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { headerMatchesSecret } from "@/lib/timingSafe";
 
 /* PUBLIC (middleware-exempt). The Zapier zap that creates the Vibo event POSTs
    the host/join link back here so the client's planning page can show it.
@@ -41,8 +42,7 @@ function extract(raw: string): { obj: AnyObj; token: string; host: string } {
 }
 
 export async function POST(req: Request) {
-  const secret = process.env.CRON_SECRET;
-  if (!secret || req.headers.get("x-xos-key") !== secret) {
+  if (!headerMatchesSecret(req.headers.get("x-xos-key"), process.env.CRON_SECRET)) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
   const raw = await req.text();

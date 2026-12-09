@@ -5,6 +5,7 @@ import { getMobileMe } from "@/lib/auth";
 import { canMessageClient } from "@/lib/fieldStaff";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { processSmsOutbox, refreshConversation } from "@/lib/highlevel";
+import { clientIp, isRateLimited, recordRateHit } from "@/lib/rateLimit";
 
 /* Mobile-app SMS send. The XOS Mobile app authenticates with the user's
    Supabase access token (Bearer header) instead of cookies, so this route is
@@ -34,6 +35,15 @@ export async function POST(req: Request) {
   if (!me) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const denied = await requireMobileStaffModule(supabase, token, "inbox", me.fieldStaff ? "view" : "edit");
   if (denied) return denied;
+
+  const adminRl = createAdminClient();
+  const ip = clientIp(req) ?? me.userId;
+  const HOUR = 60 * 60 * 1000;
+  if (await isRateLimited(adminRl, "mobile-sms:user", me.userId, 60, HOUR) || await isRateLimited(adminRl, "mobile-sms:ip", ip, 120, HOUR)) {
+    return NextResponse.json({ error: "Too many texts. Try again later." }, { status: 429 });
+  }
+  await recordRateHit(adminRl, "mobile-sms:user", me.userId, HOUR);
+  await recordRateHit(adminRl, "mobile-sms:ip", ip, HOUR);
 
   const { conversationId, body } = (await req.json().catch(() => ({}))) as {
     conversationId?: string;

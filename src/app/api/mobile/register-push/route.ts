@@ -1,11 +1,12 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { requireMobileStaffModule } from "@/lib/apiAuth";
 
 /* Register (or refresh) an Expo push token for the signed-in staff user. The XOS
    Mobile app calls this after sign-in with the user's Supabase access token
-   (Bearer header), same auth model as the other /api/mobile routes. Upserts into
-   device_tokens keyed by the unique expo_push_token so re-registering just
-   refreshes last_seen_at and re-links the employee. */
+   (Bearer header). Identity (employee_id / effective_tier) is derived server-side
+   by xos_register_staff_push_token (00256) so a caller cannot claim master_admin
+   or another employee's id. A second account on the same device takes the token. */
 export async function POST(req: Request) {
   const token = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
   if (!token) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -16,13 +17,10 @@ export async function POST(req: Request) {
     {
       global: { headers: { Authorization: `Bearer ${token}` } },
       auth: { persistSession: false, autoRefreshToken: false },
-    }
+    },
   );
-  const { data: userData, error: userError } = await supabase.auth.getUser(token);
-  if (userError || !userData?.user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-  const authUserId = userData.user.id;
+  const denied = await requireMobileStaffModule(supabase, token, "events", "view");
+  if (denied) return denied;
 
   const { expoPushToken, platform, deviceName } = (await req.json().catch(() => ({}))) as {
     expoPushToken?: string;
@@ -34,46 +32,12 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "expoPushToken is required" }, { status: 400 });
   }
 
-  // Map the login to an employee row. The owner/unlinked staff login has no
-  // employees row — resolve it via accounts (the mobile app's source of truth),
-  // and treat owner/unlinked-staff as master_admin for role-based push targeting.
-  const { data: acct } = await supabase
-    .from("accounts")
-    .select("account_type, employee_id")
-    .eq("auth_user_id", authUserId)
-    .maybeSingle();
-
-  let employeeId = (acct?.employee_id as string | null) ?? null;
-  if (!employeeId) {
-    const { data: emp } = await supabase.from("employees").select("id").eq("auth_user_id", authUserId).maybeSingle();
-    employeeId = (emp?.id as string | null) ?? null;
-  }
-
-  let effectiveTier: string | null = null;
-  if (employeeId) {
-    const { data: e } = await supabase.from("employees").select("permission_tier").eq("id", employeeId).maybeSingle();
-    effectiveTier = (e?.permission_tier as string | null) ?? null;
-  } else if (!acct || acct.account_type === "staff") {
-    // owner / unlinked staff login
-    effectiveTier = "master_admin";
-  }
-
-  const { error } = await supabase
-    .from("device_tokens")
-    .upsert(
-      {
-        auth_user_id: authUserId,
-        employee_id: employeeId,
-        effective_tier: effectiveTier,
-        expo_push_token: pushToken,
-        platform: platform ?? null,
-        device_name: deviceName ?? null,
-        is_active: true,
-        last_seen_at: new Date().toISOString(),
-      },
-      { onConflict: "expo_push_token" }
-    );
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  const { error } = await supabase.rpc("xos_register_staff_push_token", {
+    p_token: pushToken,
+    p_platform: platform ?? null,
+    p_device_name: deviceName ?? null,
+  });
+  if (error) return NextResponse.json({ error: "Could not register push token" }, { status: 500 });
 
   return NextResponse.json({ ok: true });
 }

@@ -17,9 +17,12 @@ export type ScheduleRow = {
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
-/** ISO yyyy-mm-dd for a Date (local). */
+/** ISO yyyy-mm-dd for a Date using local calendar parts (not UTC). */
 function iso(d: Date): string {
-  return d.toISOString().slice(0, 10);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
 }
 
 /**
@@ -44,7 +47,7 @@ export function parseSchedulePlan(raw: FormDataEntryValue | string | null | unde
 /** True when the event is within `days` days (inclusive) of today — soft staff hint only. */
 export function eventWithinDays(eventDate: string | null | undefined, days: number, today?: string): boolean {
   if (!eventDate) return false;
-  const t = today ?? new Date().toISOString().slice(0, 10);
+  const t = today ?? iso(new Date());
   const start = new Date(t + "T12:00:00");
   const end = new Date(eventDate + "T12:00:00");
   if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return false;

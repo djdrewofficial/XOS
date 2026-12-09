@@ -11,7 +11,6 @@ import { loadEventJourney } from "@/lib/eventJourney";
 import { autoNameEvent } from "@/lib/eventName";
 import { runAutomations } from "@/lib/automations";
 import { findOrCreateClient } from "@/lib/clients";
-import { syncClientLoginPhone } from "@/lib/loginPhoneAdmin";
 import { loadEventPartyLayout } from "@/lib/loadContractHolder";
 
 function clean(v: FormDataEntryValue | null): string | null {
@@ -89,18 +88,37 @@ export async function confirmProposal(token: string, formData: FormData) {
   const holderId = party.holder?.clientId ?? null;
   const partnerBId = party.partnerB?.clientId ?? null;
 
+  // H7: pay_token alone must NOT rewrite login credentials. Name/org edits are
+  // fine; email/phone changes that would sync onto an auth user are frozen here
+  // (those go through the verified pay / account flows instead).
+  async function clientHasLogin(clientId: string): Promise<boolean> {
+    const { data } = await supabase
+      .from("accounts")
+      .select("auth_user_id")
+      .eq("client_id", clientId)
+      .eq("account_type", "client")
+      .maybeSingle();
+    return Boolean(data?.auth_user_id);
+  }
+
   if (holderId) {
-    const { data: before } = await supabase.from("clients").select("cell_phone").eq("id", holderId).maybeSingle();
-    // Partner 1 (contract holder) — same fields as the pre-PR87 primary contact write.
+    const { data: before } = await supabase
+      .from("clients")
+      .select("cell_phone, email, first_name, last_name, organization")
+      .eq("id", holderId)
+      .maybeSingle();
+    const linked = await clientHasLogin(holderId);
     const update: Record<string, unknown> = {
-      first_name: clean(formData.get("a_first")) ?? "",
-      last_name: clean(formData.get("a_last")) ?? "",
-      email: clean(formData.get("a_email")),
-      cell_phone: clean(formData.get("a_cell")),
+      first_name: clean(formData.get("a_first")) ?? before?.first_name ?? "",
+      last_name: clean(formData.get("a_last")) ?? before?.last_name ?? "",
     };
     if (formData.has("organization")) update.organization = clean(formData.get("organization"));
+    if (!linked) {
+      update.email = clean(formData.get("a_email"));
+      update.cell_phone = clean(formData.get("a_cell"));
+    }
     await supabase.from("clients").update(update).eq("id", holderId);
-    await syncClientLoginPhone(holderId, (update.cell_phone as string | null) ?? null, before?.cell_phone ?? null);
+    // Intentionally do NOT syncClientLoginPhone from the public proposal page.
   }
 
   // Partner B — only when the couple layout submitted those fields (same gate as pre-PR87)
@@ -111,12 +129,16 @@ export async function confirmProposal(token: string, formData: FormData) {
     const bCell = clean(formData.get("b_cell"));
     const hasB = bFirst || bLast || bEmail || bCell;
     if (partnerBId) {
-      const { data: before } = await supabase.from("clients").select("cell_phone").eq("id", partnerBId).maybeSingle();
-      await supabase
-        .from("clients")
-        .update({ first_name: bFirst ?? "", last_name: bLast ?? "", email: bEmail, cell_phone: bCell })
-        .eq("id", partnerBId);
-      await syncClientLoginPhone(partnerBId, bCell, before?.cell_phone ?? null);
+      const linked = await clientHasLogin(partnerBId);
+      const update: Record<string, unknown> = {
+        first_name: bFirst ?? "",
+        last_name: bLast ?? "",
+      };
+      if (!linked) {
+        update.email = bEmail;
+        update.cell_phone = bCell;
+      }
+      await supabase.from("clients").update(update).eq("id", partnerBId);
     } else if (hasB) {
       // dedupe by email — reuse an existing client if Partner B is already one
       const found = await findOrCreateClient(supabase, { first_name: bFirst ?? "", last_name: bLast ?? "", email: bEmail, cell_phone: bCell });

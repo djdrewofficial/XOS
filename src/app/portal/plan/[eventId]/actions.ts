@@ -146,6 +146,10 @@ async function requireHost(eventId: string) {
 async function requireStaff(eventId: string) {
   const c = await ctx(eventId);
   if (c.me.accountType !== "staff") throw new Error("Staff only");
+  // Office/field staff must actually touch this event (M1) — accountType alone
+  // is not enough when later writes go through the service role.
+  const role = await resolveEventRole(c.supabase, c.me.userId, c.me.accountType, eventId);
+  if (role !== "staff") throw new Error("Staff only");
   return c;
 }
 
@@ -467,6 +471,7 @@ export async function resendGuestInvite(eventId: string, guestId: string) {
     .from("event_guests")
     .select("first_name, email")
     .eq("id", guestId)
+    .eq("event_id", eventId)
     .maybeSingle();
   if (!guest?.email) return { ok: false, error: "No email on file" };
   const res = await sendAccountInvite({
@@ -1028,7 +1033,11 @@ export async function saveEventVendor(eventId: string, input: VendorInput) {
 
   // 2) Upsert the event_vendors link (unique per event+vendor).
   if (input.id) {
-    const { error } = await admin.from("event_vendors").update({ vendor_id: vendorId, ...fields }).eq("id", input.id);
+    const { error } = await admin
+      .from("event_vendors")
+      .update({ vendor_id: vendorId, ...fields })
+      .eq("id", input.id)
+      .eq("event_id", eventId);
     if (error) return { ok: false, error: error.message };
   } else {
     const { data: dupe } = await admin
@@ -1350,7 +1359,13 @@ export async function uploadSectionCover(eventId: string, sectionId: string, for
     .upload(path, Buffer.from(await file.arrayBuffer()), { contentType: file.type, upsert: true });
   if (upErr) return { ok: false, error: upErr.message };
   const url = admin.storage.from("event-photos").getPublicUrl(path).data.publicUrl;
-  await admin.from("planning_sections").update({ section_cover_url: url }).eq("id", sectionId);
+  const { data: updated, error: updErr } = await admin
+    .from("planning_sections")
+    .update({ section_cover_url: url })
+    .eq("id", sectionId)
+    .eq("event_id", eventId)
+    .select("id");
+  if (updErr || !updated?.length) return { ok: false, error: updErr?.message ?? "Section not found on this event" };
   revalidate();
   return { ok: true };
 }

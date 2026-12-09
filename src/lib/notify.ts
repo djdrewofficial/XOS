@@ -271,8 +271,9 @@ function substituteHref(tpl: string, eventId: string | null | undefined): string
 }
 
 type Sender = { name: string | null; email: string | null; reply_to: string | null };
-async function resolveSender(supabase: SupabaseClient, eventId: string): Promise<Sender | null> {
-  const { data } = await supabase.rpc("resolve_sender", { p_event_id: eventId, p_from: "company" });
+async function resolveSender(_supabase: SupabaseClient, eventId: string): Promise<Sender | null> {
+  // resolve_sender is service_role-only (00256).
+  const { data } = await createAdminClient().rpc("resolve_sender", { p_event_id: eventId, p_from: "company" });
   const s = data as { name?: string; email?: string; reply_to?: string } | null;
   return s ? { name: s.name ?? null, email: s.email ?? null, reply_to: s.reply_to ?? null } : null;
 }

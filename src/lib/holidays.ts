@@ -3,7 +3,7 @@
 function nthWeekday(year: number, month: number, weekday: number, n: number): string {
   // month 0-11, weekday 0=Sun, n 1-based
   const first = new Date(Date.UTC(year, month, 1));
-  let day = 1 + ((7 + weekday - first.getUTCDay()) % 7) + (n - 1) * 7;
+  const day = 1 + ((7 + weekday - first.getUTCDay()) % 7) + (n - 1) * 7;
   return new Date(Date.UTC(year, month, day)).toISOString().slice(0, 10);
 }
 

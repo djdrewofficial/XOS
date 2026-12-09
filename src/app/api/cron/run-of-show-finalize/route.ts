@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { renderRunOfShowPdf, saveRunOfShowToDocs, emailRunOfShowToStaff, runOfShowFilename } from "@/lib/runOfShow";
+import { bearerMatchesSecret } from "@/lib/timingSafe";
 
 /* Internal finalize step for the run-of-show background job: takes the AI-generated
    HTML, renders the branded PDF (chromium is bundled for /api/cron/**), saves it to
@@ -12,9 +13,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 function authed(req: Request): boolean {
-  const h = req.headers.get("authorization") ?? "";
-  const token = h.startsWith("Bearer ") ? h.slice(7).trim() : "";
-  return !!process.env.CRON_SECRET && token === process.env.CRON_SECRET;
+  return bearerMatchesSecret(req.headers.get("authorization"), process.env.CRON_SECRET);
 }
 
 export async function POST(req: Request) {

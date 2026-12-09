@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { runVendorMatching } from "@/lib/vendorMatch";
+import { bearerMatchesSecret } from "@/lib/timingSafe";
 
 /* Daily GPT vendor matcher → builds the review queue (vendor_match_suggestions).
    Trigger with Authorization: Bearer <CRON_SECRET>. Applies nothing itself. */
@@ -9,9 +10,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 120;
 
 function authorized(req: Request): boolean {
-  const secret = process.env.CRON_SECRET;
-  if (!secret) return false;
-  return (req.headers.get("authorization") ?? "") === `Bearer ${secret}`;
+  return bearerMatchesSecret(req.headers.get("authorization"), process.env.CRON_SECRET);
 }
 
 async function run(req: Request) {

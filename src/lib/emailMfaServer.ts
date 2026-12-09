@@ -252,7 +252,16 @@ export async function verifyEmailMfaCodeForSession(purpose: EmailMfaPurpose, cod
     if (error || !updated?.length) return { ok: false, error: "Set up email codes in My Account → Security first." };
   }
 
-  if (bearer) return { ok: true };
+  if (bearer) {
+    // Staff app has no cookies — record the proof on staff_mfa_sessions (00256).
+    const { recordStaffMfaSession } = await import("@/lib/staffMfaSession");
+    await recordStaffMfaSession({
+      userId: ctx.userId,
+      sessionId: ctx.sessionId,
+      method: "email",
+    });
+    return { ok: true };
+  }
   const stamped = await writeStepUpCookie(ctx.userId, ctx.sessionId);
   if (!stamped) return { ok: false, error: "Email codes aren't available right now." };
   return { ok: true };

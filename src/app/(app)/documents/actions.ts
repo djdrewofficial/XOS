@@ -1,5 +1,7 @@
 "use server";
 
+import { safeAbsoluteHttpUrl, safeRelativePath } from "@/lib/safeRedirect";
+
 import { revalidatePath } from "next/cache";
 import { requireModule } from "@/lib/auth";
 import { redirect } from "next/navigation";
@@ -86,7 +88,11 @@ export async function updateTemplate(id: string, formData: FormData) {
       title_format: clean(formData.get("title_format")),
       pdf_filename: clean(formData.get("pdf_filename")),
       fresh_on_attach: formData.get("fresh_on_attach") === "on" || formData.get("fresh_on_attach") === "true",
-      after_sign_url: clean(formData.get("after_sign_url")),
+      after_sign_url: (() => {
+        const raw = clean(formData.get("after_sign_url"));
+        if (!raw) return null;
+        return safeRelativePath(raw) ?? safeAbsoluteHttpUrl(raw);
+      })(),
       after_sign_helper_id: clean(formData.get("after_sign_helper_id")),
       blocks: blocksFromForm(formData),
       updated_at: new Date().toISOString(),

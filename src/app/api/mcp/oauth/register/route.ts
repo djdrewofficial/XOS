@@ -1,6 +1,7 @@
 import { registerClient } from "@/lib/mcp/oauth/server";
 import { supabaseOAuthStore } from "@/lib/mcp/oauth/supabaseOAuthStore";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { clientIp, isRateLimited, recordRateHit } from "@/lib/rateLimit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -10,8 +11,21 @@ const JSON_HEADERS = {
   "content-type": "application/json",
 };
 
+const HOUR = 60 * 60 * 1000;
+const MAX_PER_IP_PER_HOUR = 20;
+
 /** RFC 7591 dynamic client registration for MCP OAuth clients. */
 export async function POST(req: Request) {
+  const admin = createAdminClient();
+  const ip = clientIp(req) ?? "unknown";
+  if (await isRateLimited(admin, "mcp-oauth-register:ip", ip, MAX_PER_IP_PER_HOUR, HOUR)) {
+    return Response.json(
+      { error: "slow_down", error_description: "Too many registration attempts" },
+      { status: 429, headers: JSON_HEADERS },
+    );
+  }
+  await recordRateHit(admin, "mcp-oauth-register:ip", ip, HOUR);
+
   let body: unknown;
   try {
     body = await req.json();
@@ -36,7 +50,7 @@ export async function POST(req: Request) {
     scope?: string;
   };
   try {
-    const result = await registerClient(supabaseOAuthStore(createAdminClient()), {
+    const result = await registerClient(supabaseOAuthStore(admin), {
       client_name: input.client_name,
       redirect_uris: Array.isArray(input.redirect_uris) ? input.redirect_uris.map(String) : [],
       grant_types: input.grant_types,

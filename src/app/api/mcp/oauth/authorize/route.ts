@@ -89,6 +89,12 @@ export async function GET(req: NextRequest) {
     );
   }
 
+  // MFA: same bar as the rest of XOS staff UI (H2). Password-only sessions
+  // must finish /2fa before Allow is shown.
+  const returnPath = `${url.pathname}${url.search}`;
+  const mfaGate = await requireStaffMfaForMcp(supabase, user.id, staff.role, returnPath);
+  if (mfaGate) return withSecurityHeaders(mfaGate);
+
   // Never issue a grant or auth code on GET. Staff must click Allow on POST.
   const csrfToken = mintAuthorizeCsrf(staff.userId, query);
   const html = renderAuthorizeConsentHtml({
@@ -97,6 +103,7 @@ export async function GET(req: NextRequest) {
     accountLabel: user.email || staff.displayName,
     csrfToken,
     query,
+    scopes: staff.scopes,
   });
   const res = withSecurityHeaders(
     new NextResponse(html, {
@@ -106,6 +113,55 @@ export async function GET(req: NextRequest) {
   );
   res.cookies.set(AUTHORIZE_CSRF_COOKIE, csrfToken, csrfCookieOptions(AUTHORIZE_CSRF_TTL_SEC));
   return res;
+}
+
+async function requireStaffMfaForMcp(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  userId: string,
+  role: import("@/lib/permissions").Role,
+  returnPath: string,
+): Promise<NextResponse | null> {
+  const { decideMfaGate } = await import("@/lib/mfaGate");
+  const { TWO_FA_REQUIRED_ROLES } = await import("@/lib/permissions");
+  const { MFA_EMAIL_COOKIE, readMfaEmailStepUp, sessionIdFromAccessToken } = await import("@/lib/mfaStepUpCookie");
+  const { MFA_PASSKEY_COOKIE, readMfaPasskeyStepUp } = await import("@/lib/passkeyStepUpCookie");
+  const { TRUSTED_DEVICE_COOKIE } = await import("@/lib/trustedDevice");
+  const { verifyTrustedDeviceCookie } = await import("@/lib/trustedDeviceVerify");
+  const { permCacheSecret } = await import("@/lib/permSnapshot");
+  const { cookies } = await import("next/headers");
+
+  const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+  const { data: authUser } = await supabase.auth.getUser();
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+  const sessionId = sessionIdFromAccessToken(session?.access_token);
+  const jar = await cookies();
+  const secret = permCacheSecret();
+  const emailStepUp = await readMfaEmailStepUp(jar.get(MFA_EMAIL_COOKIE)?.value, secret, userId, sessionId);
+  const passkeyStepUp = await readMfaPasskeyStepUp(jar.get(MFA_PASSKEY_COOKIE)?.value, secret, userId, sessionId);
+  const trustedDevice =
+    passkeyStepUp || emailStepUp || aal?.currentLevel === "aal2"
+      ? false
+      : await verifyTrustedDeviceCookie(jar.get(TRUSTED_DEVICE_COOKIE)?.value, userId, secret);
+  const decision = decideMfaGate({
+    aalKnown: Boolean(aal),
+    currentLevel: aal?.currentLevel,
+    nextLevel: aal?.nextLevel,
+    emailEnrolled: authUser.user?.app_metadata?.email_mfa === true,
+    emailStepUp,
+    passkeyEnrolled: authUser.user?.app_metadata?.passkey_mfa === true,
+    passkeyStepUp,
+    trustedDevice,
+    roleRequiresMfa: TWO_FA_REQUIRED_ROLES.has(role),
+  });
+  if (decision === "allow") return null;
+  if (decision === "enroll") {
+    return NextResponse.redirect(new URL("/account/security", mcpIssuer()));
+  }
+  const twoFa = new URL("/2fa", mcpIssuer());
+  twoFa.searchParams.set("next", returnPath);
+  return NextResponse.redirect(twoFa);
 }
 
 export async function POST(req: NextRequest) {
@@ -185,6 +241,16 @@ export async function POST(req: NextRequest) {
     );
     clearCsrfCookie(res);
     return res;
+  }
+
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(query)) {
+    if (typeof v === "string" && v) qs.set(k, v);
+  }
+  const mfaGate = await requireStaffMfaForMcp(supabase, user.id, staff.role, `/api/mcp/oauth/authorize?${qs}`);
+  if (mfaGate) {
+    clearCsrfCookie(mfaGate);
+    return withSecurityHeaders(mfaGate);
   }
 
   const result = await processAuthorizeConsentDecision({

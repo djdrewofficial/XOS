@@ -1,3 +1,4 @@
+import { companyLocalDate, DEFAULT_COMPANY_TZ } from "@/lib/companyTimezone";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
 import { requireModule } from "@/lib/auth";
@@ -31,7 +32,8 @@ export default async function PayrollPage({ searchParams }: { searchParams: Prom
   const { data: settings } = await supabase.from("payroll_settings").select("*").eq("id", true).maybeSingle();
   const frequency = (settings?.frequency as string) ?? "biweekly";
   const anchor = settings?.anchor_payday as string | null;
-  const today = new Date().toISOString().slice(0, 10);
+  const { data: csTz } = await supabase.from("company_settings").select("timezone").eq("id", true).maybeSingle();
+  const today = companyLocalDate((csTz?.timezone as string) || DEFAULT_COMPANY_TZ);
   const period = anchor ? payPeriodFor(anchor, frequency, periodParam ?? today) : null;
 
   // ---- settings panel (always shown) ----

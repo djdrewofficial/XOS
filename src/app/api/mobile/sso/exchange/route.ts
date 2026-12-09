@@ -85,6 +85,20 @@ export async function POST(req: Request) {
     return json({ error: "That account isn't an XOS staff login." }, 403);
   }
 
+  // The web gate already required MFA before issuing this code. Stamp the new
+  // Supabase session so /api/mobile/* staff endpoints accept it (00256).
+  const { sessionIdFromAccessToken } = await import("@/lib/mfaStepUpCookie");
+  const { recordStaffMfaSession } = await import("@/lib/staffMfaSession");
+  const sid = sessionIdFromAccessToken(session.access_token);
+  if (sid) {
+    await recordStaffMfaSession({
+      userId: me.userId,
+      sessionId: sid,
+      method: "sso",
+      admin,
+    });
+  }
+
   return json({
     access_token: session.access_token,
     refresh_token: session.refresh_token,

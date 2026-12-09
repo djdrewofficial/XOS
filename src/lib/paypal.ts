@@ -1,4 +1,5 @@
 import { Client, Environment, OrdersController, CheckoutPaymentIntent } from "@paypal/paypal-server-sdk";
+import { fetchWithTimeout } from "@/lib/fetchTimeout";
 
 /* ============ PayPal (Orders v2) ============
    Clients pay a retainer/balance from the public /pay/[token] page. We create
@@ -120,6 +121,8 @@ export type CaptureResult = {
   completed: boolean;
   captureId: string | null;
   amount: number | null;
+  currencyCode: string | null;
+  customId: string | null;
   payerEmail: string | null;
   payerName: string | null;
 };
@@ -133,7 +136,8 @@ export async function capturePaypalOrder(
   try {
     const orders = new OrdersController(c);
     const { result } = await orders.captureOrder({ id: orderId, prefer: "return=representation" });
-    const cap = result.purchaseUnits?.[0]?.payments?.captures?.[0];
+    const unit = result.purchaseUnits?.[0];
+    const cap = unit?.payments?.captures?.[0];
     const name = result.payer?.name;
     return {
       ok: true,
@@ -141,12 +145,14 @@ export async function capturePaypalOrder(
         completed: result.status === "COMPLETED" && cap?.status === "COMPLETED",
         captureId: cap?.id ?? null,
         amount: cap?.amount?.value ? Number(cap.amount.value) : null,
+        currencyCode: cap?.amount?.currencyCode ?? null,
+        customId: (unit as { customId?: string } | undefined)?.customId ?? null,
         payerEmail: result.payer?.emailAddress ?? null,
         payerName: name ? `${name.givenName ?? ""} ${name.surname ?? ""}`.trim() || null : null,
       },
     };
   } catch (err) {
-    return { ok: false, error: String(err).slice(0, 300) };
+    return { ok: false, error: "PayPal capture failed" };
   }
 }
 
@@ -155,7 +161,7 @@ async function accessToken(): Promise<string | null> {
   const id = process.env.PAYPAL_CLIENT_ID;
   const secret = process.env.PAYPAL_CLIENT_SECRET;
   if (!id || !secret) return null;
-  const res = await fetch(`${apiBase()}/v1/oauth2/token`, {
+  const res = await fetchWithTimeout(`${apiBase()}/v1/oauth2/token`, {
     method: "POST",
     headers: {
       Authorization: "Basic " + Buffer.from(`${id}:${secret}`).toString("base64"),
@@ -181,7 +187,7 @@ export async function verifyPaypalWebhook(
   const token = await accessToken();
   if (!token) return false;
   try {
-    const res = await fetch(`${apiBase()}/v1/notifications/verify-webhook-signature`, {
+    const res = await fetchWithTimeout(`${apiBase()}/v1/notifications/verify-webhook-signature`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({

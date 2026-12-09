@@ -14,6 +14,7 @@ import { isHighLevelConfigured, sendEmailViaHighLevel, recordXosEmailInComms } f
 import { isThreadingConfigured, threadOutboundEmailViaOAuth } from "@/lib/highlevelOAuth";
 import { sanitizeHrefAttributes } from "@/lib/mergeHref";
 import { enrichOutbound, decideDelivery, type EnrichDeps } from "@/lib/outboundEnrich";
+import { fetchWithTimeout } from "@/lib/fetchTimeout";
 
 /* ============ Mailgun config ============
    Set in .env.local:
@@ -77,7 +78,7 @@ async function mailgunSend(opts: {
   }
 
   try {
-    const res = await fetch(`${base}/v3/${domain}/messages`, {
+    const res = await fetchWithTimeout(`${base}/v3/${domain}/messages`, {
       method: "POST",
       headers: { Authorization: "Basic " + Buffer.from(`api:${apiKey}`).toString("base64") },
       body: form,
@@ -269,16 +270,18 @@ export async function processOutbox(
   const onlyIds = opts?.onlyIds;
   if (onlyIds && onlyIds.length === 0) return { sent: 0, failed: 0, skipped: null };
   const fromStatus = opts?.fromStatus ?? "queued";
+  // claim_email_outbox is service_role-only (00256); always claim through admin.
+  const claimClient = admin;
   const { data: queued, error: queueError } = onlyIds
     ? fromStatus === "sending"
-      ? await supabase.from("email_log").select("*").in("id", onlyIds).eq("status", "sending")
-      : await supabase
+      ? await claimClient.from("email_log").select("*").in("id", onlyIds).eq("status", "sending")
+      : await claimClient
         .from("email_log")
         .update({ status: "sending", claimed_at: new Date().toISOString() })
         .in("id", onlyIds)
         .eq("status", "queued")
         .select("*")
-    : await supabase.rpc("claim_email_outbox", { p_limit: 50 });
+    : await claimClient.rpc("claim_email_outbox", { p_limit: 50 });
 
   // A failed claim must NOT masquerade as an empty queue ("sent 0, healthy") —
   // surface it so the cron reports failure instead of silently sending nothing.
@@ -405,7 +408,7 @@ export async function processOutbox(
     }
 
     if (result.ok) {
-      await supabase
+      const { error: markSentErr } = await admin
         .from("email_log")
         .update({
           status: "sent",
@@ -414,7 +417,16 @@ export async function processOutbox(
           body_html: html, // persist the enriched body — the log shows what was actually sent
           error: null,
         })
-        .eq("id", msg.id);
+        .eq("id", msg.id)
+        .eq("status", "sending");
+      if (markSentErr) {
+        // Provider already accepted the message — leave status=sending so the
+        // stale reclaim path retries the mark, not a second send. Count as failed
+        // so cron monitors notice.
+        console.error("processOutbox: mark sent failed for", msg.id, markSentErr.message);
+        failed++;
+        continue;
+      }
       sent++;
 
       // Best-effort: thread a copy of the Mailgun-delivered email into the

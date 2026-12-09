@@ -245,8 +245,8 @@ export function buildScheduleSendPreview(opts: {
     const phone = emp.phone?.trim() || null;
     const phoneStopped = opts.phoneOptedOutIds?.has(emp.id) ?? false;
 
-    let willEmail = !!email;
-    let willSms = !!phone && !phoneStopped;
+    const willEmail = !!email;
+    const willSms = !!phone && !phoneStopped;
     let skipReason: string | null = null;
 
     if (!willEmail && !willSms) {
