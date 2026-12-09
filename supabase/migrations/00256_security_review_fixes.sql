@@ -11,6 +11,38 @@
 -- permissive staff check (xos_is_staff()), never paired with `using (true)`.
 
 -- ---------------------------------------------------------------------------
+-- Preflight. Prod function bodies have drifted ahead of the repo before
+-- (00195, 00199, 00237). These functions are replaced wholesale below, so a
+-- body that is neither the repo version (00001–00254) nor this migration's
+-- version would be silently overwritten. Stop instead; compare
+-- pg_get_functiondef() with the repo and fold the prod-only change in first.
+-- ---------------------------------------------------------------------------
+do $$
+declare
+  r record;
+  v_md5 text;
+begin
+  for r in
+    select * from (values
+      ('public.run_payment_reminders()',            'bb0a05c00717eb321e909722e7119ad6', 'd13a1d5b424a4a55a9d333c31d4cb47e'),
+      ('public.xos_effective_hourly_rate(uuid)',    '5f8c46799ab51d6175539aa578b6a64a', '04cc03e31bec1eb3540200c19f372c74'),
+      ('public.xos_employees_field_guard()',        '9e7e020cc1a92bf018c52b2427d3ac17', '741cb56b16443432d6aff6735972057c'),
+      ('public.xos_punch_hours(uuid)',              '3d15473a5b0dd3e5fabef3afa431d19c', '8c198635461aacff9e5b22059d435459'),
+      ('public.xos_user_is_host(uuid,uuid)',        'ad0264fd9c725fd9132a6557fb57d873', 'dcc9d05accf7eeab95d4871a9dda4b9e')
+    ) as t(fn, before_md5, after_md5)
+  loop
+    select md5(regexp_replace(btrim(p.prosrc), '\s+', ' ', 'g')) into v_md5
+    from pg_proc p where p.oid = to_regprocedure(r.fn);
+    if v_md5 is null then
+      raise exception '00256 preflight: % is missing', r.fn;
+    end if;
+    if v_md5 not in (r.before_md5, r.after_md5) then
+      raise exception '00256 preflight: % differs from the repo (md5 %). Reconcile before applying.', r.fn, v_md5;
+    end if;
+  end loop;
+end $$;
+
+-- ---------------------------------------------------------------------------
 -- 0. Helper: is the caller a master admin?
 --    An employee row with permission_tier = 'master_admin', or a staff account
 --    with no employee row at all (the owner/break-glass login — the same
