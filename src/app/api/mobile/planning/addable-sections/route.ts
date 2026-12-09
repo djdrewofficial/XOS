@@ -28,7 +28,7 @@ export async function GET(req: Request) {
   if (role !== "staff" && role !== "host") return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   if (role === "staff") {
     const { enforceStaffModuleForEventRole } = await import("@/lib/mobileStaffEventGate");
-    const denied = await enforceStaffModuleForEventRole(rls, token, role, "events", "edit");
+    const denied = await enforceStaffModuleForEventRole(rls, token, role, "events", "view");
     if (denied) return denied;
   }
 

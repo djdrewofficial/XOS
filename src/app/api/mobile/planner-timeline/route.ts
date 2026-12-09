@@ -15,7 +15,7 @@ import { viewerBlocks } from "@/lib/ugcModerationServer";
 const SOURCE = "planner_timeline";
 const MAX = 25 * 1024 * 1024;
 
-async function authedSession(token: string, eventId: string) {
+async function authedSession(token: string, eventId: string, need: "view" | "edit") {
   const rls = createClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
@@ -30,7 +30,7 @@ async function authedSession(token: string, eventId: string) {
   if (!role) return null;
   if (role === "staff") {
     const { enforceStaffModuleForEventRole } = await import("@/lib/mobileStaffEventGate");
-    const denied = await enforceStaffModuleForEventRole(rls, token, role, "events", "edit");
+    const denied = await enforceStaffModuleForEventRole(rls, token, role, "events", need);
     if (denied) return null;
   }
   return { role, userId: uid, rls, token };
@@ -42,7 +42,7 @@ export async function GET(req: Request) {
   const eventId = new URL(req.url).searchParams.get("eventId") ?? "";
   if (!eventId) return NextResponse.json({ error: "Missing event." }, { status: 400 });
 
-  const session = await authedSession(token, eventId);
+  const session = await authedSession(token, eventId, "view");
   if (!session || (session.role !== "staff" && session.role !== "host")) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
@@ -90,7 +90,7 @@ export async function POST(req: Request) {
   if (!file || file.size === 0) return NextResponse.json({ error: "No file" }, { status: 400 });
   if (file.size > MAX) return NextResponse.json({ error: "File too large (max 25MB)" }, { status: 413 });
 
-  const session = await authedSession(token, eventId);
+  const session = await authedSession(token, eventId, "edit");
   if (!session || (session.role !== "staff" && session.role !== "host")) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
