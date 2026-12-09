@@ -455,7 +455,11 @@ as $$
             public.xos_sees_all_events()
             or exists (select 1 from event_staff es
                        where es.id = p_event_staff_id
-                         and es.employee_id = public.xos_current_employee_id())));
+                         and es.employee_id in (
+                           select e.id from employees e where e.auth_user_id = auth.uid()
+                           union all
+                           select a.employee_id from accounts a
+                           where a.auth_user_id = auth.uid() and a.account_type = 'staff'))));
 $$;
 revoke all on function public.xos_time_pay_visible(uuid) from public, anon;
 grant execute on function public.xos_time_pay_visible(uuid) to authenticated, service_role;

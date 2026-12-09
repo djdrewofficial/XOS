@@ -164,4 +164,112 @@ describe("00256 security review fixes", { timeout: 120_000 }, () => {
     );
     assert.ok(err);
   });
+
+  describe("legitimate access survives", () => {
+    const djB = "66666666-6666-4666-8666-666666666666";
+    const empDjB = "abababab-abab-4bab-8bab-abababababab";
+    const esField = "f1f1f1f1-f1f1-4f1f-8f1f-f1f1f1f1f1f1";
+    const esDjB = "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2";
+    const coupleToken = "ExponentPushToken[couplecouplecouplecc]";
+
+    before(async () => {
+      // DJ B is linked through accounts.employee_id only (employees.auth_user_id unset).
+      await db.exec(`
+        insert into auth.users (id, email) values
+          ('${djB}', 'djb@example.com')
+        on conflict (id) do nothing;
+        insert into employees (id, first_name, last_name, permission_tier, is_active, hourly_rate)
+          values ('${empDjB}', 'DJ', 'B', 'employee', true, 40)
+          on conflict (id) do nothing;
+        insert into accounts (auth_user_id, account_type, client_id, employee_id) values
+          ('${djB}', 'staff', null, '${empDjB}')
+        on conflict (auth_user_id) do nothing;
+        insert into event_staff (id, event_id, employee_id) values
+          ('${esField}', '${eventId}', '${empField}'),
+          ('${esDjB}', '${eventId}', '${empDjB}')
+        on conflict (id) do nothing;
+      `);
+    });
+
+    it("staff device rows take the employee's tier, not the caller's claim", async () => {
+      await asUser(db, field, async () => {
+        await db.query(
+          `insert into device_tokens (auth_user_id, expo_push_token, employee_id, effective_tier)
+           values ($1, 'ExponentPushToken[fieldfieldfieldfield]', $2, 'master_admin')`,
+          [field, empSales],
+        );
+      });
+      const rows = await asServiceRole(db, async () =>
+        (await db.query(`select employee_id, effective_tier from device_tokens where expo_push_token = 'ExponentPushToken[fieldfieldfieldfield]'`)).rows,
+      );
+      assert.deepEqual(rows, [{ employee_id: empField, effective_tier: "employee" }]);
+    });
+
+    it("couple registers an app push token through the RPC", async () => {
+      const err = await asUser(db, couple, () =>
+        errorOf(() => db.query(`select xos_register_app_push_token($1, 'ios', 'phone')`, [coupleToken])),
+      );
+      assert.equal(err, null);
+    });
+
+    it("couple can still select * on their own event", async () => {
+      const rows = await asUser(db, couple, async () => (await db.query(`select * from events where id = $1`, [eventId])).rows);
+      assert.equal(rows.length, 1);
+    });
+
+    it("DJ linked only through accounts.employee_id sees their own pay, not a colleague's", async () => {
+      const [own, other] = await asUser(db, djB, async () => {
+        const a = await db.query(`select xos_time_pay_visible($1) as v`, [esDjB]);
+        const b = await db.query(`select xos_time_pay_visible($1) as v`, [esField]);
+        return [(a.rows[0] as { v: boolean }).v, (b.rows[0] as { v: boolean }).v];
+      });
+      assert.equal(own, true);
+      assert.equal(other, false);
+      const rate = await asUser(db, djB, async () =>
+        (await db.query(`select xos_effective_hourly_rate($1) as r`, [esDjB])).rows[0] as { r: string | null },
+      );
+      assert.equal(Number(rate.r), 40);
+    });
+
+    it("office staff can record a punch and edit time clock settings", async () => {
+      const err = await asUser(db, sales, () =>
+        errorOf(async () => {
+          await db.query(
+            `insert into time_punches (event_staff_id, employee_id, event_id, punch_type, punched_at, source)
+             values ($1, $2, $3, 'in', now(), 'admin')`,
+            [esField, empField, eventId],
+          );
+          await db.exec(`update time_clock_settings set geofence_radius_m = 600`);
+        }),
+      );
+      assert.equal(err, null);
+    });
+
+    it("field staff read time clock settings but cannot change them", async () => {
+      const rows = await asUser(db, field, async () => (await db.query(`select enabled from time_clock_settings`)).rows);
+      assert.equal(rows.length, 1);
+      const updated = await asUser(db, field, async () =>
+        (await db.query(`update time_clock_settings set geofence_radius_m = 1 returning id`)).rows,
+      );
+      assert.equal(updated.length, 0);
+    });
+
+    it("office staff can still edit a DJ's contact details", async () => {
+      const err = await asUser(db, sales, () =>
+        errorOf(() => db.exec(`update employees set phone = '555-0100' where id = '${empField}'`)),
+      );
+      assert.equal(err, null);
+    });
+
+    it("master writes role permissions; salesperson cannot", async () => {
+      const m = await asUser(db, master, async () =>
+        (await db.query(`update role_permissions set access = access where role = 'employee' returning role`)).rows.length,
+      );
+      assert.ok(m > 0);
+      const n = await asUser(db, sales, async () =>
+        (await db.query(`update role_permissions set access = access where role = 'employee' returning role`)).rows.length,
+      );
+      assert.equal(n, 0);
+    });
+  });
 });
