@@ -144,7 +144,7 @@ export type ScheduledRecipient = {
   detail: string | null;
 };
 
-export type ScheduledCommState = "upcoming" | "due" | "sent" | "skipped" | "marked_sent" | "not_sent";
+export type ScheduledCommState = "upcoming" | "due" | "sent" | "skipped" | "marked_sent" | "overdue";
 
 export type ScheduledCommItem = {
   key: string;
@@ -446,7 +446,9 @@ function stateOf(
   if (run?.status === "sent") return "sent";
   if (run?.status === "skipped") return "skipped";
   if (run?.status === "marked_sent") return "marked_sent";
-  if (targetDate < today) return "not_sent";
+  // Past the send day with no sent/skipped/marked run — the scheduler never
+  // claimed it (or left it pending). Show as overdue; staff can Mark as sent.
+  if (targetDate < today) return "overdue";
   if (targetDate === today && normalizeTime(sendTime) <= nowTime) return "due";
   return "upcoming";
 }
@@ -457,7 +459,7 @@ const STATE_LABELS: Record<ScheduledCommState, string> = {
   sent: "Sent",
   skipped: "Skipped",
   marked_sent: "Marked sent",
-  not_sent: "Not sent",
+  overdue: "Overdue",
 };
 
 function templateName(template: ScheduleTemplate): string {
@@ -494,6 +496,13 @@ function itemFrom(
     const who = run?.actedByName ? ` by ${run.actedByName}` : "";
     auditLines.push(`Marked sent${who}${when ? ` · ${when}` : ""}`);
   }
+  if (state === "overdue") {
+    auditLines.push(
+      run?.status === "pending"
+        ? "Send window passed while still pending — not marked sent"
+        : "Send window passed with no send recorded",
+    );
+  }
   if (edited) {
     const when = formatStamp(run?.editedAt ?? null, timeZone);
     const who = run?.editedByName ? ` by ${run.editedByName}` : "";
@@ -515,7 +524,7 @@ function itemFrom(
     section: targetDate >= today ? "upcoming" : "recent",
     edited,
     auditLines,
-    pauseNote: state === "sent" || state === "skipped" || state === "marked_sent" || state === "not_sent" ? null : pauseNote(template, commsPaused),
+    pauseNote: state === "sent" || state === "skipped" || state === "marked_sent" || state === "overdue" ? null : pauseNote(template, commsPaused),
     subject: run?.overrideSubject ?? template.subject,
     bodyHtml: run?.overrideBodyHtml ?? template.bodyHtml,
     isRawHtml: run?.overrideIsRawHtml ?? template.isRawHtml,

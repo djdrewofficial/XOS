@@ -2,7 +2,6 @@ import { redirect } from "next/navigation";
 import Sidebar from "@/components/Sidebar";
 import TopBar from "@/components/TopBar";
 import AutoCompleteControl from "@/components/AutoCompleteControl";
-import AssistantBubble from "@/components/AssistantBubble";
 import ImpersonationBanner from "@/components/ImpersonationBanner";
 import { MobileNavProvider } from "@/components/MobileNav";
 import { createClient } from "@/lib/supabase/server";
@@ -55,12 +54,14 @@ export default async function AppLayout({
                 actorLabel={impersonation.actorLabel}
               />
             )}
-            <TopBar can={me?.can} fieldStaff={!!me?.fieldStaff} />
+            <TopBar
+              can={me?.can}
+              fieldStaff={!!me?.fieldStaff}
+              showAssistant={me?.accountType === "staff" && me.role === "master_admin" && !impersonation}
+            />
           </div>
           <main className="min-w-0 flex-1 p-4 md:p-6 print:p-0">{children}</main>
         </div>
-        {/* Assistant — Master Admin only while it's in training; hide during login-as */}
-        {me?.accountType === "staff" && me.role === "master_admin" && !impersonation && <AssistantBubble />}
       </MobileNavProvider>
     </div>
   );

@@ -144,19 +144,32 @@ const SOURCE_LABELS: Record<CommsSourceKind, string> = {
   other: "XOS email",
 };
 
-export function stripHtmlForComms(html: string): string {
-  return html
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/(p|div|tr|li|h[1-6])>/gi, "\n")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
+/** Decode common HTML entities after tags are stripped. Order: &amp; first so
+    double-escaped forms like &amp;middot; still resolve. */
+export function decodeBasicEntities(text: string): string {
+  return text
+    .replace(/&amp;/gi, "&")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&middot;/gi, "·")
+    .replace(/&#0*183;/g, "·")
+    .replace(/&#x0*[bB]7;/g, "·")
+    .replace(/&bull;/gi, "•")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
     .replace(/&#39;/g, "'")
-    .replace(/&quot;/g, '"')
+    .replace(/&apos;/gi, "'")
+    .replace(/&quot;/gi, '"');
+}
+
+export function stripHtmlForComms(html: string): string {
+  return decodeBasicEntities(
+    html
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<\/(p|div|tr|li|h[1-6])>/gi, "\n")
+      .replace(/<[^>]+>/g, " "),
+  )
     .replace(/[ \t]+/g, " ")
     .replace(/\n{3,}/g, "\n\n")
     .trim();

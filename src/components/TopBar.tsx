@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import type { IconDefinition } from "@fortawesome/fontawesome-svg-core";
 import NotificationBell from "@/components/NotificationBell";
+import AssistantBubble from "@/components/AssistantBubble";
 import { useMobileNav } from "@/components/MobileNav";
 import AddEventModal from "@/components/AddEventModal";
 import { canAddEvent, canUseGlobalSearch } from "@/lib/employeeHub";
@@ -42,9 +43,12 @@ const TYPE_COLORS: Record<string, string> = {
 export default function TopBar({
   can,
   fieldStaff = false,
+  showAssistant = false,
 }: {
   can?: Record<string, Access>;
   fieldStaff?: boolean;
+  /** Master-admin XOS Assistant — icon in the top bar (not a floating button). */
+  showAssistant?: boolean;
 }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -208,6 +212,12 @@ export default function TopBar({
 
       <nav className="ml-auto flex items-center gap-1">
         <NotificationBell />
+        {showAssistant && (
+          <>
+            <span className="mx-1 h-5 w-px bg-zinc-200 dark:bg-white/10" />
+            <AssistantBubble />
+          </>
+        )}
         <span className="mx-1 h-5 w-px bg-zinc-200 dark:bg-white/10" />
         {showAddEvent && (
           <AddEventModal className="group relative flex size-9 items-center justify-center rounded-lg text-zinc-500 transition-all hover:bg-black/[0.05] hover:text-brand dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-brand-lighter sm:flex">

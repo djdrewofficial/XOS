@@ -339,11 +339,12 @@ describe("the comms list", () => {
     assert.match(item.auditLines[0], /Edited for this event by Drew/);
   });
 
-  it("labels a past day with no run as not sent, and still allows mark-as-sent", () => {
+  it("labels a past day with no run as overdue, and still allows mark-as-sent", () => {
     const [item] = list({ templates: [template({ scheduleDays: 40 })] });
     assert.equal(item.targetDate, "2026-10-26");
     assert.equal(item.section, "recent");
-    assert.equal(item.state, "not_sent");
+    assert.equal(item.state, "overdue");
+    assert.equal(item.stateLabel, "Overdue");
     assert.equal(item.canMarkSent, true);
     assert.equal(item.canSkip, false);
     assert.equal(item.canEdit, false);

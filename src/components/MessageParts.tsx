@@ -110,7 +110,15 @@ export function MessageBubble({ m }: { m: MsgRow }) {
             {meta.subject}
           </div>
         )}
-        {m.body && <div className="whitespace-pre-wrap break-words">{m.body}</div>}
+        {m.body && (
+          <div className="whitespace-pre-wrap break-words">
+            {m.body
+              .replace(/&middot;/gi, "·")
+              .replace(/&#0*183;/g, "·")
+              .replace(/&#x0*[bB]7;/g, "·")
+              .replace(/&nbsp;/gi, " ")}
+          </div>
+        )}
         <AttachmentList urls={attachmentUrls(m.meta)} out={out} />
         {!m.body && isText && attachmentUrls(m.meta).length === 0 && (
           <div className="italic opacity-70">(no content)</div>

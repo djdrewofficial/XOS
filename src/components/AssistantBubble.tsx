@@ -11,6 +11,7 @@ const GREETING: Msg = {
   content: "Hi! I'm your XOS assistant. Ask me anything about the system or how we do things. (I'm in training — the more you add to the Knowledge Base, the sharper I get.)",
 };
 
+/** XOS Assistant chat. Lives in the top bar as an icon; panel drops below when open. */
 export default function AssistantBubble() {
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<Msg[]>([GREETING]);
@@ -18,10 +19,27 @@ export default function AssistantBubble() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
   }, [messages, busy]);
+
+  useEffect(() => {
+    if (!open) return;
+    function onDown(e: MouseEvent) {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
+    }
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") setOpen(false);
+    }
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
 
   async function send() {
     const text = input.trim();
@@ -48,15 +66,35 @@ export default function AssistantBubble() {
   }
 
   return (
-    <div className="fixed bottom-5 right-5 z-[60] print:hidden">
+    <div ref={rootRef} className="relative print:hidden">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-label={open ? "Close assistant" : "Open assistant"}
+        aria-expanded={open}
+        className={`group relative flex size-9 items-center justify-center rounded-lg transition-all ${
+          open
+            ? "bg-gradient-to-r from-brand to-brand-light text-white shadow-lg shadow-brand/40"
+            : "text-zinc-500 hover:bg-black/[0.05] hover:text-brand dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-brand-lighter"
+        }`}
+      >
+        <FontAwesomeIcon icon={open ? faXmark : faRobot} className="text-[15px]" />
+        {!open && (
+          <span className="pointer-events-none absolute top-full mt-2 hidden whitespace-nowrap rounded-md bg-zinc-900 px-2.5 py-1 text-xs font-semibold text-white shadow-lg group-hover:block dark:bg-white dark:text-zinc-900">
+            Assistant
+            <span className="absolute -top-1 left-1/2 size-2 -translate-x-1/2 rotate-45 bg-zinc-900 dark:bg-white" />
+          </span>
+        )}
+      </button>
+
       {open && (
-        <div className="mb-3 flex h-[32rem] max-h-[78vh] w-[22rem] max-w-[calc(100vw-2.5rem)] flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-white/[0.08] dark:bg-zinc-950">
+        <div className="absolute right-0 top-full z-[60] mt-2 flex h-[32rem] max-h-[min(78vh,calc(100dvh-5rem))] w-[22rem] max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-white/[0.08] dark:bg-zinc-950">
           <div className="flex items-center justify-between bg-gradient-to-r from-brand to-brand-light px-4 py-3 text-white">
             <span className="flex items-center gap-2 font-semibold">
               <FontAwesomeIcon icon={faRobot} /> XOS Assistant
               <span className="rounded bg-white/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide">beta</span>
             </span>
-            <button onClick={() => setOpen(false)} className="rounded p-1 hover:bg-white/20" aria-label="Close">
+            <button type="button" onClick={() => setOpen(false)} className="rounded p-1 hover:bg-white/20" aria-label="Close">
               <FontAwesomeIcon icon={faXmark} />
             </button>
           </div>
@@ -88,26 +126,29 @@ export default function AssistantBubble() {
               <textarea
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    send();
+                  }
+                }}
                 rows={1}
                 placeholder="Ask the assistant…"
                 className="input max-h-28 flex-1 resize-none py-2 text-sm"
               />
-              <button onClick={send} disabled={busy || !input.trim()} className="btn-primary px-3 py-2 text-sm disabled:opacity-40" aria-label="Send">
+              <button
+                type="button"
+                onClick={send}
+                disabled={busy || !input.trim()}
+                className="btn-primary px-3 py-2 text-sm disabled:opacity-40"
+                aria-label="Send"
+              >
                 <FontAwesomeIcon icon={faPaperPlane} />
               </button>
             </div>
           </div>
         </div>
       )}
-
-      <button
-        onClick={() => setOpen((o) => !o)}
-        className="flex h-14 w-14 items-center justify-center rounded-full bg-gradient-to-br from-brand to-brand-light text-xl text-white shadow-xl shadow-brand/40 transition-transform hover:scale-105"
-        aria-label="Open assistant"
-      >
-        <FontAwesomeIcon icon={open ? faXmark : faRobot} />
-      </button>
     </div>
   );
 }
