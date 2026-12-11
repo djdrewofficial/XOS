@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Electron scanner is a self-contained package with its own lint/build.
+    "apps/library-scanner/**",
   ]),
 ]);
 

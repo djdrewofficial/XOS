@@ -30,5 +30,12 @@
     ".next/dev/types/**/*.ts",
     "**/*.mts"
   ],
-  "exclude": ["node_modules", "**/*.test.ts"]
+  "exclude": [
+    "node_modules",
+    "**/*.test.ts",
+    "apps/library-scanner/src",
+    "apps/library-scanner/dist",
+    "apps/library-scanner/out",
+    "apps/library-scanner/release"
+  ]
 }

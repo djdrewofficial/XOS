@@ -46,3 +46,9 @@ next-env.d.ts
 
 # DB snapshots (pre-migration backups) — never commit data dumps
 /backups
+
+# Electron library scanner build artifacts (source + shared stay tracked)
+/apps/library-scanner/node_modules
+/apps/library-scanner/dist
+/apps/library-scanner/out
+/apps/library-scanner/release
