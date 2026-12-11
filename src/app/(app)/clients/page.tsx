@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
 import Tabs from "@/components/Tabs";
+import { displayPhone } from "@/lib/phone";
 
 export const dynamic = "force-dynamic";
 
@@ -99,7 +100,7 @@ export default async function ClientsPage({ searchParams }: { searchParams: Prom
                   {c.first_name} {c.last_name}
                   {c.organization && <span className="ml-1.5 text-xs text-zinc-400">· {c.organization}</span>}
                 </span>
-                <span className="truncate text-zinc-600 dark:text-zinc-400">{c.cell_phone || "—"}</span>
+                <span className="truncate text-zinc-600 dark:text-zinc-400">{displayPhone(c.cell_phone) || "—"}</span>
                 <span className="text-zinc-600 dark:text-zinc-400">{l ? fmtDate(l) : "—"}</span>
               </Link>
             </li>

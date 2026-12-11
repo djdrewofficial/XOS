@@ -2,6 +2,8 @@
 // Pure data + click decisions so both surfaces stay identical and the tests can
 // run under node:test (no DOM).
 
+import { displayPhone } from "@/lib/phone";
+
 export type CalDetailedEvent = {
   id: string;
   name: string | null;
@@ -114,7 +116,7 @@ export function dayEventCardModel(e: CalDetailedEvent): DayEventCardModel {
   if (e.status?.name) rows.push({ label: "Status", value: e.status.name });
   if (e.name) rows.push({ label: "Event Name", value: e.name });
   if (e.event_type_name) rows.push({ label: "Type", value: e.event_type_name });
-  if (e.client?.cell_phone) rows.push({ label: "Cell Phone", value: e.client.cell_phone });
+  if (e.client?.cell_phone) rows.push({ label: "Cell Phone", value: displayPhone(e.client.cell_phone) || e.client.cell_phone });
   if (e.package_name) rows.push({ label: "Package", value: e.package_name });
   return {
     id: e.id,

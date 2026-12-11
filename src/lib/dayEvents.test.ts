@@ -110,7 +110,7 @@ describe("day event cards", () => {
     assert.equal(value("Status"), "Booked EV");
     assert.equal(value("Event Name"), "Stephanie & Davide's Wedding");
     assert.equal(value("Type"), "Wedding");
-    assert.equal(value("Cell Phone"), "305-555-0100");
+    assert.equal(value("Cell Phone"), "(305) 555-0100");
     assert.equal(value("Package"), "Toscana Xpress Package");
     assert.match(value("Start / End") ?? "", /–/);
     assert.deepEqual(card.addons, [{ name: "LED Dance Floor", quantity: 1 }]);

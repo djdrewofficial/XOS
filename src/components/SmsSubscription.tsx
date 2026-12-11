@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useTransition } from "react";
+import { displayPhone } from "@/lib/phone";
 
 type Result = { ok: boolean; error?: string };
 
@@ -90,7 +91,7 @@ export default function SmsSubscription({
             <span className="font-semibold text-zinc-700 dark:text-zinc-200">
               {optedOut ? "Unsubscribed" : "Subscribed"}
             </span>
-            <span className="text-zinc-500 dark:text-zinc-400">· {status.phone}</span>
+            <span className="text-zinc-500 dark:text-zinc-400">· {displayPhone(status.phone)}</span>
           </div>
 
           {optedOut && (when || via) && (

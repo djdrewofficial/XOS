@@ -86,7 +86,11 @@ export default async function EventsPage({ searchParams }: { searchParams: Promi
 
   // XEvent-ish row; the field-staff view simply lacks the money columns
   const rows: GridRow[] = ((events ?? []) as unknown as (XEvent & { event_number?: number | null; inquiry_source?: unknown })[]).map((e) => {
-    const client = e.client as unknown as { first_name: string; last_name: string; cell_phone: string | null; email: string | null } | null;
+    // PostgREST may type many-to-one embeds as arrays; unwrap so cell_phone is readable.
+    const clientRaw = e.client as unknown;
+    const client = (
+      Array.isArray(clientRaw) ? clientRaw[0] ?? null : clientRaw
+    ) as { first_name: string; last_name: string; cell_phone: string | null; email: string | null } | null;
     const status = e.status as unknown as { name: string; color: string; text_color: string } | null;
     const pkg = e.package as unknown as { name: string; default_price: number } | null;
     const venue = e.venue as unknown as { name: string; city: string | null; state: string | null; setup_fee: number } | null;
