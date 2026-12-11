@@ -104,6 +104,8 @@ import { moduleAccess, getMe } from "@/lib/auth";
 import { helperAllowed } from "@/lib/helperAccess";
 import type { ConvRow } from "@/components/InboxShell";
 import SigningChecklist from "@/components/SigningChecklist";
+import StageTracker from "@/components/workflows/StageTracker";
+import NextStepCard from "@/components/workflows/NextStepCard";
 import CopyProposalLink from "@/components/CopyProposalLink";
 import CopyPaymentLink from "@/components/CopyPaymentLink";
 import { resolveRequiredFields, getMissingSigningFields, eventFinancialsHidden } from "@/lib/signingRequirements";
@@ -116,6 +118,8 @@ import { resolveUserNames } from "@/lib/planning";
 import { loadsOnTab } from "@/lib/eventTabData";
 import { visibleInviteStatus } from "@/lib/eventAccess";
 import { isMissingRelation, loadJoinLinks } from "@/lib/eventAccessServer";
+import { loadWorkflowBundleForEvent } from "@/lib/workflows/loadForEvent";
+import { stageTrackerStates, todayYmdInTz } from "@/lib/workflows";
 import FieldStaffEventPage from "./FieldStaffEventPage";
 
 export const dynamic = "force-dynamic";
@@ -945,6 +949,41 @@ export default async function EventDetailPage({
     scheduleCount: (schedule ?? []).length,
     financialsHidden,
   });
+
+  // Workflows (Phase 2): behind company_settings.workflows_enabled. Soft-fails if
+  // migrations are not applied yet — page keeps today's SigningChecklist gate.
+  const equipmentRows = eventEquipment ?? [];
+  const rosRes = await supabase
+    .from("run_of_show_jobs")
+    .select("id, status")
+    .eq("event_id", id)
+    .eq("status", "done")
+    .limit(1)
+    .maybeSingle();
+  const workflowBundle = await loadWorkflowBundleForEvent(supabase, {
+    event: event as never,
+    staff: (staff ?? []).map((s) => ({
+      notified_at: (s as { notified_at?: string | null }).notified_at ?? null,
+      confirmed_at: (s as { confirmed_at?: string | null }).confirmed_at ?? null,
+      start_time: (s as { start_time?: string | null }).start_time ?? null,
+      end_time: (s as { end_time?: string | null }).end_time ?? null,
+      timesheet_status: (s as { timesheet_status?: string | null }).timesheet_status ?? null,
+    })),
+    paymentsApprovedTotal: paid,
+    balanceDue: balance,
+    hasSignedDocument: (eventDocs ?? []).some((d) => !!(d as { signed_at?: string | null }).signed_at),
+    hasRunOfShow: !rosRes.error && !!rosRes.data,
+    equipmentCount: equipmentRows.length,
+    packedEquipmentCount: equipmentRows.filter((e) => !!(e as { packed?: boolean }).packed).length,
+    plannerStarted: plannerMode !== "none",
+    plannerComplete: plannerMode === "xos" && (planningSeeded || (plannerSectionCount > 0 && plannerSongCount > 0)),
+  });
+  const workflowView = workflowBundle.view;
+  const workflowToday = todayYmdInTz("America/New_York");
+  const primaryHelperForStage =
+    workflowView?.primaryHelperId != null
+      ? (helpers ?? []).find((h) => h.id === workflowView.primaryHelperId) ?? null
+      : null;
 
   // booking-helper action summaries (shown in the confirm dialog before running)
   const emailTplMap = Object.fromEntries((emailTemplates ?? []).map((t) => [t.id, t.name]));
@@ -2878,10 +2917,50 @@ export default async function EventDetailPage({
 
       {demoMode && <DemoModeBanner className="mb-4" />}
 
-      {/* Quote-stage only: hide once booked (or lost). Lead / pending still get the warn banner. */}
-      {(event.status?.is_leads_group || event.status?.is_pending_group) && (
-        <SigningChecklist missing={missingSigning} />
+      {workflowBundle.enabled && workflowView?.currentStage && (
+        <>
+          <StageTracker
+            items={stageTrackerStates(workflowView.stages, workflowView.currentStage)}
+            notes={Object.fromEntries(
+              workflowView.stages
+                .filter((s) => s.is_active)
+                .map((s) => {
+                  if (s.id === workflowView.currentStage?.id) return [s.id, "Current"];
+                  return [s.id, ""];
+                }),
+            )}
+          />
+          <NextStepCard
+            eventId={id}
+            stage={workflowView.currentStage}
+            stageIndex={Math.max(0, workflowView.currentIndex)}
+            stageCount={workflowView.stages.filter((s) => s.is_active).length}
+            steps={workflowView.steps}
+            eventDate={event.event_date}
+            todayYmd={workflowToday}
+            headline={
+              workflowView.steps.find((s) => !s.done)?.step.name ??
+              `Continue ${workflowView.currentStage.name}`
+            }
+            subhead={
+              workflowView.workflow.description ??
+              `${workflowView.workflow.name} · ${workflowView.steps.filter((s) => !s.done).length} open step(s)`
+            }
+            primaryHelper={
+              primaryHelperForStage
+                ? {
+                    id: primaryHelperForStage.id as string,
+                    button_text: (primaryHelperForStage as { button_text?: string }).button_text ?? primaryHelperForStage.title,
+                    title: primaryHelperForStage.title as string,
+                  }
+                : null
+            }
+          />
+        </>
       )}
+
+      {/* Quote-stage only when workflows flag is off (Phase 0 gate). */}
+      {workflowBundle.showLegacyChecklist && <SigningChecklist missing={missingSigning} />}
 
       {schedSplit && (
         <ScheduleRebalance

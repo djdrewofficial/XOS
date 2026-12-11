@@ -139,6 +139,7 @@ const SECTIONS: { heading: string; items: Entry[] }[] = [
         items: [
           { href: "/settings/statuses", label: "Event Statuses", icon: faCircleHalfStroke, module: "settings" },
           { href: "/events?settings=1", label: "Event List Settings", icon: faListCheck, module: "settings" },
+          { href: "/settings/workflows", label: "Workflows", icon: faListCheck, module: "settings" },
           { href: "/settings/signing", label: "Event Type Workflows", icon: faListCheck, module: "settings" },
           { href: "/settings/journey", label: "Client Journey", icon: faRoute, module: "settings" },
           { href: "/settings/journeys", label: "Journey Types", icon: faRoute, module: "settings" },
