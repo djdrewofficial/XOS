@@ -77,28 +77,72 @@ export default async function FieldStaffEventPage({
       ? [{ id: event.client.id, role: null, is_primary: true, client: event.client }]
       : [];
 
+  // Read-only contacts for this assigned event (couple, planners, other roles).
+  // Field staff cannot edit clients — office actions use officeOnly().
   const clientTab = (
-    <div className="grid gap-5 lg:grid-cols-2">
-      {clientList.map((ec) => {
-        const c = ec.client;
-        if (!c) return null;
-        return (
-          <div key={ec.id} className="card p-5">
-            <h2 className="text-base font-bold text-zinc-900 dark:text-white">
-              {`${c.first_name} ${c.last_name}`.trim()}
-              {ec.is_primary && <span className="ml-2 chip bg-brand/10 text-brand dark:text-brand-lighter">Primary</span>}
-            </h2>
-            {ec.role && <p className="text-xs text-zinc-500">{ec.role}</p>}
-            <dl className="mt-3 space-y-1 text-sm">
-              {c.organization && <Row label="Organization">{c.organization}</Row>}
-              <Row label="Cell">{c.cell_phone ? <a href={tel(c.cell_phone)} className="text-brand hover:underline">{c.cell_phone}</a> : "—"}</Row>
-              <Row label="Email">{c.email ? <a href={`mailto:${c.email}`} className="text-brand hover:underline">{c.email}</a> : "—"}</Row>
-              {event.use_client_address && c.mailing_address && <Row label="Address">{c.mailing_address}</Row>}
-            </dl>
-          </div>
-        );
-      })}
-      {clientList.length === 0 && <p className="text-sm text-zinc-500">No client on this event.</p>}
+    <div className="space-y-4">
+      <p className="text-sm text-zinc-500">
+        Contacts for this event only. Phone and email are tappable. Read-only — ask the office to
+        change details.
+      </p>
+      <div className="grid gap-5 lg:grid-cols-2">
+        {clientList.map((ec) => {
+          const c = ec.client;
+          if (!c) return null;
+          const isPlanner = (ec.role ?? "").trim().toLowerCase() === "planner";
+          return (
+            <div key={ec.id} className="card p-5">
+              <h2 className="text-base font-bold text-zinc-900 dark:text-white">
+                {`${c.first_name} ${c.last_name}`.trim()}
+                {ec.is_primary && (
+                  <span className="ml-2 chip bg-brand/10 text-brand dark:text-brand-lighter">Primary</span>
+                )}
+              </h2>
+              {ec.role && (
+                <p
+                  className={`mt-0.5 text-xs font-semibold uppercase tracking-wide ${
+                    isPlanner ? "text-sky-700 dark:text-sky-300" : "text-zinc-500"
+                  }`}
+                >
+                  {ec.role}
+                </p>
+              )}
+              <dl className="mt-3 space-y-1 text-sm">
+                {c.organization && <Row label="Organization">{c.organization}</Row>}
+                <Row label="Cell">
+                  {c.cell_phone ? (
+                    <a href={tel(c.cell_phone)} className="text-brand hover:underline">
+                      {c.cell_phone}
+                    </a>
+                  ) : (
+                    "—"
+                  )}
+                </Row>
+                <Row label="Email">
+                  {c.email ? (
+                    <a href={`mailto:${c.email}`} className="text-brand hover:underline">
+                      {c.email}
+                    </a>
+                  ) : (
+                    "—"
+                  )}
+                </Row>
+                {event.use_client_address && c.mailing_address && (
+                  <Row label="Address">{c.mailing_address}</Row>
+                )}
+              </dl>
+            </div>
+          );
+        })}
+        {clientList.length === 0 && (
+          <p className="text-sm text-zinc-500">No contacts on this event.</p>
+        )}
+      </div>
+      <p className="text-xs text-zinc-400">
+        <Link href="/my/contacts" className="hover:underline">
+          All my event contacts →
+        </Link>
+      </p>
     </div>
   );
 
@@ -493,7 +537,7 @@ export default async function FieldStaffEventPage({
         active={activeTab}
         basePath={`/events/${id}`}
         tabs={[
-          { id: "client", label: "Client", badge: clientList.length, content: clientTab },
+          { id: "client", label: "Contacts", badge: clientList.length, content: clientTab },
           { id: "details", label: "Details", content: detailsTab },
           { id: "financials", label: "Inclusions", content: financialsTab },
           { id: "staff", label: "Staff", badge: staff.length, content: staffTab },

@@ -50,6 +50,7 @@ describe("employee hub nav", () => {
     const labels = items.map((i) => i.label);
     assert.ok(labels.includes("Home"));
     assert.ok(labels.includes("My Events"));
+    assert.ok(labels.includes("My Contacts"));
     assert.ok(labels.includes("My Hours"));
     assert.ok(labels.includes("My Pay"));
     assert.ok(labels.includes("Receipts"));
@@ -57,6 +58,8 @@ describe("employee hub nav", () => {
     assert.ok(labels.includes("My Account"));
     assert.ok(!labels.includes("Inbox"));
     assert.ok(!labels.includes("Equipment"));
+    // Optional modules sit after Home / My Events / My Contacts
+    assert.ok(labels.indexOf("My Contacts") < labels.indexOf("My Hours"));
 
     const withOptional = employeeHubNavItems({
       ...none,
@@ -66,6 +69,8 @@ describe("employee hub nav", () => {
     const optLabels = withOptional.map((i) => i.label);
     assert.ok(optLabels.includes("Inbox"));
     assert.ok(optLabels.includes("Equipment"));
+    assert.ok(optLabels.indexOf("My Contacts") < optLabels.indexOf("Inbox"));
+    assert.ok(optLabels.indexOf("Inbox") < optLabels.indexOf("My Hours"));
   });
 
   it("Sidebar uses field staff hub, not filtered office SECTIONS", () => {
@@ -118,6 +123,7 @@ describe("field staff middleware module gate", () => {
     assert.equal(moduleForPath("/my/hours"), null);
     assert.equal(moduleForPath("/my/pay"), null);
     assert.equal(moduleForPath("/my/receipts"), null);
+    assert.equal(moduleForPath("/my/contacts"), null);
     assert.equal(moduleForPath("/account/time-off"), null);
   });
 });

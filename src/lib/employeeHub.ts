@@ -37,6 +37,7 @@ export type EmployeeHubItem = {
   icon:
     | "home"
     | "events"
+    | "contacts"
     | "hours"
     | "pay"
     | "receipts"
@@ -51,6 +52,7 @@ export type EmployeeHubItem = {
 export const EMPLOYEE_HUB_CORE: readonly EmployeeHubItem[] = [
   { href: "/", label: "Home", icon: "home" },
   { href: "/events", label: "My Events", icon: "events" },
+  { href: "/my/contacts", label: "My Contacts", icon: "contacts" },
   { href: "/my/hours", label: "My Hours", icon: "hours" },
   { href: "/my/pay", label: "My Pay", icon: "pay" },
   { href: "/my/receipts", label: "Receipts", icon: "receipts" },
@@ -86,9 +88,9 @@ export function employeeHubNavItems(can: Record<string, Access> | undefined): Em
   const optional = EMPLOYEE_HUB_OPTIONAL.filter(
     (item) => item.module && canSeeModule(can, item.module),
   );
-  // Optional modules (Inbox, Equipment) sit after Home / My Events, before Hours.
-  const head = EMPLOYEE_HUB_CORE.slice(0, 2);
-  const tail = EMPLOYEE_HUB_CORE.slice(2);
+  // Optional modules (Inbox, Equipment) sit after Home / My Events / My Contacts, before Hours.
+  const head = EMPLOYEE_HUB_CORE.slice(0, 3);
+  const tail = EMPLOYEE_HUB_CORE.slice(3);
   return [...head, ...optional, ...tail];
 }
 

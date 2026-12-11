@@ -51,6 +51,7 @@ import {
   faComments,
   faHouse,
   faWallet,
+  faAddressBook,
 } from "@fortawesome/free-solid-svg-icons";
 
 type NavItem = { href: string; label: string; icon: IconDefinition; module: string };
@@ -179,6 +180,7 @@ const SECTIONS: { heading: string; items: Entry[] }[] = [
 const HUB_ICONS: Record<EmployeeHubItem["icon"], IconDefinition> = {
   home: faHouse,
   events: faCalendarDays,
+  contacts: faAddressBook,
   hours: faClock,
   pay: faWallet,
   receipts: faReceipt,
