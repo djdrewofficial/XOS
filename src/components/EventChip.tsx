@@ -4,6 +4,7 @@ import { useEffect, useState, useCallback } from "react";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
 import { money } from "@/lib/types";
+import { displayPhone } from "@/lib/phone";
 
 type Preview = {
   event: {
@@ -199,7 +200,7 @@ export default function EventChip({
                   {e.client ? (
                     <>
                       <div className={rowCls}><span className={dtCls}>Name</span><span className="font-semibold">{e.client.first_name} {e.client.last_name}</span></div>
-                      <div className={rowCls}><span className={dtCls}>Cell</span><span>{e.client.cell_phone ?? "—"}</span></div>
+                      <div className={rowCls}><span className={dtCls}>Cell</span><span>{displayPhone(e.client.cell_phone) || "—"}</span></div>
                       <div className={rowCls}><span className={dtCls}>Email</span><span>{e.client.email ?? "—"}</span></div>
                       <Link href={`/clients/${e.client.id}`} className="inline-block pt-1 text-xs font-semibold text-brand dark:text-brand-lighter hover:underline">
                         View client profile →

@@ -6,6 +6,7 @@ import { faEnvelope, faPhone, faLocationDot, faPenToSquare } from "@fortawesome/
 import { faInstagram, faTiktok } from "@fortawesome/free-brands-svg-icons";
 import ClientForm from "@/components/ClientForm";
 import type { Client } from "@/lib/types";
+import { displayPhone } from "@/lib/phone";
 
 const handle = (h: string | null) => (h ? h.replace(/^@+/, "") : "");
 
@@ -69,7 +70,7 @@ export default function ClientProfileCard({
             )}
             {client.cell_phone && (
               <a href={`tel:${client.cell_phone.replace(/[^\d+]/g, "")}`} className={chip}>
-                <FontAwesomeIcon icon={faPhone} className="text-zinc-400" /> {client.cell_phone}
+                <FontAwesomeIcon icon={faPhone} className="text-zinc-400" /> {displayPhone(client.cell_phone)}
               </a>
             )}
             {ig && (

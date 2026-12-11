@@ -10,6 +10,7 @@ import { faArrowUpRightFromSquare, faRotate, faPenToSquare, faArrowLeft, faSpinn
 import { channelIcon, channelLabel, fmtWhen } from "@/app/(app)/inbox/ui";
 import { syncInbox, startConversation, listInboxClients, loadThread, loadMoreConversations } from "@/app/(app)/inbox/actions";
 import { MessageBubble, ReplyForm, ChannelTabs, CHANNEL_TO_TYPE, type MsgRow, type ThreadDoc } from "@/components/MessageParts";
+import { displayPhone } from "@/lib/phone";
 
 export type { MsgRow };
 
@@ -379,7 +380,7 @@ export default function InboxShell({
                   <option value="">— custom number —</option>
                   {clients.map((c) => (
                     <option key={c.id} value={c.id} disabled={!c.cell_phone}>
-                      {c.first_name} {c.last_name}{c.cell_phone ? ` · ${c.cell_phone}` : " (no cell on file)"}
+                      {c.first_name} {c.last_name}{c.cell_phone ? ` · ${displayPhone(c.cell_phone)}` : " (no cell on file)"}
                     </option>
                   ))}
                 </select>
@@ -412,7 +413,7 @@ export default function InboxShell({
                     {title}
                     {loadingThread && <FontAwesomeIcon icon={faSpinner} spin className="text-[11px] text-zinc-400" />}
                   </div>
-                  <div className="truncate text-[11px] text-zinc-400">{[active.conv.phone, active.conv.email].filter(Boolean).join(" · ")}</div>
+                  <div className="truncate text-[11px] text-zinc-400">{[active.conv.phone ? displayPhone(active.conv.phone) : null, active.conv.email].filter(Boolean).join(" · ")}</div>
                 </div>
               </div>
               <ChannelTabs conversation={active.conv} messages={messages} value={channelView} onChange={setChannelView} />
@@ -444,7 +445,7 @@ export default function InboxShell({
             <div className="bg-gradient-to-r from-brand to-brand-light px-4 py-2.5 text-xs font-semibold uppercase tracking-wide text-white">Contact</div>
             <div className="space-y-1 px-4 py-3">
               <div className="text-sm font-bold">{title}</div>
-              {active.conv.phone && <div className="text-xs text-zinc-500">{active.conv.phone}</div>}
+              {active.conv.phone && <div className="text-xs text-zinc-500">{displayPhone(active.conv.phone)}</div>}
               {active.conv.email && <div className="break-all text-xs text-zinc-500">{active.conv.email}</div>}
               {active.ghlUrl && (
                 <a href={active.ghlUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 pt-1 text-xs font-semibold text-brand hover:underline dark:text-brand-lighter">
@@ -458,7 +459,7 @@ export default function InboxShell({
               {active.client ? (
                 <Link href={`/clients/${active.client.id}`} className="block rounded-lg border border-zinc-200 px-3 py-2.5 transition-colors hover:border-brand dark:border-white/10">
                   <div className="text-sm font-semibold">{active.client.first_name} {active.client.last_name}</div>
-                  <div className="text-[11px] text-zinc-400">{[active.client.cell_phone, active.client.email].filter(Boolean).join(" · ") || "View client →"}</div>
+                  <div className="text-[11px] text-zinc-400">{[active.client.cell_phone ? displayPhone(active.client.cell_phone) : null, active.client.email].filter(Boolean).join(" · ") || "View client →"}</div>
                 </Link>
               ) : (
                 <p className="text-xs text-zinc-400">Not linked to an XOS client — matching runs on each sync (by cell phone or email).</p>

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { displayPhone } from "@/lib/phone";
 
 /* Searchable typeahead for picking a Client, Vendor, or Venue — these lists
    grow large, so a plain <select> becomes unusable. Drops a hidden input with
@@ -33,7 +34,7 @@ const KINDS: Record<
     order: "first_name",
     placeholder: "Search clients…",
     label: (r) => `${(r.first_name as string) ?? ""} ${(r.last_name as string) ?? ""}`.trim(),
-    sub: (r) => (r.email as string) ?? (r.cell_phone as string) ?? "",
+    sub: (r) => (r.email as string) || displayPhone(r.cell_phone as string | null) || "",
   },
   vendor: {
     table: "vendors",

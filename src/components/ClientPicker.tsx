@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import SaveButton from "@/components/SaveButton";
+import { displayPhone } from "@/lib/phone";
 
 type Match = { id: string; first_name: string; last_name: string; email: string | null; cell_phone: string | null };
 
@@ -94,7 +95,7 @@ export default function ClientPicker({
                     <span className="font-medium text-zinc-800 dark:text-zinc-200">
                       {m.first_name} {m.last_name}
                     </span>
-                    <span className="text-xs text-zinc-500">{m.email ?? m.cell_phone ?? ""}</span>
+                    <span className="text-xs text-zinc-500">{m.email ?? displayPhone(m.cell_phone) ?? ""}</span>
                   </button>
                 ))}
               {!searching && matches.length === 0 && (
@@ -112,7 +113,7 @@ export default function ClientPicker({
           <div className="flex items-center justify-between rounded-lg border border-brand-light/40 bg-brand/30 px-3 py-2">
             <span className="text-sm font-semibold text-zinc-900 dark:text-white">
               {selected.first_name} {selected.last_name}
-              <span className="ml-2 text-xs font-normal text-zinc-600 dark:text-zinc-400">{selected.email ?? selected.cell_phone ?? ""}</span>
+              <span className="ml-2 text-xs font-normal text-zinc-600 dark:text-zinc-400">{selected.email ?? displayPhone(selected.cell_phone) ?? ""}</span>
             </span>
             <button type="button" onClick={reset} className="text-xs text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white">
               change

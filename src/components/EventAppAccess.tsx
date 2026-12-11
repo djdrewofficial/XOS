@@ -3,6 +3,7 @@
 import { useState, useTransition } from "react";
 import { emailAppJoinCode, removeAppMember, resendAppInvite, resetAppJoinLink, revokeAppInvite } from "@/app/(app)/events/appAccessActions";
 import type { JoinLinkCard } from "@/lib/eventAccessServer";
+import { displayPhone } from "@/lib/phone";
 
 export type AppMemberCard = {
   clientId: string;
@@ -94,7 +95,7 @@ export default function EventAppAccess({
 function MemberRow({ eventId, member }: { eventId: string; member: AppMemberCard }) {
   const [pending, start] = useTransition();
   const [error, setError] = useState<string | null>(null);
-  const contact = [member.email, member.phone].filter(Boolean).join(" · ");
+  const contact = [member.email, member.phone ? displayPhone(member.phone) : null].filter(Boolean).join(" · ");
   return (
     <li className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-sm dark:border-white/10">
       <div className="min-w-0">
@@ -129,7 +130,7 @@ function MemberRow({ eventId, member }: { eventId: string; member: AppMemberCard
 function InviteRow({ eventId, invite }: { eventId: string; invite: AppInviteCard }) {
   const [pending, start] = useTransition();
   const [error, setError] = useState<string | null>(null);
-  const contact = [invite.email, invite.phone].filter(Boolean).join(" · ");
+  const contact = [invite.email, invite.phone ? displayPhone(invite.phone) : null].filter(Boolean).join(" · ");
   const when = new Date(invite.expiresAt).toLocaleDateString(undefined, { month: "short", day: "numeric" });
   return (
     <li className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-sm dark:border-white/10">

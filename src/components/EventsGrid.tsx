@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
+import { displayPhone } from "@/lib/phone";
 
 export type GridRow = {
   id: string;
@@ -225,6 +226,7 @@ export default function EventsGrid({ rows, moneyFree = false }: { rows: GridRow[
                   let display: string;
                   if (v === null || v === undefined) display = "—";
                   else if (c.money && typeof v === "number") display = money(v);
+                  else if (c.id === "client_cell") display = displayPhone(String(v)) || "—";
                   else display = String(v);
                   if (c.id === "status" && v) {
                     return (
