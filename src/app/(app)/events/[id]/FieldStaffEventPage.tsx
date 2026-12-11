@@ -24,6 +24,7 @@ import {
 } from "@/lib/staffHome";
 import { loadOwnPunches } from "@/lib/loadOwnPunches";
 import { FIELD_STAFF_TABS, loadFieldStaffEvent, type FieldStaffTab } from "./fieldStaffLoader";
+import { displayPhone } from "@/lib/phone";
 
 const fmtTime = (t: string | null) => {
   if (!t) return "—";
@@ -91,7 +92,7 @@ export default async function FieldStaffEventPage({
             {ec.role && <p className="text-xs text-zinc-500">{ec.role}</p>}
             <dl className="mt-3 space-y-1 text-sm">
               {c.organization && <Row label="Organization">{c.organization}</Row>}
-              <Row label="Cell">{c.cell_phone ? <a href={tel(c.cell_phone)} className="text-brand hover:underline">{c.cell_phone}</a> : "—"}</Row>
+              <Row label="Cell">{c.cell_phone ? <a href={tel(c.cell_phone)} className="text-brand hover:underline">{displayPhone(c.cell_phone)}</a> : "—"}</Row>
               <Row label="Email">{c.email ? <a href={`mailto:${c.email}`} className="text-brand hover:underline">{c.email}</a> : "—"}</Row>
               {event.use_client_address && c.mailing_address && <Row label="Address">{c.mailing_address}</Row>}
             </dl>

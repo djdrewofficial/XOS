@@ -5,6 +5,7 @@ import AddEventModal from "@/components/AddEventModal";
 import { getMe } from "@/lib/auth";
 import type { XEvent } from "@/lib/types";
 import { eventSource, eventsListSelect, addonNameSelect, addonName, staffNameSelect, staffName } from "@/lib/eventSource";
+import { displayPhone } from "@/lib/phone";
 
 export const dynamic = "force-dynamic";
 
@@ -120,7 +121,7 @@ export default async function EventsPage({ searchParams }: { searchParams: Promi
         event_name: e.name || "(unnamed)",
         event_type: (e.event_type as unknown as { name: string } | null)?.name ?? null,
         client: client ? `${client.first_name} ${client.last_name}`.trim() : null,
-        client_cell: client?.cell_phone ?? null,
+        client_cell: displayPhone(client?.cell_phone) || null,
         client_email: client?.email ?? null,
         status: status?.name ?? null,
         package: pkg?.name ?? null,

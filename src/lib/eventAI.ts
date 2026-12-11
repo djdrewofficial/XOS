@@ -1,12 +1,10 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { chatComplete, isOpenAIConfigured } from "@/lib/openai";
 
 /* Event intelligence: gather everything known about one event (basics, staff,
-   package/add-ons, the planner timeline + songs + Q&A) into a text context, then
-   use OpenAI to (a) write a staff briefing and (b) answer questions grounded in
-   that data. Server-only. Booking includes staff AI use of event info — no
-   per-client consent gate. */
+   package/add-ons, the planner timeline + songs + Q&A) into a text context for
+   Run of Show and other server-side AI. The Planning-tab AI Assistant card was
+   removed in Phase 0. Server-only. */
 
 const clamp = (s: string | null | undefined, n: number) =>
   s && s.length > n ? s.slice(0, n) + " …[truncated]" : s || "";
@@ -120,29 +118,3 @@ function nameField(e: unknown, key: string): string {
   return x?.name ?? "?";
 }
 
-export async function summarizeEvent(sb: SupabaseClient, eventId: string): Promise<{ ok: boolean; text?: string; error?: string }> {
-  if (!isOpenAIConfigured()) return { ok: false, error: "OpenAI isn't configured (OPENAI_API_KEY missing)." };
-  const ctx = await buildEventContext(sb, eventId);
-  if (!ctx) return { ok: false, error: "Event not found." };
-  const system =
-    "You are the operations assistant for Xpress Entertainment, a DJ/event company. Using ONLY the event data provided, write a tight, skimmable briefing for the DJ and on-site staff working THIS event. Cover, with short markdown headers + bullets: the essentials (date, setup/start/end times, venue, guest count), who's working, the package & add-ons, the timeline flow with key music moments (grand entrance, first dance, parent dances, etc.), any must-plays / do-not-plays / special requests, and end with a short **CONFIRM BEFORE THE EVENT** list of anything unclear, TBD, or flagged on the call. Be concrete and executable. Do not invent details.";
-  try {
-    const text = await chatComplete([{ role: "system", content: system }, { role: "user", content: ctx }]);
-    return { ok: true, text };
-  } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : "AI request failed." };
-  }
-}
-
-export async function answerEventQuestion(sb: SupabaseClient, eventId: string, question: string): Promise<{ ok: boolean; text?: string; error?: string }> {
-  if (!isOpenAIConfigured()) return { ok: false, error: "OpenAI isn't configured (OPENAI_API_KEY missing)." };
-  const ctx = await buildEventContext(sb, eventId);
-  if (!ctx) return { ok: false, error: "Event not found." };
-  const system = `You answer questions about ONE specific event for the staff of a DJ/event company, using ONLY the event data below. If the answer isn't in the data, say you don't have that on file (never guess). Be concise and specific — quote song titles, times, and names exactly.\n\n=== EVENT DATA ===\n${ctx}`;
-  try {
-    const text = await chatComplete([{ role: "system", content: system }, { role: "user", content: question }]);
-    return { ok: true, text };
-  } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : "AI request failed." };
-  }
-}

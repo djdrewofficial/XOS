@@ -131,6 +131,11 @@ describe("emailCommsLog helpers", () => {
   it("normalizes and strips html", () => {
     assert.equal(normalizeEmail("  Ada@Example.COM "), "ada@example.com");
     assert.equal(stripHtmlForComms("<p>Hi<br>there</p>"), "Hi\nthere");
+    assert.equal(
+      stripHtmlForComms("xpressdjs.com &nbsp;&middot;&nbsp; events@xpressdjs.com"),
+      "xpressdjs.com · events@xpressdjs.com",
+    );
+    assert.equal(stripHtmlForComms("a &amp;middot; b"), "a · b");
   });
 
   it("resolves the recipient among event_clients by email, not the primary fallback", () => {

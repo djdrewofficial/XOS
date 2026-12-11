@@ -19,7 +19,7 @@ const PILL: Record<ScheduledCommItem["state"], string> = {
   sent: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300",
   skipped: "bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300",
   marked_sent: "bg-sky-100 text-sky-800 dark:bg-sky-950/50 dark:text-sky-300",
-  not_sent: "bg-zinc-100 text-zinc-500 dark:bg-white/10 dark:text-zinc-400",
+  overdue: "bg-red-100 text-red-800 dark:bg-red-950/50 dark:text-red-300",
 };
 
 function Pill({ className, children }: { className: string; children: string }) {

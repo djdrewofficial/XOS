@@ -97,7 +97,6 @@ import {
   type TemplateRow,
 } from "@/lib/scheduledComms";
 import EventFireflies, { type FFMeeting, type FFSuggestion } from "@/components/EventFireflies";
-import EventAI from "@/components/EventAI";
 import RunOfShowButton from "@/components/RunOfShowButton";
 import { firefliesConfigured } from "@/lib/fireflies";
 import { isOpenAIConfigured } from "@/lib/openai";
@@ -108,6 +107,7 @@ import SigningChecklist from "@/components/SigningChecklist";
 import CopyProposalLink from "@/components/CopyProposalLink";
 import CopyPaymentLink from "@/components/CopyPaymentLink";
 import { resolveRequiredFields, getMissingSigningFields, eventFinancialsHidden } from "@/lib/signingRequirements";
+import { displayPhone } from "@/lib/phone";
 import { buildPayUrl } from "@/lib/payLink";
 import { loadEventsByDate } from "@/lib/calendarEvents";
 import EventDateBadge from "@/components/EventDateBadge";
@@ -1122,7 +1122,7 @@ export default async function EventDetailPage({
                 </div>
               </div>
               <dl className="space-y-1.5 text-sm">
-                <div className="flex justify-between"><dt className="text-zinc-500">Cell</dt><dd>{dt(c.cell_phone)}</dd></div>
+                <div className="flex justify-between"><dt className="text-zinc-500">Cell</dt><dd>{dt(displayPhone(c.cell_phone) || null)}</dd></div>
                 <div className="flex justify-between"><dt className="text-zinc-500">Email</dt><dd>{dt(c.email)}</dd></div>
                 <div className="flex justify-between"><dt className="text-zinc-500">Address</dt><dd>{dt(c.mailing_address)}</dd></div>
               </dl>
@@ -2543,9 +2543,6 @@ export default async function EventDetailPage({
         </div>
       </div>
 
-      {/* AI assistant */}
-      <EventAI eventId={id} configured={isOpenAIConfigured()} />
-
       {/* Run of Show */}
       {ffCanEdit && <RunOfShowButton eventId={id} configured={isOpenAIConfigured()} />}
 
@@ -2881,7 +2878,10 @@ export default async function EventDetailPage({
 
       {demoMode && <DemoModeBanner className="mb-4" />}
 
-      <SigningChecklist missing={missingSigning} />
+      {/* Quote-stage only: hide once booked (or lost). Lead / pending still get the warn banner. */}
+      {(event.status?.is_leads_group || event.status?.is_pending_group) && (
+        <SigningChecklist missing={missingSigning} />
+      )}
 
       {schedSplit && (
         <ScheduleRebalance

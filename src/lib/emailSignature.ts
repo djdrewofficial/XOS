@@ -114,8 +114,11 @@ export function renderSignatureHtml(cfg: SignatureConfig, mode: SignatureRenderM
     contact.push(`<a href="mailto:${esc(cfg.email.trim())}" style="color:${link};text-decoration:none;">${esc(cfg.email.trim())}</a>`);
   if (cfg.showPhone && cfg.phone.trim())
     contact.push(`<a href="tel:${esc(cfg.phone.replace(/[^0-9+]/g, ""))}" style="color:${link};text-decoration:none;">${esc(cfg.phone.trim())}</a>`);
+  // Use a real middle-dot character (not &middot;) so HTML emails, plain-text
+  // fallbacks, and Comms stripHtml all show "·" instead of the raw entity.
+  const DOT = " · ";
   const contactRow = contact.length
-    ? `<div class="m" style="margin-top:11px;${FONT}font-size:13px;color:${muted};line-height:1.6;">${contact.join(" &nbsp;&middot;&nbsp; ")}</div>`
+    ? `<div class="m" style="margin-top:11px;${FONT}font-size:13px;color:${muted};line-height:1.6;">${contact.join(DOT)}</div>`
     : "";
 
   const social: string[] = [];
@@ -124,7 +127,7 @@ export function renderSignatureHtml(cfg: SignatureConfig, mode: SignatureRenderM
   if (cfg.showSocial && cfg.tiktok.trim())
     social.push(`<a href="${esc(normUrl(cfg.tiktok))}" style="color:${link};text-decoration:none;font-weight:600;">TikTok</a>`);
   const socialRow = social.length
-    ? `<div class="m" style="margin-top:7px;${FONT}font-size:13px;color:${muted};">${social.join(" &nbsp;&middot;&nbsp; ")}</div>`
+    ? `<div class="m" style="margin-top:7px;${FONT}font-size:13px;color:${muted};">${social.join(DOT)}</div>`
     : "";
 
   const divider = cfg.divider ? `padding-top:14px;border-top:1px solid ${dividerColor};` : "";

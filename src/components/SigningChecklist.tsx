@@ -2,7 +2,8 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faTriangleExclamation } from "@fortawesome/free-solid-svg-icons";
 
 /** Warn-only banner listing the signing requirements still missing on an event.
- *  Renders nothing when nothing is missing. Configured in Settings → Signing
+ *  Renders nothing when nothing is missing. The event page only mounts this for
+ *  lead / pending statuses (not booked or lost). Configured in Settings → Signing
  *  Requirements; checks live in src/lib/signingRequirements.ts. */
 export default function SigningChecklist({ missing }: { missing: { key: string; label: string }[] }) {
   if (missing.length === 0) return null;
