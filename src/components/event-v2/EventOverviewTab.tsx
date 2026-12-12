@@ -184,16 +184,16 @@ export default function EventOverviewTab({
               <div className="mt-2 flex flex-wrap gap-1.5">
                 {keyFacts.clientPhone && (
                   <>
-                    <a href={`tel:${keyFacts.clientPhone}`} className="btn-ghost inline-flex items-center gap-1 px-2 py-1 text-[11px]">
+                    <a href={`tel:${keyFacts.clientPhone}`} className="btn-ghost inline-flex min-h-11 items-center gap-1.5 px-3 py-2 text-xs">
                       <FontAwesomeIcon icon={faPhone} className="size-3" /> Call
                     </a>
-                    <a href={`sms:${keyFacts.clientPhone}`} className="btn-ghost inline-flex items-center gap-1 px-2 py-1 text-[11px]">
+                    <a href={`sms:${keyFacts.clientPhone}`} className="btn-ghost inline-flex min-h-11 items-center gap-1.5 px-3 py-2 text-xs">
                       <FontAwesomeIcon icon={faCommentSms} className="size-3" /> Text
                     </a>
                   </>
                 )}
                 {keyFacts.clientEmail && (
-                  <a href={`mailto:${keyFacts.clientEmail}`} className="btn-ghost inline-flex items-center gap-1 px-2 py-1 text-[11px]">
+                  <a href={`mailto:${keyFacts.clientEmail}`} className="btn-ghost inline-flex min-h-11 items-center gap-1.5 px-3 py-2 text-xs">
                     <FontAwesomeIcon icon={faEnvelope} className="size-3" /> Email
                   </a>
                 )}

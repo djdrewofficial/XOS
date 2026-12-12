@@ -17,6 +17,19 @@ import { isMusicTabPlaylistRow } from "@/lib/planningPlaylists";
 export const FIELD_STAFF_TABS = ["client", "details", "financials", "staff", "vendors", "logistics", "documents", "notes"] as const;
 export type FieldStaffTab = (typeof FIELD_STAFF_TABS)[number];
 
+/** v2 field-staff tabs (Phase 9). Classic tabs still resolve via LEGACY maps in the page. */
+export const FIELD_STAFF_V2_TABS = ["overview", "planning", "crew"] as const;
+export type FieldStaffV2Tab = (typeof FIELD_STAFF_V2_TABS)[number];
+
+export function resolveFieldStaffV2Tab(raw: string | null | undefined): FieldStaffV2Tab {
+  const t = (raw ?? "").trim();
+  if ((FIELD_STAFF_V2_TABS as readonly string[]).includes(t)) return t as FieldStaffV2Tab;
+  // Classic bookmarks → nearest v2 tab
+  if (t === "notes" || t === "documents") return "planning";
+  if (t === "staff" || t === "logistics" || t === "vendors" || t === "financials") return "crew";
+  return "overview";
+}
+
 type Named = { name: string } | null;
 type Status = { name: string; color: string; text_color: string } | null;
 
@@ -87,7 +100,16 @@ export type FieldStaffEventData = {
   staff: FsStaff[];
   addons: { id: string; name: string | null; description: string | null; quantity: number }[];
   vendors: { id: string; role: string; notes: string | null; vendor: { id: string; company_name: string; category: string | null } | null }[];
-  equipment: { id: string; quantity: number; notes: string | null; packed: boolean; item: Named; system: Named }[];
+  equipment: {
+    id: string;
+    quantity: number;
+    notes: string | null;
+    packed: boolean;
+    checked_out_at?: string | null;
+    checked_in_at?: string | null;
+    item: Named;
+    system: (Named & { qr_code?: string | null }) | null;
+  }[];
   notes: { id: string; body: string; kind: string | null; created_at: string; author_name?: string | null }[];
   files: { id: string; name: string; url: string | null; created_at: string }[];
   helpers: {
@@ -162,7 +184,9 @@ export async function loadFieldStaffEvent(
       .order("created_at"),
     supabase
       .from("event_equipment")
-      .select("id, quantity, notes, packed, item:equipment_items(name), system:equipment_systems(name)")
+      .select(
+        "id, quantity, notes, packed, checked_out_at, checked_in_at, item:equipment_items(name), system:equipment_systems(name, qr_code)",
+      )
       .eq("event_id", id)
       .order("created_at"),
     supabase.from("event_notes").select("*").eq("event_id", id).neq("kind", "contract").order("created_at", { ascending: false }),

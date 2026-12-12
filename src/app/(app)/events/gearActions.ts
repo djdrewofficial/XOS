@@ -202,14 +202,16 @@ export async function resyncEventGear(eventId: string) {
   revalidatePath(`/events/${eventId}`);
 }
 
-/** Pack / check-out / check-in by scanning a case QR on this event. */
+/** Pack / check-out / check-in by scanning a case QR on this event.
+ *  Assigned field staff with events view may scan when v2 is on; office keeps edit. */
 export async function scanCaseAction(
   eventId: string,
   formData: FormData,
 ) {
-  await requireModule("events", "edit", { mode: "throw" });
   await requireGearV2();
   await assignedOrOffice(eventId);
+  // Field staff defaults are events=view; office uses edit. View is enough to scan.
+  await requireModule("events", "view", { mode: "throw" });
   const code = clean(formData.get("qr_code"));
   const action = clean(formData.get("action")) as "packed" | "checked_out_at" | "checked_in_at" | null;
   if (!code || !action) throw new Error("QR code and action are required.");

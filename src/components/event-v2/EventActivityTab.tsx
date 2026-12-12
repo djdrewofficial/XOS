@@ -1,40 +1,50 @@
-"use client";
+import Link from "next/link";
+import type { ActivityFilter, ActivityLogRow } from "@/lib/eventPageV2/activity";
+import { ACTIVITY_PAGE_SIZE, activityPageCount } from "@/lib/eventPageV2/activity";
 
-import { useMemo, useState } from "react";
+/**
+ * v2 Activity tab: who / what / when filters and server-side paging (newest first).
+ * Filters submit as GET so the page loader applies them in Postgres.
+ */
+export default function EventActivityTab({
+  logs,
+  actors,
+  filter,
+  total,
+  basePath,
+}: {
+  logs: ActivityLogRow[];
+  actors: string[];
+  filter: ActivityFilter;
+  total: number;
+  basePath: string;
+}) {
+  const pages = activityPageCount(total);
+  const page = Math.min(filter.page, pages);
 
-export type ActivityLogRow = {
-  id: string;
-  created_at: string;
-  actor: string;
-  action: string;
-};
-
-export default function EventActivityTab({ logs }: { logs: ActivityLogRow[] }) {
-  const [who, setWho] = useState("");
-  const [what, setWhat] = useState("");
-  const [date, setDate] = useState("");
-
-  const actors = useMemo(() => {
-    const set = new Set(logs.map((l) => l.actor).filter(Boolean));
-    return [...set].sort((a, b) => a.localeCompare(b));
-  }, [logs]);
-
-  const filtered = logs.filter((l) => {
-    if (who && l.actor !== who) return false;
-    if (what && !l.action.toLowerCase().includes(what.toLowerCase())) return false;
-    if (date) {
-      const day = l.created_at.slice(0, 10);
-      if (day !== date) return false;
-    }
-    return true;
-  });
+  function href(next: Partial<ActivityFilter>) {
+    const q = new URLSearchParams();
+    q.set("tab", "activity");
+    const who = next.who ?? filter.who;
+    const what = next.what ?? filter.what;
+    const when = next.when ?? filter.when;
+    const p = next.page ?? filter.page;
+    if (who) q.set("who", who);
+    if (what) q.set("what", what);
+    if (when) q.set("when", when);
+    if (p > 1) q.set("page", String(p));
+    return `${basePath}?${q.toString()}`;
+  }
 
   return (
-    <div className="card overflow-hidden">
-      <div className="flex flex-wrap items-end gap-3 border-b border-zinc-200 px-4 py-3 dark:border-white/10">
+    <div className="card min-w-0 overflow-hidden">
+      <form method="get" action={basePath} className="flex flex-wrap items-end gap-3 border-b border-zinc-200 px-4 py-3 dark:border-white/10">
+        <input type="hidden" name="tab" value="activity" />
         <div>
-          <label className="label-xs">Who</label>
-          <select value={who} onChange={(e) => setWho(e.target.value)} className="input min-w-40 py-1.5 text-sm">
+          <label className="label-xs" htmlFor="activity-who">
+            Who
+          </label>
+          <select id="activity-who" name="who" defaultValue={filter.who} className="input min-h-11 min-w-40 py-2 text-sm">
             <option value="">Anyone</option>
             {actors.map((a) => (
               <option key={a} value={a}>
@@ -44,47 +54,54 @@ export default function EventActivityTab({ logs }: { logs: ActivityLogRow[] }) {
           </select>
         </div>
         <div className="min-w-48 flex-1">
-          <label className="label-xs">What</label>
+          <label className="label-xs" htmlFor="activity-what">
+            What
+          </label>
           <input
-            value={what}
-            onChange={(e) => setWhat(e.target.value)}
+            id="activity-what"
+            name="what"
+            defaultValue={filter.what}
             placeholder="Filter by action…"
-            className="input w-full py-1.5 text-sm"
+            className="input min-h-11 w-full py-2 text-sm"
           />
         </div>
         <div>
-          <label className="label-xs">Date</label>
-          <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="input py-1.5 text-sm" />
+          <label className="label-xs" htmlFor="activity-when">
+            When
+          </label>
+          <input
+            id="activity-when"
+            type="date"
+            name="when"
+            defaultValue={filter.when}
+            className="input min-h-11 py-2 text-sm"
+          />
         </div>
-        {(who || what || date) && (
-          <button
-            type="button"
-            onClick={() => {
-              setWho("");
-              setWhat("");
-              setDate("");
-            }}
-            className="btn-ghost px-3 py-1.5 text-xs"
-          >
+        <button type="submit" className="btn-primary min-h-11 px-4 text-sm">
+          Apply
+        </button>
+        {(filter.who || filter.what || filter.when || filter.page > 1) && (
+          <Link href={`${basePath}?tab=activity`} className="btn-ghost min-h-11 px-3 text-xs">
             Clear
-          </button>
+          </Link>
         )}
-      </div>
-      <div className="max-h-[32rem] overflow-y-auto">
-        <table className="w-full text-sm">
+      </form>
+
+      <div className="max-h-[32rem] overflow-x-auto overflow-y-auto">
+        <table className="w-full min-w-[28rem] text-sm">
           <tbody>
-            {filtered.map((l) => (
+            {logs.map((l) => (
               <tr key={l.id} className="row">
-                <td className="whitespace-nowrap px-4 py-2 text-xs text-zinc-400 dark:text-zinc-600">
+                <td className="whitespace-nowrap px-4 py-3 text-xs text-zinc-400 dark:text-zinc-600">
                   {new Date(l.created_at).toLocaleString()}
                 </td>
-                <td className="whitespace-nowrap px-3 py-2 text-xs font-semibold text-brand dark:text-brand-lighter">
+                <td className="whitespace-nowrap px-3 py-3 text-xs font-semibold text-brand dark:text-brand-lighter">
                   {l.actor}
                 </td>
-                <td className="px-3 py-2 text-zinc-700 dark:text-zinc-300">{l.action}</td>
+                <td className="px-3 py-3 text-zinc-700 dark:text-zinc-300">{l.action}</td>
               </tr>
             ))}
-            {filtered.length === 0 && (
+            {logs.length === 0 && (
               <tr>
                 <td colSpan={3} className="px-4 py-8 text-center text-sm text-zinc-400">
                   No matching activity.
@@ -93,6 +110,30 @@ export default function EventActivityTab({ logs }: { logs: ActivityLogRow[] }) {
             )}
           </tbody>
         </table>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200 px-4 py-3 text-xs text-zinc-500 dark:border-white/10">
+        <span>
+          {total === 0
+            ? "0 entries"
+            : `${(page - 1) * ACTIVITY_PAGE_SIZE + 1}–${Math.min(page * ACTIVITY_PAGE_SIZE, total)} of ${total}`}
+        </span>
+        <div className="flex gap-2">
+          {page > 1 ? (
+            <Link href={href({ page: page - 1 })} className="btn-ghost min-h-11 px-3 text-xs">
+              Newer
+            </Link>
+          ) : (
+            <span className="btn-ghost pointer-events-none min-h-11 px-3 text-xs opacity-40">Newer</span>
+          )}
+          {page < pages ? (
+            <Link href={href({ page: page + 1 })} className="btn-ghost min-h-11 px-3 text-xs">
+              Older
+            </Link>
+          ) : (
+            <span className="btn-ghost pointer-events-none min-h-11 px-3 text-xs opacity-40">Older</span>
+          )}
+        </div>
       </div>
     </div>
   );

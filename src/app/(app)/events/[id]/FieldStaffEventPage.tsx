@@ -23,8 +23,16 @@ import {
   type StaffHomeAssignment,
 } from "@/lib/staffHome";
 import { loadOwnPunches } from "@/lib/loadOwnPunches";
-import { FIELD_STAFF_TABS, loadFieldStaffEvent, type FieldStaffTab } from "./fieldStaffLoader";
+import {
+  FIELD_STAFF_TABS,
+  loadFieldStaffEvent,
+  resolveFieldStaffV2Tab,
+  type FieldStaffTab,
+} from "./fieldStaffLoader";
 import { displayPhone } from "@/lib/phone";
+import { loadEventPageV2Flag } from "@/lib/eventPageV2/flag";
+import { gateFieldStaffClients, gateFieldStaffCrew } from "@/lib/eventPageV2/fieldStaffPayload";
+import FieldStaffEventPageV2 from "@/components/event-v2/FieldStaffEventPageV2";
 
 const fmtTime = (t: string | null) => {
   if (!t) return "—";
@@ -60,10 +68,22 @@ export default async function FieldStaffEventPage({
   id: string;
   tab?: string;
 }) {
-  const activeTab: FieldStaffTab = (FIELD_STAFF_TABS as readonly string[]).includes(tab ?? "")
+  const eventPageV2 = await loadEventPageV2Flag(supabase);
+
+  // Classic path when the flag is off (unchanged tabs + UrlTabs).
+  const classicTab: FieldStaffTab = (FIELD_STAFF_TABS as readonly string[]).includes(tab ?? "")
     ? (tab as FieldStaffTab)
     : "client";
-  const data = await loadFieldStaffEvent(supabase, me, id, activeTab);
+  // v2 maps notes → planning so planner data still loads for the Planning tab.
+  const loadTab: FieldStaffTab = eventPageV2
+    ? resolveFieldStaffV2Tab(tab) === "planning"
+      ? "notes"
+      : resolveFieldStaffV2Tab(tab) === "crew"
+        ? "logistics"
+        : "client"
+    : classicTab;
+
+  const data = await loadFieldStaffEvent(supabase, me, id, loadTab);
   if (!data) notFound();
   const { event, clients, staff, addons, vendors, equipment, notes, files, planner } = data;
   const canEdit = me.can.events === "edit";
@@ -243,6 +263,82 @@ export default async function FieldStaffEventPage({
       ? "in"
       : "none";
   const shiftTargetId = openStaffId ?? (thisEventIsToday && !openShiftId ? clockInTarget?.eventStaffId ?? null : null);
+
+  if (eventPageV2) {
+    const activeV2 = resolveFieldStaffV2Tab(tab);
+    const gatedClients = gateFieldStaffClients(clientList);
+    const gatedCrew = gateFieldStaffCrew(staff, me.employeeId);
+    const gatedMine = gatedCrew.filter((s) => s.employee_id === me.employeeId);
+    const canScanGear = me.can.events === "view" || me.can.events === "edit";
+    return (
+      <FieldStaffEventPageV2
+        me={me}
+        eventId={id}
+        activeTab={activeV2}
+        event={{
+          name: event.name,
+          event_number: event.event_number,
+          event_date: event.event_date,
+          setup_time: event.setup_time,
+          start_time: event.start_time,
+          end_time: event.end_time,
+          guest_count: event.guest_count,
+          demo_mode: event.demo_mode,
+          internal_notes: event.internal_notes,
+          status: event.status,
+          venue: event.venue
+            ? {
+                name: event.venue.name,
+                address: event.venue.address,
+                city: event.venue.city,
+                state: event.venue.state,
+                zip: event.venue.zip,
+                load_in_details: event.venue.load_in_details,
+                driving_notes: event.venue.driving_notes,
+                notes: event.venue.notes,
+                phone: event.venue.phone,
+              }
+            : null,
+          venue_room: event.venue_room,
+          event_type: event.event_type,
+          package_name: event.package?.name ?? null,
+        }}
+        clients={gatedClients}
+        crew={gatedCrew}
+        mine={gatedMine}
+        planning={
+          planner
+            ? {
+                sections: planner.sections,
+                doNotPlayText: planner.doNotPlayText,
+                doNotPlaySongs: planner.doNotPlaySongs,
+              }
+            : null
+        }
+        gear={equipment.map((r) => ({
+          id: r.id,
+          quantity: r.quantity,
+          notes: r.notes,
+          packed: r.packed,
+          checked_out_at: r.checked_out_at ?? null,
+          checked_in_at: r.checked_in_at ?? null,
+          label: r.system?.name ?? r.item?.name ?? "Gear",
+          qr_code: r.system?.qr_code ?? null,
+        }))}
+        canScanGear={canScanGear}
+        shiftClock={{
+          eventStaffId: shiftTargetId,
+          staffShiftId: openShiftId,
+          mode: shiftMode,
+          enabled: clockEnabled,
+          clockedInAt: openInAt,
+          coveredEventNames: openRef ? coveredNames : [],
+        }}
+      />
+    );
+  }
+
+  const activeTab = classicTab;
 
   const staffTab = (
     <div className="space-y-5">

@@ -26,6 +26,7 @@ export default function EventComms({
   docs = [],
   origin,
   emptyText,
+  confirmSends = false,
 }: {
   eventId: string;
   threads: EventThread[];
@@ -34,6 +35,8 @@ export default function EventComms({
   /** where a first text returns to (default: this event); e.g. "employees/<id>" */
   origin?: string;
   emptyText?: string;
+  /** v2 Messages: confirm before first text or reply sends. */
+  confirmSends?: boolean;
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(threads[0]?.conv.id ?? null);
   const [messages, setMessages] = useState<MsgRow[]>([]);
@@ -198,7 +201,18 @@ export default function EventComms({
               {selectedStart.phone} · no conversation yet — your first text starts the thread
             </div>
           </div>
-          <form action={startConversation} className="p-4">
+          <form
+            action={startConversation}
+            className="p-4"
+            onSubmit={(e) => {
+              if (!confirmSends) return;
+              const ta = (e.currentTarget.elements.namedItem("body") as HTMLTextAreaElement | null)?.value?.trim();
+              if (!ta) return;
+              if (!window.confirm(`Send this first text to ${selectedStart.label}?`)) {
+                e.preventDefault();
+              }
+            }}
+          >
             <input type="hidden" name="origin" value={origin ?? eventId} />
             <input type="hidden" name="phone" value={selectedStart.phone} />
             <input type="hidden" name="client_id" value={selectedStart.clientId} />
@@ -211,7 +225,7 @@ export default function EventComms({
                 placeholder={`Text ${selectedStart.label}…`}
                 className="input min-h-[3rem] flex-1 resize-y"
               />
-              <SaveButton className="btn-primary px-5" savedLabel="Sent">
+              <SaveButton className="btn-primary min-h-11 px-5" savedLabel="Sent">
                 Send First Text
               </SaveButton>
             </div>
@@ -261,6 +275,7 @@ export default function EventComms({
             title={selected.label}
             docs={docs}
             forcedChannel={channelView === "all" ? null : channelView}
+            requireConfirm={confirmSends}
           />
         </div>
       )}
