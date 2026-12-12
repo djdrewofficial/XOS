@@ -113,6 +113,8 @@ export type WorkflowEventFacts = {
   packed_equipment_count: number;
   planner_started: boolean;
   planner_complete: boolean;
+  /** True when the Planning readiness checklist has no open items. */
+  run_of_show_ready: boolean;
 };
 
 export type EvaluatedStep = {

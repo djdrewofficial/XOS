@@ -69,6 +69,25 @@ export async function resetAppJoinLink(
   }
 }
 
+/** Returns the full join URL for clipboard only. Callers must not render it. */
+export async function copyAppJoinLink(
+  eventId: string,
+  role: LinkRole,
+): Promise<{ ok: boolean; error?: string; url?: string }> {
+  try {
+    await staffUserId();
+    const { loadJoinLinks } = await import("@/lib/eventAccessServer");
+    const state = await loadJoinLinks(eventId);
+    if (state.setup) return { ok: false, error: "Join links need a one-time database setup." };
+    if (state.error) return { ok: false, error: state.error };
+    const link = state.links.find((row) => row.role === role);
+    if (!link?.url) return { ok: false, error: `No ${role} link yet.` };
+    return { ok: true, url: link.url };
+  } catch (err) {
+    return { ok: false, error: message(err) };
+  }
+}
+
 export async function emailAppJoinCode(
   eventId: string,
   reset: boolean,

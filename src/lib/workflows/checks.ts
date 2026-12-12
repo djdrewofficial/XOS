@@ -118,6 +118,10 @@ export const AUTO_CHECKS: Record<string, AutoCheckFn> = {
     return ok(event.has_run_of_show, "Run of show built", "Run of show not built yet");
   },
 
+  run_of_show_ready(event) {
+    return ok(event.run_of_show_ready, "Run of show ready", "Planning checklist still open");
+  },
+
   gear_packed(event) {
     if (event.equipment_count === 0) return ok(false, "", "Load list empty");
     return ok(
@@ -155,6 +159,7 @@ export const AUTO_CHECK_LABELS: Record<string, string> = {
   planner_started: "Planner started",
   planner_complete: "Planner complete",
   run_of_show_generated: "Run of show generated",
+  run_of_show_ready: "Run of show readiness checklist clean",
   gear_packed: "Gear / load list packed",
   crew_hours_approved: "Crew hours approved",
 };

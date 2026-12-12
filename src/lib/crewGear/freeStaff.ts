@@ -44,11 +44,4 @@ export function staffFreeOnDate(args: {
   );
 }
 
-export function displayStaffName(e: {
-  first_name?: string | null;
-  last_name?: string | null;
-  stage_name?: string | null;
-}): string {
-  if (e.stage_name?.trim()) return e.stage_name.trim();
-  return [e.first_name, e.last_name].filter(Boolean).join(" ") || "Staff";
-}
+export { staffDisplayName as displayStaffName } from "@/lib/staffDisplayName";

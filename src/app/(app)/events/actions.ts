@@ -1481,6 +1481,25 @@ export async function setEventPlanningTemplate(eventId: string, formData: FormDa
   revalidatePath(`/events/${eventId}`);
 }
 
+/** Event page v2: pick XOS Planner or Vibo as the planning source for this event.
+    Does not seed or clear planner rows. Null clears the override (derive again). */
+export async function setEventPlanningSource(eventId: string, formData: FormData) {
+  await requireModule("events", "edit", { mode: "throw" });
+  await officeOnly();
+  const raw = clean(formData.get("planning_source"));
+  const value = raw === "xos" || raw === "vibo" ? raw : null;
+  const supabase = await createClient();
+  const { error } = await supabase.from("events").update({ planning_source: value }).eq("id", eventId);
+  if (error) {
+    // Column missing until migration 00265 is applied.
+    if (/planning_source|PGRST204|42703/i.test(error.message) || error.code === "PGRST204" || error.code === "42703") {
+      throw new Error("One-time setup needed: apply migration 00265_planning_source.sql, then try again.");
+    }
+    throw new Error(error.message);
+  }
+  revalidatePath(`/events/${eventId}`);
+}
+
 export async function updateEventFinancials(eventId: string, formData: FormData) {
   await requireModule("events", "edit", { mode: "throw" });
   await officeOnly();
