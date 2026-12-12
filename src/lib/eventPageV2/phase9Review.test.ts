@@ -81,10 +81,23 @@ describe("phase 9: Client / Messages / Files / Activity wiring", () => {
   });
 
   it("field staff v2 branches on the flag; classic page unchanged when flag off", () => {
-    assert.match(fsPage, /loadEventPageV2Flag/);
     assert.match(fsPage, /FieldStaffEventPageV2/);
-    assert.match(fsPage, /gateFieldStaffClients|gateFieldStaffCrew/);
+    assert.match(fsPage, /buildFieldStaffV2Payload/);
     assert.match(fsPage, /if \(eventPageV2\)/);
+  });
+
+  it("field staff flag + scan gate read company_settings with the service role (RLS hides it from field staff)", () => {
+    assert.match(fsPage, /loadEventPageV2FlagForAnyStaff\(createAdminClient\(\)\)/);
+    const gear = read("src/app/(app)/events/gearActions.ts");
+    assert.match(gear, /loadEventPageV2FlagForAnyStaff\(createAdminClient\(\)\)/);
+    const scan = gear.slice(gear.indexOf("export async function scanCaseAction"));
+    assert.match(scan, /requireEventTouch\(/);
+    assert.match(scan, /scanCaseMinLevel\(me\)/);
+  });
+
+  it("v2 Messages / Client composers keep the double-click-safe confirm gate", () => {
+    assert.match(read("src/components/MessageParts.tsx"), /confirmStep\(/);
+    assert.match(read("src/components/event-v2/ClientContactActions.tsx"), /CONFIRM_ARM_MS/);
   });
 });
 

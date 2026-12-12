@@ -1,4 +1,3 @@
-import type { ReactNode } from "react";
 import Link from "next/link";
 import CopyProposalLink from "@/components/CopyProposalLink";
 import EventFilesSection from "@/components/EventFilesSection";
@@ -303,9 +302,3 @@ export default function EventFilesTab({
   );
 }
 
-/** Marker so review tests can assert Files does not invent a contract send path. */
-export const FILES_TAB_NO_CONTRACT_SEND = true as const;
-
-export function FilesHint({ children }: { children: ReactNode }) {
-  return <p className="text-xs text-zinc-500">{children}</p>;
-}

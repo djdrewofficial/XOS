@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition, type ReactNode } from "react";
+import { useState, useTransition } from "react";
 import ScheduledComms from "@/components/ScheduledComms";
 import EventAppNotifications from "@/components/EventAppNotifications";
 import EventComms, { type EventThread, type StartableClient } from "@/components/EventComms";
@@ -171,12 +171,3 @@ function ConfirmingScheduledComms(props: {
   );
 }
 
-/** Unused helper kept for typed ReactNode slots if we later inject custom rows. */
-export function MessagesSection({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section className="min-w-0 space-y-2">
-      <h2 className="card-title">{title}</h2>
-      {children}
-    </section>
-  );
-}
