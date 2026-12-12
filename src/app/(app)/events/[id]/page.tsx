@@ -127,9 +127,8 @@ import { visibleInviteStatus } from "@/lib/eventAccess";
 import { isMissingRelation, loadJoinLinks } from "@/lib/eventAccessServer";
 import { loadWorkflowBundleForEvent } from "@/lib/workflows/loadForEvent";
 import { stageTrackerStates, todayYmdInTz } from "@/lib/workflows";
-import { readPayerModelFlag } from "@/lib/payer/flag";
-import { clientMoneySplit } from "@/lib/payer/listMoney";
-import type { Payer } from "@/lib/payer/types";
+import { loadEventPayerMoney } from "@/lib/payer/eventMoneyServer";
+import { partnerForVenue } from "@/lib/payer/resolve";
 import PayerBalanceStrip, { PayerTag } from "@/components/payer/PayerBalanceStrip";
 import FieldStaffEventPage from "./FieldStaffEventPage";
 
@@ -1653,52 +1652,14 @@ export default async function EventDetailPage({
   const pkgLiveOvertimeHourly = Number(event.package?.overtime_hourly ?? 0);
   const eventOvertimeHourly = (event as { overtime_hourly?: number | null }).overtime_hourly ?? null;
 
-  // Who pays (Phase 5): flag + venue billing partner for Received from / balance strip.
-  const [payerFlagRes, partnerRes] = await Promise.all([
-    supabase.from("company_settings").select("payer_model_enabled").eq("id", true).maybeSingle(),
-    event.venue_id
-      ? supabase
-          .from("billing_partners")
-          .select("id, name, venue_id")
-          .eq("venue_id", event.venue_id)
-          .eq("is_active", true)
-          .maybeSingle()
-      : Promise.resolve({ data: null, error: null }),
-  ]);
-  const payerModelEnabled = readPayerModelFlag(payerFlagRes.data, payerFlagRes.error);
-  // Look up by venue_id — never hard-code a partner name. Missing table → no partner.
-  const billingPartnerForForm =
-    payerModelEnabled && partnerRes.data && !partnerRes.error
-      ? (partnerRes.data as { id: string; name: string })
-      : null;
-
-  let payerClientBalance = 0;
-  let payerVenueBalance = 0;
-  if (payerModelEnabled) {
-    const evPayer = event as {
-      package_payer?: Payer | null;
-      fees_payer?: Payer | null;
-    };
-    const split = clientMoneySplit({
-      packageAmount: Number(pkgPrice),
-      packagePayer: evPayer.package_payer ?? null,
-      feeAmount: Number(event.overtime_fee ?? 0) + Number(event.travel_fee ?? 0) + venueSetupFee,
-      feesPayer: evPayer.fees_payer ?? null,
-      discountAmount: Number(event.discount1_amount ?? 0) + Number(event.discount2_amount ?? 0),
-      addons: addonRows.map((ea) => ({
-        amount: addonLine(ea),
-        payer: ((ea as { payer?: Payer | null }).payer ?? null) as Payer | null,
-      })),
-      payments: approvedPayments.map((p: Payment & { payer?: Payer | null; method?: string }) => ({
-        amount: Number(p.amount),
-        payer: p.payer ?? null,
-        method: p.method ?? null,
-      })),
-      legacyHidden: financialsHidden,
-    });
-    payerClientBalance = split.clientBalance;
-    payerVenueBalance = Math.round((balance - split.clientBalance) * 100) / 100;
-  }
+  // Who pays (Phase 5). Null when payer_model_enabled is off — one settings read, nothing else.
+  const payerMoney = await loadEventPayerMoney(supabase, id).catch((e) => {
+    console.error("payer model money split failed", e);
+    return null;
+  });
+  const payerModelEnabled = payerMoney !== null;
+  const billingPartnerForForm = payerMoney ? partnerForVenue(payerMoney.ctx.partners, event.venue_id ?? null) : null;
+  const addonPayerById = new Map((payerMoney?.addons ?? []).map((a) => [a.id, a.payer]));
 
   // description + overtime pinned to the version the event was sold with (falls back to live package)
   let pkgDescription = (event.package as unknown as { description?: string | null } | null)?.description;
@@ -1891,14 +1852,7 @@ export default async function EventDetailPage({
               <div className={feeRow}>
                 <span className="text-zinc-600 dark:text-zinc-400">
                   {event.package.name}
-                  {payerModelEnabled && (
-                    <PayerTag
-                      payer={
-                        ((event as { package_payer?: Payer | null }).package_payer as Payer | null) ??
-                        (financialsHidden ? "venue" : "client")
-                      }
-                    />
-                  )}
+                  {payerMoney && <PayerTag payer={payerMoney.packagePayer} />}
                 </span>
                 <span>{money(pkgPrice)}</span>
               </div>
@@ -1907,9 +1861,7 @@ export default async function EventDetailPage({
               <div key={ea.id} className={feeRow}>
                 <span className="text-zinc-600 dark:text-zinc-400">
                   {ea.addon?.name} ({ea.quantity} @ {money(ea.price_override ?? ea.price_locked ?? ea.addon?.default_price ?? 0)})
-                  {payerModelEnabled && (
-                    <PayerTag payer={((ea as { payer?: Payer | null }).payer as Payer | null) ?? "client"} />
-                  )}
+                  {payerMoney && <PayerTag payer={addonPayerById.get(ea.id) ?? "client"} />}
                 </span>
                 <span>{money(addonLine(ea))}</span>
               </div>
@@ -1975,10 +1927,10 @@ export default async function EventDetailPage({
             <span className="font-bold text-amber-800 dark:text-amber-200">BALANCE DUE</span>
             <span className="font-black text-amber-900 dark:text-amber-100">{money(balance)}</span>
           </div>
-          {payerModelEnabled && (
+          {payerMoney && (
             <PayerBalanceStrip
-              clientBalance={payerClientBalance}
-              venueBalance={payerVenueBalance}
+              clientBalance={payerMoney.split.clientBalance}
+              venueBalance={payerMoney.split.venueBalance}
               venueLabel={billingPartnerForForm?.name ?? "Venue"}
             />
           )}
@@ -2134,7 +2086,8 @@ export default async function EventDetailPage({
             {payerModelEnabled && billingPartnerForForm && (
               <div>
                 <label className="label-xs">Received from</label>
-                <select name="payer" defaultValue="client" className="input w-44">
+                <select name="payer" defaultValue="" className="input w-44">
+                  <option value="">Auto (by method)</option>
                   <option value="client">Client</option>
                   <option value="venue">{billingPartnerForForm.name}</option>
                 </select>

@@ -2,6 +2,7 @@ import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
 import { getMe, requireModule } from "@/lib/auth";
 import { canEditPayerModel } from "@/lib/payer/flag";
+import { DRY_RUN_SECTION_LABELS } from "@/lib/payer/dryRun";
 import { money } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -15,14 +16,6 @@ type DryRunRpcRow = {
   amount: number | null;
 };
 
-const SECTION_LABELS: Record<string, string> = {
-  venue_paid_package: "Venue-paid packages → tag venue",
-  venue_paid_addon_client: "Add-ons on venue-paid → tag client",
-  check_payment_venue: "Check payments → tag venue",
-  electronic_payment_client: "Electronic payments → tag client",
-  cash_review: "Cash payments needing review",
-  odd_venue_review: "Odd venue / review",
-};
 
 export default async function PayerModelDryRunPage() {
   await requireModule("settings", "view", { mode: "redirect" });
@@ -100,7 +93,7 @@ export default async function PayerModelDryRunPage() {
         )}
         {sections.map((s) => (
           <div key={s} className="card p-4">
-            <div className="text-xs uppercase tracking-wide text-zinc-500">{SECTION_LABELS[s] ?? s}</div>
+            <div className="text-xs uppercase tracking-wide text-zinc-500">{DRY_RUN_SECTION_LABELS[s] ?? s}</div>
             <div className="mt-1 text-2xl font-black text-zinc-900 dark:text-white">{counts[s]}</div>
           </div>
         ))}

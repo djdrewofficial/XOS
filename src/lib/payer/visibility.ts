@@ -61,13 +61,15 @@ export function shouldHideAllFinancials(input: {
   return input.clientCharges <= 0.009 && input.legacyHidden;
 }
 
-/** Pay page / PayPal allowed when the couple still owes (even on a venue event). */
+/** Pay page / PayPal: a venue-paid event opens only while the couple still owes
+    their own lines; every other event keeps today's page (including Paid in full). */
 export function clientMayPayOnline(input: {
   payerModelEnabled: boolean;
   legacyHidden: boolean;
   clientBalance: number;
 }): boolean {
-  if (!input.payerModelEnabled) return !input.legacyHidden;
+  if (!input.legacyHidden) return true;
+  if (!input.payerModelEnabled) return false;
   return input.clientBalance > 0.009;
 }
 

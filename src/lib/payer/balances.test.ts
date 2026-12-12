@@ -76,7 +76,6 @@ describe("balancesByPayer", () => {
         { kind: "addon", amount: 450, itemId: "clouds" },
       ],
       payments: [{ amount: 450, status: "approved", method: "Zelle", storedPayer: "client" }],
-      inferUntaggedPayments: true,
     });
     assert.equal(clientBalance(rows), 0);
     assert.equal(venueBalance(rows), 1400);
@@ -87,7 +86,6 @@ describe("balancesByPayer", () => {
       ctx,
       lines: [{ kind: "package", amount: 1400, itemId: UNCAT }],
       payments: [{ amount: 1400, status: "approved", method: "Check" }],
-      inferUntaggedPayments: true,
     });
     assert.equal(venueBalance(rows), 0);
     assert.equal(clientBalance(rows), 0);

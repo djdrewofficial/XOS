@@ -3,13 +3,9 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { PlannerRole } from "@/lib/planning";
 import { splitSchedule } from "@/lib/scheduleLock";
 import { sanitizeEmailHtml } from "@/lib/sanitizeEmailHtml";
-import { readPayerModelFlag } from "@/lib/payer/flag";
-import { clientMoneySplit } from "@/lib/payer/listMoney";
-import {
-  coupleVisibleLines,
-  shouldHideAllFinancials,
-  type CoupleLine,
-} from "@/lib/payer/visibility";
+import { loadPayerModelFlag } from "@/lib/payer/loadContext";
+import { loadEventPayerMoney } from "@/lib/payer/eventMoneyServer";
+import { coupleVisibleLines, shouldHideAllFinancials } from "@/lib/payer/visibility";
 import type { Payer } from "@/lib/payer/types";
 
 /* Client-facing "My Event" data for the planner: package + add-ons + financials
@@ -22,13 +18,12 @@ const num = (v: unknown): number => (typeof v === "number" ? v : v ? Number(v) :
 export type AccountAddon = {
   name: string;
   detail: string | null;
-  /** Null when venue-paid under payer model (show includedBy instead). */
+  /** Null for a venue-paid line under the payer model (show includedBy instead). */
   price: number | null;
   qty: number;
   includedBy?: string | null;
   payer?: Payer;
 };
-
 export type AccountPayment = { id: string; amount: number; paidAt: string | null; method: string | null; reason: string | null; pending: boolean };
 export type AccountSchedule = { id: string; label: string | null; dueDate: string | null; amount: number; seq: number; paid: boolean };
 
@@ -41,7 +36,7 @@ export type EventAccount = {
   packageName: string | null;
   packageDescription: string | null;
   includedHours: number | null;
-  /** Null when venue-paid under payer model. */
+  /** Null when the package is venue-paid under the payer model. */
   packagePrice: number | null;
   packageIncludedBy?: string | null;
   addons: AccountAddon[];
@@ -70,29 +65,34 @@ export async function loadEventAccount(admin: SupabaseClient, eventId: string, r
   const { data: ev } = await admin.from("events").select("*").eq("id", eventId).maybeSingle();
   if (!ev) return null;
 
-  const [{ data: hiddenFlag }, flagRes] = await Promise.all([
+  // one rule everywhere: per-event flag → venue-paid package / Booked EV status / type
+  const [{ data: hiddenFlag }, payerModelEnabled] = await Promise.all([
     admin.rpc("event_financials_hidden", { p_event_id: eventId }),
-    admin.from("company_settings").select("payer_model_enabled").eq("id", true).maybeSingle(),
+    loadPayerModelFlag(admin),
   ]);
-  const legacyHidden = hiddenFlag === true;
-  const payerModelEnabled = readPayerModelFlag(flagRes.data, flagRes.error);
-
-  // Select * so generated types stay happy before/after payer columns exist.
-  const { data: eAddons } = await admin
-    .from("event_addons")
-    .select("addon_id, quantity, price_override, price_locked, description_override")
-    .eq("event_id", eventId);
-  const addonPayers = new Map<string, string | null>();
-  if (payerModelEnabled && (eAddons?.length ?? 0) > 0) {
-    const { data: payerRows } = await admin
-      .from("event_addons")
-      .select("*")
-      .eq("event_id", eventId);
-    for (const row of payerRows ?? []) {
-      const id = String((row as { addon_id?: string }).addon_id ?? "");
-      if (id) addonPayers.set(id, ((row as { payer?: string | null }).payer ?? null) as string | null);
-    }
+  const hidden = hiddenFlag === true;
+  if (payerModelEnabled) {
+    const byPayer = await loadEventAccountByPayer(admin, ev as Record<string, unknown>, role, hidden);
+    if (byPayer) return byPayer;
   }
+  // Staff always see; hosts never see money on a venue-paid event.
+  const financialsVisible = role === "staff" || !hidden;
+
+  const { data: eAddons } = await admin.from("event_addons").select("addon_id, quantity, price_override, price_locked, description_override").eq("event_id", eventId);
+  const { data: pset } = financialsVisible ? await admin.from("payment_settings").select("*").eq("id", true).maybeSingle() : { data: null };
+  const ps = (pset ?? {}) as Record<string, unknown>;
+  const onlineOn = ps.online_pay_enabled !== false;
+  const paypalEnabled = onlineOn && ps.paypal_pay_enabled !== false;
+  const feePct = Number(ps.paypal_fee_pct ?? 4);
+  const zelle = onlineOn && ps.zelle_pay_enabled !== false && ps.zelle_handle
+    ? { displayName: (ps.zelle_display_name as string) ?? "Xpress Entertainment", handle: (ps.zelle_handle as string) ?? null, memo: (ps.zelle_memo as string) ?? "Include your event date in the memo" }
+    : null;
+  const pays = financialsVisible
+    ? (await admin.from("payments").select("id, amount, status, paid_at, method, reason, scheduled_payment_id").eq("event_id", eventId).is("deleted_at", null).order("paid_at", { ascending: true })).data
+    : null;
+  const sched = financialsVisible
+    ? (await admin.from("scheduled_payments").select("id, seq, due_date, amount, label").eq("event_id", eventId).order("seq", { ascending: true })).data
+    : null;
 
   let packageName: string | null = null, packageDescription: string | null = null, includedHours: number | null = null, pkgDefault = 0;
   if (ev.package_id) {
@@ -104,7 +104,11 @@ export async function loadEventAccount(admin: SupabaseClient, eventId: string, r
       pkgDefault = num(pkg.default_price);
     }
   }
-  const rawPackagePrice = num(ev.package_price_override ?? ev.package_price_locked ?? pkgDefault);
+  // ?? (not ||) so a legitimate $0 comp override is honored — || treats 0 as
+  // falsy and would fall through to the catalog price. Coalesce the RAW values
+  // before num() so null (unset) falls through but 0 (comped) sticks. Mirrors
+  // eventTotal / feeSummary.
+  const packagePrice = financialsVisible ? num(ev.package_price_override ?? ev.package_price_locked ?? pkgDefault) : 0;
 
   const addonIds = (eAddons ?? []).map((a) => a.addon_id).filter(Boolean);
   const meta = new Map<string, { name: string; description: string | null; default_price: number }>();
@@ -112,259 +116,48 @@ export async function loadEventAccount(admin: SupabaseClient, eventId: string, r
     const { data: m } = await admin.from("addons").select("id, name, client_facing_name, description, default_price").in("id", addonIds);
     for (const x of m ?? []) meta.set(x.id, { name: x.client_facing_name || x.name, description: x.description ?? null, default_price: num(x.default_price) });
   }
-
-  type AddonRaw = {
-    addon_id: string;
-    quantity: number | null;
-    price_override: number | null;
-    price_locked: number | null;
-    description_override: string | null;
-    payer?: string | null;
-  };
-  const addonRaws: AddonRaw[] = (eAddons ?? []).map((a) => ({
-    addon_id: a.addon_id as string,
-    quantity: a.quantity as number | null,
-    price_override: a.price_override as number | null,
-    price_locked: a.price_locked as number | null,
-    description_override: a.description_override as string | null,
-    payer: addonPayers.get(String(a.addon_id)) ?? null,
-  }));
-
-  let venueName: string | null = null;
-  let venueSetupFee = 0;
-  if (ev.venue_id) {
-    const { data: ven } = await admin.from("venues").select("name, setup_fee").eq("id", ev.venue_id).maybeSingle();
-    venueName = (ven?.name as string | null) ?? null;
-    venueSetupFee = num(ven?.setup_fee);
-  }
-
-  const travelFeeRaw = num(ev.travel_fee);
-  const overtimeFeeRaw = num(ev.overtime_fee);
-  const feeAmount = travelFeeRaw + overtimeFeeRaw + venueSetupFee;
-  const discount1 = num(ev.discount1_amount);
-  const discount2 = num(ev.discount2_amount);
-  const discountAmount = discount1 + discount2;
-
-  const packagePayer = (ev.package_payer as Payer | null | undefined) ?? null;
-  const feesPayer = (ev.fees_payer as Payer | null | undefined) ?? null;
-
-  // When flag off: exact classic path (hide whole money when legacy hidden).
-  if (!payerModelEnabled) {
-    const financialsVisible = role === "staff" || !legacyHidden;
-    const { data: pset } = financialsVisible ? await admin.from("payment_settings").select("*").eq("id", true).maybeSingle() : { data: null };
-    const ps = (pset ?? {}) as Record<string, unknown>;
-    const onlineOn = ps.online_pay_enabled !== false;
-    const paypalEnabled = onlineOn && ps.paypal_pay_enabled !== false;
-    const feePct = Number(ps.paypal_fee_pct ?? 4);
-    const zelle = onlineOn && ps.zelle_pay_enabled !== false && ps.zelle_handle
-      ? { displayName: (ps.zelle_display_name as string) ?? "Xpress Entertainment", handle: (ps.zelle_handle as string) ?? null, memo: (ps.zelle_memo as string) ?? "Include your event date in the memo" }
-      : null;
-    const pays = financialsVisible
-      ? (await admin.from("payments").select("id, amount, status, paid_at, method, reason, scheduled_payment_id").eq("event_id", eventId).is("deleted_at", null).order("paid_at", { ascending: true })).data
-      : null;
-    const sched = financialsVisible
-      ? (await admin.from("scheduled_payments").select("id, seq, due_date, amount, label").eq("event_id", eventId).order("seq", { ascending: true })).data
-      : null;
-
-    const packagePrice = financialsVisible ? rawPackagePrice : 0;
-    const addons: AccountAddon[] = addonRaws.map((a) => {
-      const mm = meta.get(a.addon_id);
-      const unit = num(a.price_override ?? a.price_locked ?? mm?.default_price ?? 0);
-      const qty = a.quantity ?? 1;
-      return { name: mm?.name ?? "Add-on", detail: a.description_override || mm?.description || null, price: financialsVisible ? unit * qty : 0, qty };
-    });
-    const travelFee = financialsVisible ? travelFeeRaw : 0;
-    const overtimeFee = financialsVisible ? overtimeFeeRaw : 0;
-    const setup = financialsVisible ? venueSetupFee : 0;
-    const discounts = financialsVisible
-      ? [
-          { label: ev.discount1_label || "Discount", amount: discount1 },
-          { label: ev.discount2_label || "Discount", amount: discount2 },
-        ].filter((d) => d.amount > 0)
-      : [];
-    const addonsTotal = addons.reduce((s, a) => s + (a.price ?? 0), 0);
-    const discountTotal = discounts.reduce((s, d) => s + d.amount, 0);
-    const total = packagePrice + addonsTotal + travelFee + overtimeFee + setup - discountTotal;
-    const payments: AccountPayment[] = (pays ?? []).map((p) => ({
-      id: p.id, amount: num(p.amount), paidAt: p.paid_at, method: p.method, reason: p.reason, pending: p.status === "pending",
-    }));
-    const paid = payments.filter((p) => !p.pending).reduce((s, p) => s + p.amount, 0);
-    const balance = total - paid;
-    const schedRows = (sched ?? []).map((s) => ({
-      id: s.id as string,
-      seq: Number(s.seq ?? 0),
-      amount: num(s.amount),
-      due_date: (s.due_date as string) ?? null,
-      label: (s.label as string) ?? null,
-    }));
-    const approvedRefs = (pays ?? [])
-      .filter((p) => p.status === "approved")
-      .map((p) => ({ amount: num(p.amount), scheduled_payment_id: (p.scheduled_payment_id as string | null) ?? null }));
-    const lockedIds = new Set(splitSchedule(schedRows, approvedRefs, "seq").locked.map((r) => r.id));
-    const schedule: AccountSchedule[] = schedRows.map((s) => ({
-      id: s.id,
-      label: s.label,
-      dueDate: s.due_date,
-      amount: s.amount,
-      seq: s.seq,
-      paid: lockedIds.has(s.id),
-    }));
-
-    return {
-      financialsVisible, payToken: financialsVisible ? ((ev.pay_token as string) ?? null) : null, feePct, paypalEnabled, zelle,
-      packageName, packageDescription, includedHours, packagePrice, addons, travelFee, overtimeFee,
-      discounts, total, paid, balance, billingTerms: financialsVisible ? ev.billing_terms ?? null : null, payments, schedule,
-    };
-  }
-
-  // --- payer_model_enabled ---
-  const addonLinesForSplit = addonRaws.map((a) => {
+  const addons: AccountAddon[] = (eAddons ?? []).map((a) => {
     const mm = meta.get(a.addon_id);
+    // ?? (not ||) so a $0 comped/free add-on price is honored, matching feeSummary.
     const unit = num(a.price_override ?? a.price_locked ?? mm?.default_price ?? 0);
     const qty = a.quantity ?? 1;
-    return {
-      amount: unit * qty,
-      payer: (a.payer as Payer | null | undefined) ?? null,
-      name: mm?.name ?? "Add-on",
-      detail: a.description_override || mm?.description || null,
-      qty,
-      id: a.addon_id,
-    };
+    return { name: mm?.name ?? "Add-on", detail: a.description_override || mm?.description || null, price: financialsVisible ? unit * qty : 0, qty };
   });
 
-  const { data: payRows } = await admin
-    .from("payments")
-    .select("id, amount, status, paid_at, method, reason, scheduled_payment_id, payer")
-    .eq("event_id", eventId)
-    .is("deleted_at", null)
-    .order("paid_at", { ascending: true });
-
-  const split = clientMoneySplit({
-    packageAmount: rawPackagePrice,
-    packagePayer,
-    feeAmount,
-    feesPayer,
-    discountAmount,
-    addons: addonLinesForSplit.map((a) => ({ amount: a.amount, payer: a.payer })),
-    payments: (payRows ?? [])
-      .filter((p) => p.status === "approved")
-      .map((p) => ({
-        amount: num(p.amount),
-        payer: (p.payer as Payer | null | undefined) ?? null,
-        method: p.method,
-      })),
-    legacyHidden,
-  });
-
-  const hideAll = shouldHideAllFinancials({
-    payerModelEnabled: true,
-    legacyHidden,
-    clientCharges: split.clientTotal,
-  });
-  const financialsVisible = role === "staff" || !hideAll;
-
-  const { data: pset } = financialsVisible ? await admin.from("payment_settings").select("*").eq("id", true).maybeSingle() : { data: null };
-  const ps = (pset ?? {}) as Record<string, unknown>;
-  const onlineOn = ps.online_pay_enabled !== false;
-  const paypalEnabled = onlineOn && ps.paypal_pay_enabled !== false;
-  const feePct = Number(ps.paypal_fee_pct ?? 4);
-  const zelle = onlineOn && ps.zelle_pay_enabled !== false && ps.zelle_handle
-    ? { displayName: (ps.zelle_display_name as string) ?? "Xpress Entertainment", handle: (ps.zelle_handle as string) ?? null, memo: (ps.zelle_memo as string) ?? "Include your event date in the memo" }
-    : null;
-
-  if (!financialsVisible) {
-    return {
-      financialsVisible: false,
-      payToken: null,
-      feePct,
-      paypalEnabled: false,
-      zelle: null,
-      packageName,
-      packageDescription,
-      includedHours,
-      packagePrice: 0,
-      addons: addonLinesForSplit.map((a) => ({ name: a.name, detail: a.detail, price: 0, qty: a.qty })),
-      travelFee: 0,
-      overtimeFee: 0,
-      discounts: [],
-      total: 0,
-      paid: 0,
-      balance: 0,
-      billingTerms: null,
-      payments: [],
-      schedule: [],
-    };
+  const travelFee = financialsVisible ? num(ev.travel_fee) : 0;
+  const overtimeFee = financialsVisible ? num(ev.overtime_fee) : 0;
+  // Venue setup fee — the admin view and the /pay page both include this; without
+  // it the couple's "My Event" balance was lower than what they actually owe.
+  let venueSetupFee = 0;
+  if (financialsVisible && ev.venue_id) {
+    const { data: ven } = await admin.from("venues").select("setup_fee").eq("id", ev.venue_id).maybeSingle();
+    venueSetupFee = num(ven?.setup_fee);
   }
+  const discounts = financialsVisible
+    ? [
+        { label: ev.discount1_label || "Discount", amount: num(ev.discount1_amount) },
+        { label: ev.discount2_label || "Discount", amount: num(ev.discount2_amount) },
+      ].filter((d) => d.amount > 0)
+    : [];
 
-  const resolvePayer = (stored: Payer | null | undefined, kind: "package" | "fees" | "addon"): Payer => {
-    if (stored === "client" || stored === "venue") return stored;
-    if (!legacyHidden) return "client";
-    if (kind === "package") return "venue";
-    return "client";
-  };
+  const addonsTotal = addons.reduce((s, a) => s + (a.price ?? 0), 0);
+  const discountTotal = discounts.reduce((s, d) => s + d.amount, 0);
+  const total = packagePrice + addonsTotal + travelFee + overtimeFee + venueSetupFee - discountTotal;
 
-  const coupleLines: CoupleLine[] = [
-    {
-      id: "package",
-      name: packageName ?? "Package",
-      price: rawPackagePrice,
-      payer: resolvePayer(packagePayer, "package"),
-    },
-    ...addonLinesForSplit.map((a) => ({
-      id: a.id,
-      name: a.name,
-      detail: a.detail,
-      qty: a.qty,
-      price: a.amount,
-      payer: resolvePayer(a.payer, "addon"),
-    })),
-  ];
-  const visible = coupleVisibleLines(coupleLines, venueName);
-  const pkgVis = visible.find((l) => l.id === "package")!;
-  const addonVis = visible.filter((l) => l.id !== "package");
-
-  const feesAreClient = resolvePayer(feesPayer, "fees") === "client";
-  const included = venueName?.trim() ? `Included by ${venueName.trim()}` : "Included by venue";
-
-  const discounts = [
-    { label: ev.discount1_label || "Discount", amount: discount1 },
-    { label: ev.discount2_label || "Discount", amount: discount2 },
-  ].filter((d) => d.amount > 0);
-
-  // Client payments only
-  const clientPays = (payRows ?? []).filter((p) => {
-    const payer = (p.payer as Payer | null | undefined) ?? (legacyHidden && (p.method ?? "").toLowerCase() === "check" ? "venue" : "client");
-    return payer === "client";
-  });
-  const payments: AccountPayment[] = clientPays.map((p) => ({
-    id: p.id,
-    amount: num(p.amount),
-    paidAt: p.paid_at,
-    method: p.method,
-    reason: p.reason,
-    pending: p.status === "pending",
+  const payments: AccountPayment[] = (pays ?? []).map((p) => ({
+    id: p.id, amount: num(p.amount), paidAt: p.paid_at, method: p.method, reason: p.reason, pending: p.status === "pending",
   }));
   const paid = payments.filter((p) => !p.pending).reduce((s, p) => s + p.amount, 0);
-
-  const { data: sched } = await admin
-    .from("scheduled_payments")
-    .select("id, seq, due_date, amount, label, payer")
-    .eq("event_id", eventId)
-    .order("seq", { ascending: true });
-
-  // Prefer client-tagged schedule rows when the column exists; else all rows.
-  const schedFiltered = (sched ?? []).filter((s) => {
-    const p = (s as { payer?: string | null }).payer;
-    return p == null || p === "client";
-  });
-  const schedRows = schedFiltered.map((s) => ({
+  const balance = total - paid;
+  // Net actual approved payment amounts (linked or unlinked) against the schedule.
+  const schedRows = (sched ?? []).map((s) => ({
     id: s.id as string,
     seq: Number(s.seq ?? 0),
     amount: num(s.amount),
     due_date: (s.due_date as string) ?? null,
     label: (s.label as string) ?? null,
   }));
-  const approvedRefs = clientPays
+  const approvedRefs = (pays ?? [])
     .filter((p) => p.status === "approved")
     .map((p) => ({ amount: num(p.amount), scheduled_payment_id: (p.scheduled_payment_id as string | null) ?? null }));
   const lockedIds = new Set(splitSchedule(schedRows, approvedRefs, "seq").locked.map((r) => r.id));
@@ -378,6 +171,107 @@ export async function loadEventAccount(admin: SupabaseClient, eventId: string, r
   }));
 
   return {
+    financialsVisible, payToken: financialsVisible ? ((ev.pay_token as string) ?? null) : null, feePct, paypalEnabled, zelle,
+    packageName, packageDescription, includedHours, packagePrice, addons, travelFee, overtimeFee,
+    discounts, total, paid, balance, billingTerms: financialsVisible ? ev.billing_terms ?? null : null, payments, schedule,
+  };
+}
+
+/* payer_model_enabled: the couple sees their own lines with prices, venue-paid
+   lines as "Included by <venue>", and only their own payments / balance. */
+async function loadEventAccountByPayer(
+  admin: SupabaseClient,
+  ev: Record<string, unknown>,
+  role: PlannerRole,
+  legacyHidden: boolean,
+): Promise<EventAccount | null> {
+  const eventId = ev.id as string;
+  const [money, pkgRes, venueRes, schedRes] = await Promise.all([
+    loadEventPayerMoney(admin, eventId),
+    ev.package_id
+      ? admin.from("packages").select("name, client_facing_name, description, included_hours").eq("id", ev.package_id as string).maybeSingle()
+      : Promise.resolve({ data: null }),
+    ev.venue_id ? admin.from("venues").select("name").eq("id", ev.venue_id as string).maybeSingle() : Promise.resolve({ data: null }),
+    admin.from("scheduled_payments").select("id, seq, due_date, amount, label, payer").eq("event_id", eventId).order("seq", { ascending: true }),
+  ]);
+  if (!money) return null;
+  const { split } = money;
+
+  const pkg = pkgRes.data as { name: string; client_facing_name: string | null; description: string | null; included_hours: number | null } | null;
+  const packageName = pkg ? pkg.client_facing_name || pkg.name : null;
+  const packageDescription = pkg ? ((ev.package_description_override as string | null) || pkg.description || null) : null;
+  const includedHours = pkg?.included_hours ?? null;
+  const venueName = ((venueRes.data as { name?: string | null } | null)?.name ?? null) as string | null;
+
+  const addonIds = money.addons.map((a) => a.addonId);
+  const meta = new Map<string, { name: string; description: string | null }>();
+  if (addonIds.length) {
+    const { data: m } = await admin.from("addons").select("id, name, client_facing_name, description").in("id", addonIds);
+    for (const x of m ?? []) meta.set(x.id, { name: x.client_facing_name || x.name, description: x.description ?? null });
+  }
+
+  const hideAll = shouldHideAllFinancials({ payerModelEnabled: true, legacyHidden, clientCharges: split.clientCharges });
+  const financialsVisible = role === "staff" || !hideAll;
+
+  const addonLines = money.addons.map((a) => ({
+    id: a.id,
+    name: meta.get(a.addonId)?.name ?? "Add-on",
+    detail: a.descriptionOverride || meta.get(a.addonId)?.description || null,
+    qty: a.quantity,
+    price: a.amount,
+    payer: a.payer,
+  }));
+
+  if (!financialsVisible) {
+    return {
+      financialsVisible: false, payToken: null, feePct: 4, paypalEnabled: false, zelle: null,
+      packageName, packageDescription, includedHours, packagePrice: 0,
+      addons: addonLines.map((a) => ({ name: a.name, detail: a.detail, price: 0, qty: a.qty })),
+      travelFee: 0, overtimeFee: 0, discounts: [], total: 0, paid: 0, balance: 0, billingTerms: null, payments: [], schedule: [],
+    };
+  }
+
+  const { data: pset } = await admin.from("payment_settings").select("*").eq("id", true).maybeSingle();
+  const ps = (pset ?? {}) as Record<string, unknown>;
+  const onlineOn = ps.online_pay_enabled !== false;
+  const paypalEnabled = onlineOn && ps.paypal_pay_enabled !== false;
+  const feePct = Number(ps.paypal_fee_pct ?? 4);
+  const zelle = onlineOn && ps.zelle_pay_enabled !== false && ps.zelle_handle
+    ? { displayName: (ps.zelle_display_name as string) ?? "Xpress Entertainment", handle: (ps.zelle_handle as string) ?? null, memo: (ps.zelle_memo as string) ?? "Include your event date in the memo" }
+    : null;
+
+  const visible = coupleVisibleLines(
+    [{ id: "package", name: packageName ?? "Package", price: money.packageAmount, payer: money.packagePayer }, ...addonLines],
+    venueName,
+  );
+  const pkgVis = visible[0];
+  const addonVis = visible.slice(1);
+  const feesAreClient = money.feesPayer === "client";
+  const included = venueName?.trim() ? `Included by ${venueName.trim()}` : "Included by venue";
+
+  const discounts = [
+    { label: (ev.discount1_label as string) || "Discount", amount: num(ev.discount1_amount) },
+    { label: (ev.discount2_label as string) || "Discount", amount: num(ev.discount2_amount) },
+  ].filter((d) => d.amount > 0);
+
+  const clientPays = money.payments.filter((p) => p.payer === "client");
+  const payments: AccountPayment[] = clientPays.map((p) => ({
+    id: p.id, amount: p.amount, paidAt: p.paid_at, method: p.method, reason: p.reason, pending: p.status === "pending",
+  }));
+
+  // Untagged schedule rows on a venue-paid event are the venue's until someone tags them.
+  const schedRows = ((schedRes.data ?? []) as Array<{ id: string; seq: number | null; due_date: string | null; amount: number | null; label: string | null; payer?: string | null }>)
+    .filter((s) => (s.payer ?? (legacyHidden ? "venue" : "client")) === "client")
+    .map((s) => ({ id: s.id, seq: Number(s.seq ?? 0), amount: num(s.amount), due_date: s.due_date ?? null, label: s.label ?? null }));
+  const approvedRefs = clientPays
+    .filter((p) => p.status === "approved")
+    .map((p) => ({ amount: p.amount, scheduled_payment_id: p.scheduled_payment_id }));
+  const lockedIds = new Set(splitSchedule(schedRows, approvedRefs, "seq").locked.map((r) => r.id));
+  const schedule: AccountSchedule[] = schedRows.map((s) => ({
+    id: s.id, label: s.label, dueDate: s.due_date, amount: s.amount, seq: s.seq, paid: lockedIds.has(s.id),
+  }));
+
+  return {
     financialsVisible: true,
     payToken: (ev.pay_token as string) ?? null,
     feePct,
@@ -388,23 +282,16 @@ export async function loadEventAccount(admin: SupabaseClient, eventId: string, r
     includedHours,
     packagePrice: pkgVis.price,
     packageIncludedBy: pkgVis.includedBy,
-    addons: addonVis.map((a) => ({
-      name: a.name,
-      detail: a.detail,
-      price: a.price,
-      qty: a.qty,
-      includedBy: a.includedBy,
-      payer: a.payer,
-    })),
-    travelFee: feesAreClient ? travelFeeRaw : 0,
-    overtimeFee: feesAreClient ? overtimeFeeRaw : 0,
-    travelIncludedBy: !feesAreClient && travelFeeRaw > 0 ? included : null,
-    overtimeIncludedBy: !feesAreClient && overtimeFeeRaw > 0 ? included : null,
+    addons: addonVis.map((a) => ({ name: a.name, detail: a.detail, price: a.price, qty: a.qty, includedBy: a.includedBy, payer: a.payer })),
+    travelFee: feesAreClient ? money.travelFee : 0,
+    overtimeFee: feesAreClient ? money.overtimeFee : 0,
+    travelIncludedBy: !feesAreClient && money.travelFee > 0 ? included : null,
+    overtimeIncludedBy: !feesAreClient && money.overtimeFee > 0 ? included : null,
     discounts,
-    total: split.clientTotal,
+    total: split.clientCharges,
     paid: split.clientPaid,
     balance: split.clientBalance,
-    billingTerms: ev.billing_terms ?? null,
+    billingTerms: (ev.billing_terms as string | null) ?? null,
     payments,
     schedule,
   };

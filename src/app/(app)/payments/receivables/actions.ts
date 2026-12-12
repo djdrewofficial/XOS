@@ -2,9 +2,10 @@
 
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
-import { requireModule } from "@/lib/auth";
+import { getMe, requireModule } from "@/lib/auth";
+import { requireOffice } from "@/lib/fieldStaff";
 import { recordPayment } from "@/lib/paymentOps";
-import { readPayerModelFlag } from "@/lib/payer/flag";
+import { loadPayerModelFlag } from "@/lib/payer/loadContext";
 
 function clean(v: FormDataEntryValue | null): string | null {
   if (v == null) return null;
@@ -16,16 +17,13 @@ function num(v: FormDataEntryValue | null): number {
   return Number(clean(v) ?? 0) || 0;
 }
 
-/** Record a venue check against an open receivable (payer=venue). */
+/** Record a venue check against an open receivable (payer=venue). recordPayment
+    refuses a partner that isn't the event venue's. */
 export async function recordVenueCheck(formData: FormData) {
   await requireModule("payments", "edit", { mode: "throw" });
   const supabase = await createClient();
-  const { data: settings, error } = await supabase
-    .from("company_settings")
-    .select("payer_model_enabled")
-    .eq("id", true)
-    .maybeSingle();
-  if (!readPayerModelFlag(settings, error)) {
+  requireOffice(await getMe(supabase));
+  if (!(await loadPayerModelFlag(supabase))) {
     throw new Error("Turn on Who pays (Settings → Billing partners) before recording venue checks.");
   }
 

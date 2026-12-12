@@ -4,6 +4,9 @@ import { loadEventBundle } from "@/lib/documentRender";
 import { buildScheduleRows, parseSchedulePlan, type SchedulePlan } from "@/lib/paymentSchedule";
 import { splitSchedule, type SchedRow } from "@/lib/scheduleLock";
 import { writeSchedulePreservingPaid } from "@/lib/scheduleWrite";
+import { loadEventPayerMoney } from "@/lib/payer/eventMoneyServer";
+import { paymentMethodKind } from "@/lib/payer/eventMoney";
+import { partnerForVenue } from "@/lib/payer/resolve";
 
 export function assertPaymentAmount(amount: number) {
   if (!(amount > 0)) throw new Error("Enter a payment amount greater than $0.");
@@ -16,10 +19,34 @@ export type RecordPaymentInput = {
   reason: string | null;
   paidAt: string | null;
   notes: string | null;
-  /** Who pays — set when payer_model_enabled; omit for classic. */
+  /** Who paid. Ignored unless payer_model_enabled; when omitted the payer is
+      inferred (a Check on an event with venue-paid charges → venue, else client). */
   payer?: "client" | "venue" | null;
   billingPartnerId?: string | null;
 };
+
+/** Payer columns for a new payment, or null when payer_model_enabled is off
+    (classic insert, no new columns touched). */
+export async function decidePaymentPayer(
+  supabase: SupabaseClient,
+  input: Pick<RecordPaymentInput, "eventId" | "method" | "payer" | "billingPartnerId">,
+): Promise<{ payer: "client" | "venue"; billing_partner_id: string | null; payer_source: "rule" | "override" } | null> {
+  const money = await loadEventPayerMoney(supabase, input.eventId);
+  if (!money) return null;
+  const inferred: "client" | "venue" =
+    money.split.venueCharges > 0.009 && paymentMethodKind(input.method) === "check" ? "venue" : "client";
+  const payer = input.payer === "client" || input.payer === "venue" ? input.payer : inferred;
+  let partnerId: string | null = null;
+  if (payer === "venue") {
+    const eventPartner = partnerForVenue(money.ctx.partners, money.ctx.venueId);
+    if (input.billingPartnerId && eventPartner && input.billingPartnerId !== eventPartner.id) {
+      throw new Error("That billing partner is not this event's venue.");
+    }
+    partnerId = eventPartner?.id ?? null;
+    if (!partnerId) throw new Error("This event's venue has no active billing partner, so a venue payment can't be recorded.");
+  }
+  return { payer, billing_partner_id: partnerId, payer_source: payer === inferred ? "rule" : "override" };
+}
 
 /** Record a received payment and run payment_received automations. Same path as
     the Financials tab. Automations may queue client mail; the caller sends it
@@ -38,11 +65,8 @@ export async function recordPayment(
     paid_at: input.paidAt ?? new Date().toISOString(),
     notes: input.notes,
   };
-  if (input.payer === "client" || input.payer === "venue") {
-    row.payer = input.payer;
-    row.billing_partner_id = input.payer === "venue" ? (input.billingPartnerId ?? null) : null;
-    row.payer_source = "override";
-  }
+  const payerCols = await decidePaymentPayer(supabase, input);
+  if (payerCols) Object.assign(row, payerCols);
   const { data: inserted, error } = await supabase.from("payments").insert(row).select("id").single();
   if (error) throw new Error(error.message);
   await runAutomations(supabase, input.eventId, "payment_received", {

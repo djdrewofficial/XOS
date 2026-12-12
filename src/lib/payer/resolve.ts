@@ -52,7 +52,17 @@ export function resolveLinePayer(
 
   const eventDate = dateOnly(ctx.eventDate);
   const packageId = itemId && lineKind === "package" ? itemId : ctx.packageId;
+  const packageCategoryId =
+    packageId && packageId !== ctx.packageId
+      ? (ctx.packageCategories?.[packageId] ?? null)
+      : ctx.packageCategoryId;
+  const addonCategoryId =
+    lineKind === "addon" && itemId && ctx.addonCategories && itemId in ctx.addonCategories
+      ? ctx.addonCategories[itemId]
+      : (ctx.addonCategoryId ?? null);
+  const activePartners = new Set(ctx.partners.filter((p) => p.is_active).map((p) => p.id));
   const sorted = [...ctx.rules]
+    .filter((r) => activePartners.has(r.billing_partner_id))
     .filter((r) => ruleActiveOn(r, eventDate))
     .filter((r) => r.venue_id == null || r.venue_id === ctx.venueId)
     .filter((r) => r.inquiry_source_id == null || r.inquiry_source_id === ctx.inquirySourceId)
@@ -63,7 +73,7 @@ export function resolveLinePayer(
     })
     .filter((r) => {
       if (r.package_category_id == null) return true;
-      return lineKind === "package" && r.package_category_id === ctx.packageCategoryId;
+      return lineKind === "package" && r.package_category_id === packageCategoryId;
     })
     .filter((r) => {
       if (r.addon_id == null) return true;
@@ -71,9 +81,14 @@ export function resolveLinePayer(
     })
     .filter((r) => {
       if (r.addon_category_id == null) return true;
-      return lineKind === "addon" && r.addon_category_id === (ctx.addonCategoryId ?? null);
+      return lineKind === "addon" && r.addon_category_id === addonCategoryId;
     })
-    .sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id));
+    .sort(
+      (a, b) =>
+        a.priority - b.priority ||
+        (a.created_at ?? "").localeCompare(b.created_at ?? "") ||
+        a.id.localeCompare(b.id),
+    );
 
   const hit = sorted[0];
   if (!hit) {

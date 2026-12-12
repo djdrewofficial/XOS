@@ -1,100 +1,18 @@
 import type { DryRunRow, DryRunSummary, Payer } from "./types";
 
-export type LegacyHiddenEvent = {
-  id: string;
-  name: string | null;
-  venueId: string | null;
-  venueName: string | null;
-  packageAmount: number;
-  packagePayer: string | null;
-  addons: Array<{ id: string; name: string | null; amount: number; payer: string | null }>;
-  payments: Array<{ id: string; method: string | null; amount: number; payer: string | null; deletedAt?: string | null }>;
+/** Section keys returned by payer_model_dry_run() (migration 00261). */
+export const DRY_RUN_SECTION_LABELS: Record<string, string> = {
+  venue_paid_package: "Packages at a billing-partner venue → tag venue",
+  venue_paid_fees_client: "Fees at a billing-partner venue → tag client",
+  venue_paid_addon_client: "Add-ons on venue-paid events → tag client",
+  check_payment_venue: "Check payments at a billing-partner venue → tag venue",
+  electronic_payment_client: "Electronic payments (Zelle / PayPal / Stripe / card) → tag client",
+  cash_review: "Cash payments — review by hand",
+  check_review_no_partner: "Checks on venue-paid events with no billing partner — review",
+  odd_venue_review: "Venue-paid events at a venue with no billing partner — review",
+  partner_venue_unflagged_review: "Billing-partner venue but venue_pays_dj is off — review",
+  venue_paid_schedule_review: "Payment schedules on venue-paid events — review",
 };
-
-/** Pure dry-run report — same sections as public.payer_model_dry_run(). */
-export function buildDryRunReport(input: {
-  events: LegacyHiddenEvent[];
-  billingPartnerVenueIds: Set<string>;
-}): DryRunSummary {
-  const rows: DryRunRow[] = [];
-
-  for (const e of input.events) {
-    const atPartner = !!(e.venueId && input.billingPartnerVenueIds.has(e.venueId));
-
-    if (!e.packagePayer) {
-      rows.push({
-        section: "venue_paid_package",
-        eventId: e.id,
-        eventName: e.name,
-        detail: "Package would be tagged venue (legacy venue-paid)",
-        proposedPayer: "venue",
-        amount: e.packageAmount,
-      });
-    }
-
-    for (const a of e.addons) {
-      if (a.payer) continue;
-      rows.push({
-        section: "venue_paid_addon_client",
-        eventId: e.id,
-        eventName: e.name,
-        detail: `Add-on ${a.name ?? a.id} would be tagged client`,
-        proposedPayer: "client",
-        amount: a.amount,
-      });
-    }
-
-    for (const p of e.payments) {
-      if (p.deletedAt || p.payer) continue;
-      const method = (p.method ?? "").trim().toLowerCase();
-      if (method === "check") {
-        rows.push({
-          section: "check_payment_venue",
-          eventId: e.id,
-          eventName: e.name,
-          detail: `Check payment ${p.id} would be tagged venue`,
-          proposedPayer: "venue",
-          amount: p.amount,
-        });
-      } else if (["zelle", "paypal", "stripe", "card", "credit card", "credit_card"].includes(method)) {
-        rows.push({
-          section: "electronic_payment_client",
-          eventId: e.id,
-          eventName: e.name,
-          detail: `${p.method} payment ${p.id} would be tagged client`,
-          proposedPayer: "client",
-          amount: p.amount,
-        });
-      } else if (method === "cash") {
-        rows.push({
-          section: "cash_review",
-          eventId: e.id,
-          eventName: e.name,
-          detail: `Cash payment ${p.id} needs review`,
-          proposedPayer: null,
-          amount: p.amount,
-        });
-      }
-    }
-
-    if (!atPartner) {
-      rows.push({
-        section: "odd_venue_review",
-        eventId: e.id,
-        eventName: e.name,
-        detail: `Venue-paid flag but venue is ${e.venueName ?? "(none)"} — review`,
-        proposedPayer: null,
-        amount: null,
-      });
-    }
-  }
-
-  const counts: Record<string, number> = {};
-  for (const r of rows) {
-    counts[r.section] = (counts[r.section] ?? 0) + 1;
-  }
-  return { counts, rows };
-}
 
 export function summarizeDryRunPayers(rows: DryRunRow[]): { venue: number; client: number; review: number } {
   let venue = 0;
@@ -115,7 +33,7 @@ export function mapSqlDryRunRows(
     event_name: string | null;
     detail: string;
     proposed_payer: string | null;
-    amount: number | null;
+    amount: number | string | null;
   }>,
 ): DryRunSummary {
   const mapped: DryRunRow[] = rows.map((r) => ({

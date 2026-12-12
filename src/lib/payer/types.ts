@@ -34,6 +34,7 @@ export type BillingPayerRule = {
   effective_to: string | null;
   is_active: boolean;
   notes: string | null;
+  created_at?: string | null;
 };
 
 export type ResolveContext = {
@@ -44,8 +45,12 @@ export type ResolveContext = {
   packageId: string | null;
   packageCategoryId: string | null;
   payerMode?: PayerMode | null;
-  /** Add-on category when resolving an add-on line. */
+  /** Add-on category when resolving a single add-on line. */
   addonCategoryId?: string | null;
+  /** Add-on id → category, for resolving several add-on lines with one context. */
+  addonCategories?: Record<string, string | null>;
+  /** Package id → category, when resolving a package other than the event's current one. */
+  packageCategories?: Record<string, string | null>;
   rules: BillingPayerRule[];
   partners: BillingPartner[];
 };
@@ -89,7 +94,11 @@ export type DryRunSection =
   | "check_payment_venue"
   | "electronic_payment_client"
   | "cash_review"
-  | "odd_venue_review";
+  | "odd_venue_review"
+  | "venue_paid_fees_client"
+  | "check_review_no_partner"
+  | "partner_venue_unflagged_review"
+  | "venue_paid_schedule_review";
 
 export type DryRunRow = {
   section: DryRunSection | string;
