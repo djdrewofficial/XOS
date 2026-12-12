@@ -1,10 +1,12 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { requireModule } from "@/lib/auth";
+import { getMe, requireModule } from "@/lib/auth";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { logPackageFieldChanges, nonNegativeMoney } from "@/lib/packageAudit";
+import { canEditServiceBoxes, embedPackageItemsInSnapshot } from "@/lib/serviceBoxes";
+import type { PackageItemRow } from "@/lib/serviceBoxes";
 
 function clean(v: FormDataEntryValue | null): string | null {
   const s = (v ?? "").toString().trim();
@@ -29,7 +31,8 @@ async function actorName(supabase: Awaited<ReturnType<typeof createClient>>): Pr
 }
 
 /* After a catalog save: "new" bumps current_version and snapshots it (events keep the
-   version they signed with); "current" rewrites the latest snapshot in place (typo fix). */
+   version they signed with); "current" rewrites the latest snapshot in place (typo fix).
+   Package snapshots also freeze package_items so booked events keep what they were sold. */
 async function snapshotVersion(
   supabase: Awaited<ReturnType<typeof createClient>>,
   table: "packages" | "addons",
@@ -44,6 +47,23 @@ async function snapshotVersion(
   // pre-migration-00030 safety: if the version tables aren't there yet, save normally
   const tolerate = (msg: string) => /could not find|does not exist|schema cache/i.test(msg);
 
+  let snapshot: Record<string, unknown> = { ...(row as Record<string, unknown>) };
+  if (table === "packages") {
+    const { data: items, error: itemsErr } = await supabase
+      .from("package_items")
+      .select(
+        "id, package_id, service_category_id, name, client_facing_text, quantity, addon_id, internal_value, needed_role, sort_order",
+      )
+      .eq("package_id", id)
+      .order("sort_order")
+      .order("id");
+    if (itemsErr) {
+      if (!tolerate(itemsErr.message)) throw new Error(itemsErr.message);
+    } else {
+      snapshot = embedPackageItemsInSnapshot(snapshot, (items ?? []) as PackageItemRow[]);
+    }
+  }
+
   if (mode === "new") {
     const newVersion = (row.current_version ?? 1) + 1;
     const { error: bumpError } = await supabase
@@ -57,12 +77,12 @@ async function snapshotVersion(
     const { error: insError } = await supabase.from(versionTable).insert({
       [fk]: id,
       version_no: newVersion,
-      snapshot: { ...row, current_version: newVersion },
+      snapshot: { ...snapshot, current_version: newVersion },
     });
     if (insError && !tolerate(insError.message)) throw new Error(insError.message);
   } else {
     const { error: upError } = await supabase.from(versionTable).upsert(
-      { [fk]: id, version_no: row.current_version ?? 1, snapshot: row },
+      { [fk]: id, version_no: row.current_version ?? 1, snapshot },
       { onConflict: `${fk},version_no` }
     );
     if (upError && !tolerate(upError.message)) throw new Error(upError.message);
@@ -156,11 +176,84 @@ export async function updateAddonCategory(id: string, formData: FormData) {
   const supabase = await createClient();
   const name = clean(formData.get("name"));
   if (!name) return;
-  const { error } = await supabase
-    .from("addon_categories")
-    .update({ name, is_active: formData.get("is_active") === "on" })
-    .eq("id", id);
+  const patch: Record<string, unknown> = {
+    name,
+    is_active: formData.get("is_active") === "on",
+  };
+  // Owner/admin may map the category onto a Money-tab service box (Phase 6).
+  if (formData.has("service_category_id")) {
+    const me = await getMe(supabase);
+    if (!canEditServiceBoxes(me)) {
+      throw new Error("Only an owner or admin can change the service box mapping.");
+    }
+    patch.service_category_id = clean(formData.get("service_category_id"));
+  }
+  const { error } = await supabase.from("addon_categories").update(patch).eq("id", id);
   if (error) throw new Error(error.message);
+  revalidatePath("/packages");
+}
+
+export async function savePackageItems(packageId: string, formData: FormData) {
+  await requireModule("packages", "edit", { mode: "throw" });
+  const supabase = await createClient();
+  const me = await getMe(supabase);
+  if (!canEditServiceBoxes(me)) {
+    throw new Error("Only an owner or admin can edit package items.");
+  }
+
+  const raw = clean(formData.get("items_json"));
+  if (!raw) throw new Error("Missing package items payload.");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("Package items payload was not valid JSON.");
+  }
+  if (!Array.isArray(parsed)) throw new Error("Package items payload must be a list.");
+
+  const rows = parsed.map((row, i) => {
+    const r = row as Record<string, unknown>;
+    const name = String(r.name ?? "").trim();
+    const service_category_id = String(r.service_category_id ?? "").trim();
+    if (!name || !service_category_id) {
+      throw new Error(`Item ${i + 1} needs a name and service box.`);
+    }
+    if (r.internal_value != null && r.internal_value !== "" && Number(r.internal_value) < 0) {
+      throw new Error(`Item ${i + 1}: internal value can't be negative.`);
+    }
+    return {
+      package_id: packageId,
+      service_category_id,
+      name,
+      client_facing_text: r.client_facing_text == null || r.client_facing_text === "" ? null : String(r.client_facing_text),
+      quantity: Math.max(0.01, Number(r.quantity) || 1),
+      addon_id: r.addon_id ? String(r.addon_id) : null,
+      internal_value:
+        r.internal_value === "" || r.internal_value == null || Number.isNaN(Number(r.internal_value))
+          ? null
+          : Number(r.internal_value),
+      needed_role: r.needed_role == null || r.needed_role === "" ? null : String(r.needed_role),
+      sort_order: Number(r.sort_order) || (i + 1) * 10,
+    };
+  });
+
+  // Insert the new set before deleting the old one, so a failed insert leaves the
+  // package's current items in place instead of an empty list.
+  const { data: oldRows, error: oldErr } = await supabase.from("package_items").select("id").eq("package_id", packageId);
+  if (oldErr) throw new Error(oldErr.message);
+  if (rows.length > 0) {
+    const { error: insErr } = await supabase.from("package_items").insert(rows);
+    if (insErr) throw new Error(insErr.message);
+  }
+  const oldIds = (oldRows ?? []).map((r) => r.id as string);
+  if (oldIds.length > 0) {
+    const { error: delErr } = await supabase.from("package_items").delete().in("id", oldIds);
+    if (delErr) throw new Error(delErr.message);
+  }
+
+  // Keep the current version snapshot in sync (typo-fix style rewrite).
+  await snapshotVersion(supabase, "packages", packageId, "current");
+  revalidatePath(`/packages/${packageId}`);
   revalidatePath("/packages");
 }
 

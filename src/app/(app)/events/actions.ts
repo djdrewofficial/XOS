@@ -401,6 +401,30 @@ export async function addPayment(eventId: string, formData: FormData) {
   revalidateMoney(eventId);
 }
 
+/** Record a venue check from the Money tab (office staff). Requires Who pays on. */
+export async function recordVenueCheckForEvent(eventId: string, formData: FormData) {
+  await requireModule("events", "edit", { mode: "throw" });
+  await officeOnly();
+  const supabase = await createClient();
+  const { loadPayerModelFlag } = await import("@/lib/payer/loadContext");
+  if (!(await loadPayerModelFlag(supabase))) {
+    throw new Error("Turn on Who pays (Settings → Billing partners) before recording venue checks.");
+  }
+  const billingPartnerId = clean(formData.get("billing_partner_id"));
+  if (!billingPartnerId) throw new Error("Missing billing partner.");
+  await recordPayment(supabase, {
+    eventId,
+    amount: num(formData.get("amount")),
+    method: clean(formData.get("method")) ?? "check",
+    reason: clean(formData.get("reason")) ?? "Venue check",
+    paidAt: clean(formData.get("paid_at")),
+    notes: clean(formData.get("notes")),
+    payer: "venue",
+    billingPartnerId,
+  });
+  revalidateMoney(eventId);
+}
+
 /** Fix a recorded payment — wrong amount, date, method, reason or a missing note.
     Card/PayPal amounts are what the processor captured, so those stay fixed. */
 export async function updatePayment(paymentId: string, eventId: string, formData: FormData) {

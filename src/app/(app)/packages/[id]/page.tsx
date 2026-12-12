@@ -1,10 +1,14 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import { getMe } from "@/lib/auth";
 import { money } from "@/lib/types";
 import Tabs from "@/components/Tabs";
 import SaveButton from "@/components/SaveButton";
 import VersionSaveButtons from "@/components/VersionSaveButtons";
+import PackageItemsEditor from "@/components/PackageItemsEditor";
+import { canEditServiceBoxes } from "@/lib/serviceBoxes";
+import { loadEventPageV2Flag } from "@/lib/eventPageV2/flag";
 import {
   updatePackageGeneral,
   updatePackageFinancials,
@@ -13,6 +17,7 @@ import {
   deleteDatePrice,
   saveAddonDefaults,
   saveEquipmentDefaults,
+  savePackageItems,
 } from "../actions";
 
 export const dynamic = "force-dynamic";
@@ -27,6 +32,9 @@ export default async function PackageDetailPage({
 }) {
   const { id } = await params;
   const supabase = await createClient();
+  const [me, eventPageV2] = await Promise.all([getMe(supabase), loadEventPageV2Flag(supabase)]);
+  // Package items feed the v2 Money tab; flag-off the editor stays hidden.
+  const canEditItems = eventPageV2 && canEditServiceBoxes(me);
 
   const [
     { data: pkg },
@@ -37,6 +45,8 @@ export default async function PackageDetailPage({
     { data: addons },
     { data: items },
     { data: systems },
+    packageItemsRes,
+    serviceCatsRes,
   ] = await Promise.all([
     supabase.from("packages").select("*").eq("id", id).single(),
     supabase.from("package_categories").select("*").order("sort_order"),
@@ -46,9 +56,22 @@ export default async function PackageDetailPage({
     supabase.from("addons").select("*").eq("is_active", true).order("name"),
     supabase.from("equipment_items").select("*").eq("is_active", true).is("system_id", null).order("name"),
     supabase.from("equipment_systems").select("*").eq("is_active", true).order("name"),
+    canEditItems
+      ? supabase
+          .from("package_items")
+          .select("id, service_category_id, name, client_facing_text, quantity, internal_value, needed_role, sort_order")
+          .eq("package_id", id)
+          .order("sort_order")
+          .order("id")
+      : Promise.resolve({ data: [] as Record<string, unknown>[], error: null }),
+    canEditItems
+      ? supabase.from("service_categories").select("id, name").eq("is_active", true).order("sort_order")
+      : Promise.resolve({ data: [] as { id: string; name: string }[], error: null }),
   ]);
   const { data: addonCategories } = await supabase.from("addon_categories").select("id, name");
   const addonCatName = new Map((addonCategories ?? []).map((c) => [c.id as string, c.name as string]));
+  const packageItems = packageItemsRes.error ? [] : (packageItemsRes.data ?? []);
+  const serviceCategories = serviceCatsRes.error ? [] : (serviceCatsRes.data ?? []);
 
   if (!pkg) notFound();
 
@@ -150,6 +173,27 @@ export default async function PackageDetailPage({
           <button className="btn-ghost px-4 py-1.5 text-xs">Add</button>
         </form>
       </div>
+
+      {canEditItems && serviceCategories.length > 0 && (
+        <div className="card p-5 lg:col-span-2">
+          <h2 className="card-title">Package items (service boxes)</h2>
+          <PackageItemsEditor
+            packageId={id}
+            categories={serviceCategories}
+            initialItems={packageItems.map((it) => ({
+              id: it.id as string,
+              service_category_id: it.service_category_id as string,
+              name: it.name as string,
+              client_facing_text: (it.client_facing_text as string | null) ?? null,
+              quantity: Number(it.quantity) || 1,
+              internal_value: it.internal_value == null ? null : Number(it.internal_value),
+              needed_role: (it.needed_role as string | null) ?? null,
+              sort_order: Number(it.sort_order) || 0,
+            }))}
+            action={savePackageItems}
+          />
+        </div>
+      )}
     </div>
   );
 

@@ -1,3 +1,5 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+
 /** Defensive read of company_settings.event_page_v2 (missing column → false). */
 
 type SelectError = { message?: string; code?: string } | null | undefined;
@@ -7,6 +9,12 @@ export function isEventPageV2ColumnMissing(selectError: SelectError): boolean {
   if (!selectError) return false;
   if (selectError.code === "42703") return true; // undefined_column
   return !!selectError.message?.includes("event_page_v2");
+}
+
+/** Read company_settings.event_page_v2 (false when the row or column is missing). */
+export async function loadEventPageV2Flag(supabase: SupabaseClient): Promise<boolean> {
+  const { data, error } = await supabase.from("company_settings").select("event_page_v2").eq("id", true).maybeSingle();
+  return readEventPageV2Flag(data as { event_page_v2?: boolean | null } | null, error);
 }
 
 export function readEventPageV2Flag(
