@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { money, eventTotal, type XEvent, type ScheduledPayment, type Payment } from "@/lib/types";
 import InviteToXosButton from "@/components/InviteToXosButton";
@@ -116,6 +116,12 @@ import EventDateBadge from "@/components/EventDateBadge";
 import { summarizeHelperActions, type HelperAction } from "@/lib/helperSummary";
 import { resolveUserNames } from "@/lib/planning";
 import { loadsOnTab } from "@/lib/eventTabData";
+import { resolveEventV2Tab, type EventV2Tab } from "@/lib/eventPageV2/tabs";
+import { readEventPageV2Flag } from "@/lib/eventPageV2/flag";
+import { badgeCountsForOpenSteps } from "@/lib/eventPageV2/badges";
+import EventTabsV2, { type EventV2TabSpec } from "@/components/event-v2/EventTabsV2";
+import EventOverviewTab from "@/components/event-v2/EventOverviewTab";
+import EventActivityTab from "@/components/event-v2/EventActivityTab";
 import { visibleInviteStatus } from "@/lib/eventAccess";
 import { isMissingRelation, loadJoinLinks } from "@/lib/eventAccessServer";
 import { loadWorkflowBundleForEvent } from "@/lib/workflows/loadForEvent";
@@ -135,8 +141,23 @@ export default async function EventDetailPage({
 }) {
   const { id } = await params;
   const { tab } = await searchParams;
-  const activeTab = (EVENT_TABS as readonly string[]).includes(tab ?? "") ? (tab as string) : "client";
   const supabase = await createClient();
+  // The flag decides how ?tab= resolves, so it is read before anything tab-gated.
+  // Started now so it overlaps the viewer lookup below instead of adding a hop.
+  type CompanyFlags = { workflows_enabled?: boolean | null; timezone?: string | null; event_page_v2?: boolean | null };
+  const companySettingsPromise = (async () => {
+    const full = await supabase
+      .from("company_settings")
+      .select("workflows_enabled, timezone, event_page_v2")
+      .eq("id", true)
+      .maybeSingle();
+    if (full.error && (full.error.message?.includes("event_page_v2") || full.error.code === "42703")) {
+      // Migration 00259 not applied yet: keep workflows working without the column.
+      const legacy = await supabase.from("company_settings").select("workflows_enabled, timezone").eq("id", true).maybeSingle();
+      return { data: legacy.data as CompanyFlags | null, error: full.error };
+    }
+    return { data: full.data as CompanyFlags | null, error: full.error };
+  })();
 
   // Same cached getMe() the layout already loaded. Delete is master_admin only;
   // a failed lookup no longer falls open to master_admin. Owners with no employee
@@ -150,7 +171,33 @@ export default async function EventDetailPage({
   const tier = viewer?.role;
   const canDelete = tier === "master_admin";
   const canArchive = tier === "master_admin" || tier === "admin" || tier === "salesperson";
-  const want = (tab: string) => activeTab === tab;
+  // Errors (data null) until migration 00257 adds the column → workflows stay off.
+  const { data: workflowSettings, error: workflowSettingsError } = await companySettingsPromise;
+  const eventPageV2 = readEventPageV2Flag(workflowSettings, workflowSettingsError);
+  // Classic keeps its eleven tabs (default Client). v2 resolves old ?tab= links
+  // onto the new eight (default Overview); photobooth falls back once the event
+  // is known to have no booth, below.
+  const activeTab: string = eventPageV2
+    ? resolveEventV2Tab(tab)
+    : (EVENT_TABS as readonly string[]).includes(tab ?? "") ? (tab as string) : "client";
+  // Which tabs need each classic tab's data. Classic: only the tab itself. v2: the
+  // new tabs that render that content (details → Overview edit drawer + Planning,
+  // notes → Planning, financials → Money, documents → Files, comms → Messages…).
+  const V2_WANT: Record<string, readonly string[]> = {
+    client: ["client", "planning"],
+    details: ["overview", "planning"],
+    booking: ["overview", "activity"],
+    financials: ["money"],
+    staff: ["crew"],
+    vendors: ["crew"],
+    logistics: ["crew"],
+    documents: ["files"],
+    comms: ["messages"],
+    notes: ["planning", "overview"],
+    photobooth: ["photobooth"],
+  };
+  const want = (t: string) => (eventPageV2 ? (V2_WANT[t] ?? []).includes(activeTab) : activeTab === t);
+  const tabLoads = (dataset: Parameters<typeof loadsOnTab>[1]) => loadsOnTab(activeTab, dataset, { eventPageV2 });
   const skip = Promise.resolve({ data: null });
 
   // PERF: every query that depends only on the event id runs in ONE parallel
@@ -193,7 +240,6 @@ export default async function EventDetailPage({
     { data: equipmentSystems },
     { data: journeySettings },
     { data: emailTemplates },
-    { data: workflowSettings },
   ] = await Promise.all([
     supabase
       .from("events")
@@ -221,7 +267,7 @@ export default async function EventDetailPage({
       : skip,
     supabase.from("custom_date_definitions").select("*").eq("is_active", true).order("sort_order"),
     want("booking") ? supabase.from("event_custom_dates").select("*").eq("event_id", id) : skip,
-    loadsOnTab(activeTab, "eventLog")
+    tabLoads("eventLog")
       ? supabase.from("event_logs").select("*").eq("event_id", id).order("created_at", { ascending: false }).limit(100)
       : skip,
     want("financials") ? supabase.from("payment_settings").select("*").eq("id", true).maybeSingle() : skip,
@@ -234,7 +280,7 @@ export default async function EventDetailPage({
       ? supabase.from("event_files").select("*").eq("event_id", id).order("created_at", { ascending: false })
       : skip,
     supabase.from("event_addons").select("*, addon:addons(*)").eq("event_id", id),
-    loadsOnTab(activeTab, "addonCatalog")
+    tabLoads("addonCatalog")
       ? supabase.from("addons").select("*").eq("is_active", true).order("display_order")
       : skip,
     want("financials")
@@ -245,12 +291,12 @@ export default async function EventDetailPage({
           .order("expense_date", { ascending: false })
       : skip,
     want("financials") ? supabase.from("expense_categories").select("*").eq("is_active", true).order("name") : skip,
-    loadsOnTab(activeTab, "trips")
+    tabLoads("trips")
       ? supabase.from("event_trips").select("*, vehicle:vehicles(name)").eq("event_id", id).order("trip_date", { ascending: false })
       : skip,
-    loadsOnTab(activeTab, "vehicles") ? supabase.from("vehicles").select("*").eq("is_active", true).order("name") : skip,
+    tabLoads("vehicles") ? supabase.from("vehicles").select("*").eq("is_active", true).order("name") : skip,
     want("details") ? supabase.from("event_types").select("id, name").eq("is_active", true).order("name") : skip,
-    loadsOnTab(activeTab, "packages")
+    tabLoads("packages")
       ? supabase.from("packages").select("id, name, default_price").eq("is_active", true).order("display_order")
       : skip,
     supabase
@@ -269,8 +315,6 @@ export default async function EventDetailPage({
     want("logistics") ? supabase.from("equipment_systems").select("id, name").eq("is_active", true).order("name") : skip,
     supabase.from("journey_settings").select("required_signing_fields").eq("id", true).maybeSingle(),
     supabase.from("email_templates").select("id, name").eq("is_active", true),
-    // Errors (data null) until migration 00257 adds the column → workflows stay off.
-    supabase.from("company_settings").select("workflows_enabled, timezone").eq("id", true).maybeSingle(),
   ]);
 
   if (!event) notFound();
@@ -340,7 +384,7 @@ export default async function EventDetailPage({
     { data: appNotifRuns },
     { data: appNotifLog },
   ] = await Promise.all([
-    loadsOnTab(activeTab, "planningTemplates")
+    tabLoads("planningTemplates")
       ? supabase.from("planning_templates").select("id, name").eq("is_library", false).order("name")
       : skip,
     want("financials")
@@ -351,10 +395,10 @@ export default async function EventDetailPage({
           .not("deleted_at", "is", null)
           .order("deleted_at", { ascending: false })
       : skip,
-    loadsOnTab(activeTab, "spotify") && viewer?.userId
+    tabLoads("spotify") && viewer?.userId
       ? getSpotifyConnection(viewer.userId)
       : Promise.resolve({ connected: false, canWrite: false, displayName: null as string | null }),
-    loadsOnTab(activeTab, "plannerTimeline")
+    tabLoads("plannerTimeline")
       ? supabase
           .from("planning_sections")
           .select("id, title, planning_songs(count)")
@@ -376,7 +420,7 @@ export default async function EventDetailPage({
     want("documents") && docIds.length
       ? supabase.from("document_views").select("document_id, ip, user_agent, viewed_at").in("document_id", docIds)
       : Promise.resolve({ data: [] as { document_id: string; ip: string | null; user_agent: string | null; viewed_at: string }[] }),
-    want("client") && linkedClientIds.length
+    (eventPageV2 ? activeTab === "client" : want("client")) && linkedClientIds.length
       ? supabase.from("client_notes").select("*").in("client_id", linkedClientIds).order("created_at", { ascending: false })
       : Promise.resolve({ data: [] as { id: string; client_id: string; body: string; created_at: string }[] }),
     want("documents")
@@ -515,7 +559,7 @@ export default async function EventDetailPage({
   let doNotPlayText: string | null = null;
   const doNotPlaySongs: { id: string; title: string; artist: string | null }[] = [];
   let plannerPlaylists: { id: string; title: string; songs: { id: string; title: string; artist: string | null }[] }[] = [];
-  if (activeTab === "notes") {
+  if (want("notes")) {
     const [{ data: avoid }, { data: songRows }, secRes] = await Promise.all([
       supabase.from("planning_do_not_play_notes").select("body").eq("event_id", id).maybeSingle(),
       supabase.from("planning_songs").select("id, title, artist, do_not_play, section_id, sort_order").eq("event_id", id).order("sort_order"),
@@ -579,7 +623,7 @@ export default async function EventDetailPage({
         songs: songsBySection.get(s.id as string) ?? [],
       }));
   }
-  if (activeTab === "notes" && planningSeeded) {
+  if (want("notes") && planningSeeded) {
     const songCount = (rows: { planning_songs?: unknown }[] | null) =>
       (rows ?? []).reduce(
         (n, s) => n + (((s.planning_songs as { count: number }[] | null)?.[0]?.count) ?? 0),
@@ -620,7 +664,7 @@ export default async function EventDetailPage({
   let ffMeetings: FFMeeting[] = [];
   let ffUnlinked: FFMeeting[] = [];
   let ffCanEdit = false;
-  if (activeTab === "notes") {
+  if (want("notes")) {
     ffCanEdit = (await moduleAccess("events", supabase)) === "edit";
     const empName = (e: unknown): string | null => {
       const emp = e as { first_name?: string; last_name?: string; stage_name?: string } | null;
@@ -718,6 +762,7 @@ export default async function EventDetailPage({
   // The Photo Booth tab shows when the event has a booth add-on or a saved pick.
   const hasPhotobooth =
     !!boothSel || addonRows.some((ea) => /photo[\s-]?booth/i.test(ea.addon?.name ?? ""));
+  if (eventPageV2 && activeTab === "photobooth" && !hasPhotobooth) redirect(`/events/${id}`);
   const venueSetupFee = Number(
     (event.venue as unknown as { setup_fee?: number } | null)?.setup_fee ?? 0
   );
@@ -1092,6 +1137,20 @@ export default async function EventDetailPage({
         })
         .filter((row): row is AppInviteCard => row != null));
 
+  const appAccessBlock = (
+    <EventAppAccess
+      eventId={id}
+      needsSetup={appNeedsSetup}
+      loadError={!appNeedsSetup && appInviteError ? "Couldn't load app invites." : null}
+      members={appMembers}
+      invites={appInvites}
+      links={joinLinkState.links}
+      linksNeedSetup={joinLinkState.setup}
+      linksError={joinLinkState.error}
+    />
+  );
+  const demoModeBlock = <EventDemoMode eventId={id} demoMode={demoMode} />;
+
   const clientTab = (
     <div className="grid gap-5 lg:grid-cols-2">
       {(eventClients ?? []).map((ec) => {
@@ -1203,19 +1262,12 @@ export default async function EventDetailPage({
           The Primary client is the contract holder. There must always be at least one client on the event.
         </p>
       </div>
-      <EventAppAccess
-        eventId={id}
-        needsSetup={appNeedsSetup}
-        loadError={!appNeedsSetup && appInviteError ? "Couldn't load app invites." : null}
-        members={appMembers}
-        invites={appInvites}
-        links={joinLinkState.links}
-        linksNeedSetup={joinLinkState.setup}
-        linksError={joinLinkState.error}
-      />
-      <div className="lg:col-span-2">
-        <EventDemoMode eventId={id} demoMode={demoMode} />
-      </div>
+      {!eventPageV2 && (
+        <>
+          {appAccessBlock}
+          <div className="lg:col-span-2">{demoModeBlock}</div>
+        </>
+      )}
     </div>
   );
 
@@ -1223,6 +1275,95 @@ export default async function EventDetailPage({
   const venue = event.venue as
     | (typeof event.venue & { setup_fee?: number; driving_notes?: string | null; notes?: string | null })
     | null;
+  const plannerCard = (
+      <div className="card p-5">
+        <h2 className="card-title">
+          XOS Planner{" "}
+          <span className="ml-1 rounded bg-brand/10 px-1.5 py-0.5 text-[10px] font-bold text-brand dark:text-brand-lighter">BETA</span>
+          {demoMode && (
+            <span className="ml-1 rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">Demo</span>
+          )}
+        </h2>
+        <p className="mb-3 text-sm text-zinc-500 dark:text-zinc-400">
+          The in-house client planning experience (music search + timeline + questions). Not yet part of the live client workflow.
+          {demoMode ? " Demo Mode is on; progress and songs below are sample data." : ""}
+        </p>
+
+        <form action={setEventPlanningTemplate.bind(null, id)} className="mb-4 flex flex-wrap items-end gap-2 rounded-lg border border-zinc-200 p-3 dark:border-white/10">
+          <div className="flex-1 min-w-50">
+            <label className="mb-1 block text-xs font-medium text-zinc-500">Planning template</label>
+            <select name="planning_template_id" defaultValue={(event as { planning_template_id?: string | null }).planning_template_id ?? ""} className="input w-full">
+              <option value="">Auto (by event type / default)</option>
+              {(planningTemplates ?? []).map((t) => (
+                <option key={t.id} value={t.id}>{t.name}</option>
+              ))}
+            </select>
+          </div>
+          <SaveButton className="btn-ghost px-4 py-2 text-xs" savedLabel="Applied">Apply &amp; re-seed</SaveButton>
+          <p className="w-full text-[11px] text-zinc-400">Choosing a template rebuilds this event&apos;s planner from it (clears the current chapters and moments).</p>
+        </form>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <a href={`/portal/plan/${id}`} target="_blank" className="btn-primary">
+            Open planner ↗
+          </a>
+          <a href={`/prep/${id}`} className="btn-ghost px-4 py-2 text-sm">
+            Prep Mode
+          </a>
+          <SpotifyExport
+            eventId={id}
+            connected={spotifyConn.connected}
+            canWrite={spotifyConn.canWrite}
+            displayName={spotifyConn.displayName}
+            sections={spotifySections}
+          />
+        </div>
+      </div>
+  );
+
+  const viboFilesCard = (
+      <div className="card p-5">
+        <h2 className="card-title">Vibo & Files</h2>
+        <InlineEditCard
+          save={updateEventLinks.bind(null, id)}
+          editLabel="Edit Links"
+          fields={[
+            { name: "vibo_link", label: "Vibo Event Link", type: "url", value: cf.vibo_link ?? "", span2: true, placeholder: "https://…" },
+            { name: "gdrive_timeline", label: "Google Drive Timeline", type: "url", value: cf.gdrive_timeline ?? "", span2: true, placeholder: "https://…" },
+            { name: "gdrive_folder", label: "Google Drive Folder", type: "url", value: cf.gdrive_folder ?? "", span2: true, placeholder: "https://…" },
+            { name: "photobooth_gallery", label: "Photo Booth Gallery", type: "url", value: cf.photobooth_gallery ?? "", span2: true, placeholder: "https://…" },
+          ]}
+        >
+          <ul className="space-y-2.5 text-sm">
+            {(
+              [
+                ["Vibo Event", cf.vibo_link, "Music planning for this event"],
+                ["Google Drive Timeline", cf.gdrive_timeline, "Event timeline document"],
+                ["Google Drive Folder", cf.gdrive_folder, "All event files"],
+                ["Photo Booth Gallery", cf.photobooth_gallery, "Client gallery"],
+              ] as const
+            ).map(([label, url, hint]) =>
+              url ? (
+                <li key={label}>
+                  <a href={url} target="_blank" className="font-semibold text-brand dark:text-brand-lighter hover:underline">
+                    {label} ↗
+                  </a>
+                  <div className="text-xs text-zinc-400 dark:text-zinc-600">{hint}</div>
+                </li>
+              ) : (
+                <li key={label} className="text-zinc-400 dark:text-zinc-600">
+                  {label} — not set
+                </li>
+              )
+            )}
+          </ul>
+          <p className="mt-4 text-xs text-zinc-400 dark:text-zinc-600">
+            Coming soon: XOS will create the Drive folder and Vibo event automatically when an event books.
+          </p>
+        </InlineEditCard>
+      </div>
+  );
+
   const detailsTab = (
     <div className="grid gap-5 lg:grid-cols-2">
       <div className="card p-5">
@@ -1291,90 +1432,9 @@ export default async function EventDetailPage({
         </EventVenueEditor>
       </div>
 
-      <div className="card p-5">
-        <h2 className="card-title">
-          XOS Planner{" "}
-          <span className="ml-1 rounded bg-brand/10 px-1.5 py-0.5 text-[10px] font-bold text-brand dark:text-brand-lighter">BETA</span>
-          {demoMode && (
-            <span className="ml-1 rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">Demo</span>
-          )}
-        </h2>
-        <p className="mb-3 text-sm text-zinc-500 dark:text-zinc-400">
-          The in-house client planning experience (music search + timeline + questions). Not yet part of the live client workflow.
-          {demoMode ? " Demo Mode is on; progress and songs below are sample data." : ""}
-        </p>
+      {plannerCard}
 
-        <form action={setEventPlanningTemplate.bind(null, id)} className="mb-4 flex flex-wrap items-end gap-2 rounded-lg border border-zinc-200 p-3 dark:border-white/10">
-          <div className="flex-1 min-w-50">
-            <label className="mb-1 block text-xs font-medium text-zinc-500">Planning template</label>
-            <select name="planning_template_id" defaultValue={(event as { planning_template_id?: string | null }).planning_template_id ?? ""} className="input w-full">
-              <option value="">Auto (by event type / default)</option>
-              {(planningTemplates ?? []).map((t) => (
-                <option key={t.id} value={t.id}>{t.name}</option>
-              ))}
-            </select>
-          </div>
-          <SaveButton className="btn-ghost px-4 py-2 text-xs" savedLabel="Applied">Apply &amp; re-seed</SaveButton>
-          <p className="w-full text-[11px] text-zinc-400">Choosing a template rebuilds this event&apos;s planner from it (clears the current chapters and moments).</p>
-        </form>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <a href={`/portal/plan/${id}`} target="_blank" className="btn-primary">
-            Open planner ↗
-          </a>
-          <a href={`/prep/${id}`} className="btn-ghost px-4 py-2 text-sm">
-            Prep Mode
-          </a>
-          <SpotifyExport
-            eventId={id}
-            connected={spotifyConn.connected}
-            canWrite={spotifyConn.canWrite}
-            displayName={spotifyConn.displayName}
-            sections={spotifySections}
-          />
-        </div>
-      </div>
-
-      <div className="card p-5">
-        <h2 className="card-title">Vibo & Files</h2>
-        <InlineEditCard
-          save={updateEventLinks.bind(null, id)}
-          editLabel="Edit Links"
-          fields={[
-            { name: "vibo_link", label: "Vibo Event Link", type: "url", value: cf.vibo_link ?? "", span2: true, placeholder: "https://…" },
-            { name: "gdrive_timeline", label: "Google Drive Timeline", type: "url", value: cf.gdrive_timeline ?? "", span2: true, placeholder: "https://…" },
-            { name: "gdrive_folder", label: "Google Drive Folder", type: "url", value: cf.gdrive_folder ?? "", span2: true, placeholder: "https://…" },
-            { name: "photobooth_gallery", label: "Photo Booth Gallery", type: "url", value: cf.photobooth_gallery ?? "", span2: true, placeholder: "https://…" },
-          ]}
-        >
-          <ul className="space-y-2.5 text-sm">
-            {(
-              [
-                ["Vibo Event", cf.vibo_link, "Music planning for this event"],
-                ["Google Drive Timeline", cf.gdrive_timeline, "Event timeline document"],
-                ["Google Drive Folder", cf.gdrive_folder, "All event files"],
-                ["Photo Booth Gallery", cf.photobooth_gallery, "Client gallery"],
-              ] as const
-            ).map(([label, url, hint]) =>
-              url ? (
-                <li key={label}>
-                  <a href={url} target="_blank" className="font-semibold text-brand dark:text-brand-lighter hover:underline">
-                    {label} ↗
-                  </a>
-                  <div className="text-xs text-zinc-400 dark:text-zinc-600">{hint}</div>
-                </li>
-              ) : (
-                <li key={label} className="text-zinc-400 dark:text-zinc-600">
-                  {label} — not set
-                </li>
-              )
-            )}
-          </ul>
-          <p className="mt-4 text-xs text-zinc-400 dark:text-zinc-600">
-            Coming soon: XOS will create the Drive folder and Vibo event automatically when an event books.
-          </p>
-        </InlineEditCard>
-      </div>
+      {viboFilesCard}
     </div>
   );
 
@@ -1384,6 +1444,27 @@ export default async function EventDetailPage({
   const internalNotes = (notes ?? []).filter((n) => n.kind !== "contract");
   const eventNumber = (event as unknown as { event_number?: number }).event_number;
   const bookedDate = (event as unknown as { booked_date?: string | null }).booked_date;
+
+  const contractNotesCard = (
+      <div className="card max-w-3xl p-5">
+        <h2 className="card-title">Contract Notes</h2>
+        <form action={addContractNote.bind(null, id)} className="mb-3 flex gap-2">
+          <input name="body" placeholder="Add a note about the contract…" className="input w-full" />
+          <SaveButton className="btn-primary px-5" savedLabel="Added">Add</SaveButton>
+        </form>
+        <ul className="space-y-2 text-sm">
+          {contractNotes.map((n) => (
+            <NoteItem
+              key={n.id}
+              note={n}
+              updateAction={updateEventNote.bind(null, id, n.id)}
+              deleteAction={deleteEventNote.bind(null, id, n.id)}
+            />
+          ))}
+          {contractNotes.length === 0 && <li className="text-sm text-zinc-400 dark:text-zinc-600">No contract notes yet.</li>}
+        </ul>
+      </div>
+  );
 
   const bookingTab = (
     <div className="space-y-5">
@@ -1458,24 +1539,7 @@ export default async function EventDetailPage({
         </div>
       </div>
 
-      <div className="card max-w-3xl p-5">
-        <h2 className="card-title">Contract Notes</h2>
-        <form action={addContractNote.bind(null, id)} className="mb-3 flex gap-2">
-          <input name="body" placeholder="Add a note about the contract…" className="input w-full" />
-          <SaveButton className="btn-primary px-5" savedLabel="Added">Add</SaveButton>
-        </form>
-        <ul className="space-y-2 text-sm">
-          {contractNotes.map((n) => (
-            <NoteItem
-              key={n.id}
-              note={n}
-              updateAction={updateEventNote.bind(null, id, n.id)}
-              deleteAction={deleteEventNote.bind(null, id, n.id)}
-            />
-          ))}
-          {contractNotes.length === 0 && <li className="text-sm text-zinc-400 dark:text-zinc-600">No contract notes yet.</li>}
-        </ul>
-      </div>
+      {contractNotesCard}
 
       <details className="card overflow-hidden">
         <summary className="cursor-pointer px-5 py-3.5 text-sm font-bold text-zinc-700 dark:text-zinc-300 transition-colors hover:bg-black/[0.03] dark:hover:bg-white/[0.04] hover:text-zinc-900 dark:hover:text-white">
@@ -2481,9 +2545,28 @@ export default async function EventDetailPage({
   const fileInputClass =
     "block text-xs text-zinc-500 file:mr-3 file:rounded-lg file:border-0 file:bg-gradient-to-r file:from-brand file:to-brand-light file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-white hover:file:brightness-110";
 
+  const internalNotesCard = (
+      <div className="card p-5">
+        <h2 className="card-title">Internal Notes / Booking Comments</h2>
+        <form action={addNoteBound} className="mb-4 flex gap-2">
+          <input name="body" placeholder="Add a note…" className="input w-full" />
+          <button className="btn-primary px-5">Add</button>
+        </form>
+        {event.internal_notes && (
+          <p className="mb-3 rounded-lg bg-amber-400/10 p-3 text-sm text-amber-900 dark:text-amber-100">{event.internal_notes}</p>
+        )}
+        <ul className="space-y-2 text-sm">
+          {internalNotes.map((n: { id: string; body: string; created_at: string; author_name?: string | null }) => (
+            <NoteItem key={n.id} note={n} updateAction={updateEventNote.bind(null, id, n.id)} deleteAction={deleteEventNote.bind(null, id, n.id)} />
+          ))}
+          {internalNotes.length === 0 && !event.internal_notes && <li className="text-zinc-500">No notes yet.</li>}
+        </ul>
+      </div>
+  );
+
   const notesTab = (
     <div className="max-w-3xl space-y-6">
-      {activeTab === "notes" && <EventModerationPanel eventId={id} />}
+      {want("notes") && <EventModerationPanel eventId={id} />}
       {/* Planner status */}
       <div className="card p-5">
         <div className="flex items-center justify-between gap-2">
@@ -2581,23 +2664,7 @@ export default async function EventDetailPage({
       {/* Run of Show */}
       {ffCanEdit && <RunOfShowButton eventId={id} configured={isOpenAIConfigured()} />}
 
-      {/* Internal notes */}
-      <div className="card p-5">
-        <h2 className="card-title">Internal Notes / Booking Comments</h2>
-        <form action={addNoteBound} className="mb-4 flex gap-2">
-          <input name="body" placeholder="Add a note…" className="input w-full" />
-          <button className="btn-primary px-5">Add</button>
-        </form>
-        {event.internal_notes && (
-          <p className="mb-3 rounded-lg bg-amber-400/10 p-3 text-sm text-amber-900 dark:text-amber-100">{event.internal_notes}</p>
-        )}
-        <ul className="space-y-2 text-sm">
-          {internalNotes.map((n: { id: string; body: string; created_at: string; author_name?: string | null }) => (
-            <NoteItem key={n.id} note={n} updateAction={updateEventNote.bind(null, id, n.id)} deleteAction={deleteEventNote.bind(null, id, n.id)} />
-          ))}
-          {internalNotes.length === 0 && !event.internal_notes && <li className="text-zinc-500">No notes yet.</li>}
-        </ul>
-      </div>
+      {!eventPageV2 && internalNotesCard}
 
       {/* Fireflies calls */}
       <div>
@@ -2849,6 +2916,441 @@ export default async function EventDetailPage({
     </div>
   );
 
+  const commsTab = (
+    <div className="space-y-4">
+      <ScheduledComms
+        eventId={id}
+        items={scheduledItems}
+        canEdit={canEditComms}
+        commsPaused={commsPaused}
+        tagGroups={commsTagGroups}
+        socialLinks={commsSocial}
+      />
+      <EventAppNotifications
+        runs={(appNotifRuns ?? []) as {
+          id: string;
+          template_id: string;
+          trigger_key: string;
+          status: string;
+          created_at: string;
+          app_notification_templates?: { name: string } | { name: string }[] | null;
+        }[]}
+        log={(appNotifLog ?? []) as {
+          id: string;
+          title: string;
+          status: string;
+          audience_role: string;
+          queued_at: string;
+          sent_at: string | null;
+          template_id: string | null;
+        }[]}
+      />
+      <EventComms
+        eventId={id}
+        threads={commsThreads}
+        startable={commsStartable}
+        docs={(eventDocs ?? []).filter((d) => d.status !== "void").map((d) => ({ id: d.id, title: d.title }))}
+      />
+    </div>
+  );
+
+  if (eventPageV2) {
+    const v2Counts = workflowBundle.enabled ? badgeCountsForOpenSteps(workflowView?.steps ?? []) : {};
+    const badgeFor = (t: EventV2Tab) => v2Counts[t];
+    const dateLong = dateObj
+      ? dateObj.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" })
+      : "Date not set";
+    const timesLabel = [
+      event.setup_time ? `Setup ${fmtTime(event.setup_time)}` : null,
+      event.start_time || event.end_time ? `${fmtTime(event.start_time)} – ${fmtTime(event.end_time)}` : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    const venueLabel = event.venue
+      ? `${event.venue.name}${event.venue.city ? ` · ${event.venue.city}${event.venue.state ? `, ${event.venue.state}` : ""}` : ""}`
+      : null;
+    const headerMeta = [
+      timesLabel || null,
+      venueLabel,
+      event.guest_count != null ? `${event.guest_count} guests` : null,
+    ].filter(Boolean) as string[];
+
+    const hasEventMenu = event.archived_at ? canArchive : canArchive || canDelete;
+    const menuItemClass =
+      "flex w-full px-3 py-2 text-left text-sm font-medium hover:bg-black/[0.04] dark:hover:bg-white/[0.06]";
+    const eventMenu = hasEventMenu ? (
+      <>
+        {event.archived_at ? (
+          <form action={unarchiveEvent.bind(null, id)}>
+            <button className={`${menuItemClass} text-zinc-700 dark:text-zinc-200`}>Unarchive event</button>
+          </form>
+        ) : (
+          <>
+            {canArchive && (
+              <ConfirmCodeButton
+                action={archiveEvent.bind(null, id)}
+                label="Archive event"
+                triggerClassName={`${menuItemClass} text-amber-700 dark:text-amber-300`}
+                title="Archive this event?"
+                description="Archiving stops all automations for this event and removes it from active lists. You can unarchive it later."
+                confirmLabel="Archive event"
+                variant="warn"
+              />
+            )}
+            {canDelete && (
+              <ConfirmCodeButton
+                action={deleteEvent.bind(null, id)}
+                label="Delete event"
+                triggerClassName={`${menuItemClass} text-red-600 dark:text-red-400`}
+                title="Permanently delete this event?"
+                description="This permanently deletes the event and ALL its data — payments, documents, notes, staffing. This cannot be undone."
+                confirmLabel="Delete forever"
+                variant="danger"
+              />
+            )}
+          </>
+        )}
+      </>
+    ) : null;
+
+    const stageView = workflowBundle.enabled && workflowView?.currentStage ? workflowView : null;
+    const primaryHelperForOverview = primaryHelperForStage
+      ? {
+          id: primaryHelperForStage.id as string,
+          button_text: (primaryHelperForStage as { button_text?: string }).button_text ?? primaryHelperForStage.title,
+          title: primaryHelperForStage.title as string,
+        }
+      : null;
+
+    const evDates = event as unknown as {
+      quote_sent_date?: string | null;
+      contract_signed_date?: string | null;
+    };
+    const customValues = new Map((customDates ?? []).map((cd) => [cd.definition_id, cd.value as string | null]));
+    const venueForFacts = event.venue as { name?: string; address?: string | null; city?: string | null; state?: string | null } | null;
+    const clientForFacts = primaryClient as { id?: string; cell_phone?: string | null; email?: string | null } | null;
+    const crewRows = ((staff ?? []) as Array<{
+      id: string;
+      role: string | null;
+      notified_at?: string | null;
+      confirmed_at?: string | null;
+      employee?: { first_name?: string; last_name?: string; stage_name?: string } | null;
+    }>).map((s) => ({
+      id: s.id,
+      role: s.role,
+      name:
+        s.employee?.stage_name ||
+        [s.employee?.first_name, s.employee?.last_name].filter(Boolean).join(" ") ||
+        "Staff",
+      notified_at: s.notified_at ?? null,
+      confirmed_at: s.confirmed_at ?? null,
+    }));
+
+    const overviewContent = (
+      <div className="space-y-5">
+        <EventOverviewTab
+          eventId={id}
+          workflowEnabled={!!stageView}
+          stageItems={stageView ? stageTrackerStates(stageView.stages, stageView.currentStage) : []}
+          stageNotes={
+            stageView
+              ? Object.fromEntries(
+                  stageView.stages
+                    .filter((s) => s.is_active)
+                    .map((s) => [s.id, s.id === stageView.currentStage?.id ? "Current" : ""]),
+                )
+              : undefined
+          }
+          nextStep={
+            stageView && stageView.currentStage
+              ? {
+                  stage: stageView.currentStage,
+                  stageIndex: Math.max(0, stageView.currentIndex),
+                  stageCount: stageView.stages.filter((s) => s.is_active).length,
+                  steps: stageView.steps,
+                  eventDate: event.event_date,
+                  todayYmd: workflowToday,
+                  headline:
+                    stageView.steps.find((s) => !s.done)?.step.name ?? `Continue ${stageView.currentStage.name}`,
+                  subhead:
+                    stageView.workflow.description ??
+                    `${stageView.workflow.name} · ${stageView.steps.filter((s) => !s.done).length} open step(s)`,
+                  primaryHelper: primaryHelperForOverview,
+                }
+              : null
+          }
+          showLegacyChecklist={workflowBundle.showLegacyChecklist}
+          legacyChecklist={<SigningChecklist missing={missingSigning} />}
+          keyFacts={{
+            when: [dateLong, timesLabel].filter(Boolean).join(" · "),
+            where: venueForFacts?.name ?? "No venue yet",
+            whereDetail: venueForFacts
+              ? [venueForFacts.address, venueForFacts.city, venueForFacts.state].filter(Boolean).join(", ") || null
+              : null,
+            guests: event.guest_count != null ? `${event.guest_count} guests` : "Guests —",
+            eventType: event.event_type?.name ?? "—",
+            packageName: event.package?.name ?? "No package",
+            addons: addonRows.map((ea) => `${ea.addon?.name ?? "Add-on"}${ea.quantity > 1 ? ` ×${ea.quantity}` : ""}`),
+            clientName: primaryClientName ?? "—",
+            clientPhone: clientForFacts?.cell_phone ?? null,
+            clientEmail: clientForFacts?.email ?? null,
+            clientId: clientForFacts?.id ?? event.client_id ?? null,
+            salesperson: event.salesperson
+              ? `${event.salesperson.first_name} ${event.salesperson.last_name}`.trim()
+              : "—",
+            source: event.inquiry_source?.name ?? "—",
+          }}
+          editDrawer={{
+            saveDetails: updateEventDetails.bind(null, id),
+            saveDates: updateBookingDates.bind(null, id),
+            fields: {
+              name: event.name ?? "",
+              event_type_id: event.event_type_id,
+              event_date: event.event_date,
+              setup_time: event.setup_time,
+              start_time: event.start_time,
+              end_time: event.end_time,
+              guest_count: event.guest_count,
+              venue_id: event.venue_id,
+            },
+            // Same four columns updateBookingDates writes, plus custom_<id> dates.
+            bookingDates: [
+              { name: "initial_contact_date", label: "Initial contact", value: event.initial_contact_date },
+              { name: "contract_sent_date", label: "Contract sent", value: event.contract_sent_date },
+              { name: "contract_due_date", label: "Contract due", value: event.contract_due_date },
+              { name: "booked_date", label: "Date booked", value: bookedDate ?? null },
+              ...(dateDefs ?? []).map((d) => ({
+                name: `custom_${d.id}`,
+                label: d.name as string,
+                value: customValues.get(d.id) ?? null,
+              })),
+            ],
+            venue: event.venue && event.venue_id ? { id: event.venue_id, name: event.venue.name } : null,
+            eventTypes: (eventTypes ?? []).map((t) => ({ id: t.id as string, name: t.name as string })),
+          }}
+          moneySummary={{ hidden: financialsHidden, paid, total, balance }}
+          crew={crewRows}
+          timeline={[
+            { label: "Initial contact", date: event.initial_contact_date },
+            { label: "Quote sent", date: evDates.quote_sent_date ?? null },
+            { label: "Contract sent", date: event.contract_sent_date },
+            { label: "Contract signed", date: evDates.contract_signed_date ?? null },
+            { label: "Date booked", date: bookedDate ?? null },
+          ]}
+          recentActivity={(eventLogs ?? []).slice(0, 5).map((l) => ({
+            id: l.id as string,
+            created_at: l.created_at as string,
+            actor: l.actor as string,
+            action: l.action as string,
+          }))}
+          activityHref={`/events/${id}?tab=activity`}
+          pinnedImportNote={event.internal_notes ?? null}
+          notes={internalNotes as { id: string; body: string; created_at: string; author_name?: string | null }[]}
+          addNote={addNoteBound}
+          updateNote={updateEventNote.bind(null, id)}
+          deleteNote={deleteEventNote.bind(null, id)}
+        />
+        <div className="card p-5">
+          <h2 className="card-title">Booking status</h2>
+          <BookingInfoEditor
+            current={{
+              statusId: event.status_id,
+              sourceId: event.inquiry_source_id,
+              sourceName: event.inquiry_source?.name ?? null,
+              salespersonId: event.salesperson_id,
+              salespersonName: event.salesperson
+                ? `${event.salesperson.first_name} ${event.salesperson.last_name}`
+                : null,
+              pointOfContactId: (event as unknown as { point_of_contact_employee_id?: string | null }).point_of_contact_employee_id ?? null,
+            }}
+            statuses={statuses ?? []}
+            sources={inquirySources ?? []}
+            salespeople={(employees ?? []).map((e) => ({ id: e.id, name: `${e.first_name} ${e.last_name}`.trim() }))}
+            pointsOfContact={(employees ?? []).map((e) => ({ id: e.id, name: `${e.first_name} ${e.last_name}`.trim() }))}
+            save={updateBookingInfo.bind(null, id)}
+          />
+        </div>
+      </div>
+    );
+
+    const moneyContent = (
+      <div className="space-y-5">
+        {schedSplit && (
+          <ScheduleRebalance
+            key={`${total}-${scheduleSum}`}
+            eventId={id}
+            total={total}
+            scheduleSum={scheduleSum}
+            locked={schedSplit.locked}
+            open={schedSplit.open}
+          />
+        )}
+        {!financialsHidden && <CopyPaymentLink url={buildPayUrl(event.pay_token)} />}
+        {financialsTab}
+      </div>
+    );
+
+    const tabSpecs: EventV2TabSpec[] = [
+      { id: "overview", content: overviewContent },
+      {
+        id: "client",
+        badge: badgeFor("client"),
+        content: clientTab,
+      },
+      { id: "money", badge: badgeFor("money"), content: moneyContent },
+      {
+        id: "crew",
+        badge: badgeFor("crew"),
+        content: (
+          <div className="space-y-5">
+            {staffTab}
+            {vendorsTab}
+            {logisticsTab}
+          </div>
+        ),
+      },
+      {
+        id: "planning",
+        badge: badgeFor("planning"),
+        content: (
+          <div className="space-y-5">
+            {notesTab}
+            <div className="grid gap-5 lg:grid-cols-2">
+              {plannerCard}
+              {appAccessBlock}
+            </div>
+            {demoModeBlock}
+          </div>
+        ),
+      },
+      { id: "messages", badge: badgeFor("messages"), content: commsTab },
+      {
+        id: "files",
+        badge: badgeFor("files"),
+        content: (
+          <div className="space-y-5">
+            {documentsTab}
+            {contractNotesCard}
+            {viboFilesCard}
+          </div>
+        ),
+      },
+      {
+        id: "activity",
+        badge: badgeFor("activity"),
+        content: (
+          <EventActivityTab
+            logs={(eventLogs ?? []).map((l) => ({
+              id: l.id as string,
+              created_at: l.created_at as string,
+              actor: l.actor as string,
+              action: l.action as string,
+            }))}
+          />
+        ),
+      },
+      ...(hasPhotobooth ? ([{ id: "photobooth", content: photoboothTab }] as EventV2TabSpec[]) : []),
+    ];
+
+    return (
+      <div className="max-w-[1700px]">
+        {/* Solid background on purpose: backdrop-filter would trap the fixed
+            modals (Actions confirm, Archive/Delete) inside the header. */}
+        <div className="z-30 -mx-4 -mt-4 mb-5 border-b border-zinc-200 bg-white px-4 pt-4 pb-3 dark:border-white/[0.08] dark:bg-[#0b0913] md:sticky md:top-14 md:-mx-6 md:-mt-6 md:px-6">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex min-w-0 flex-1 items-center gap-4">
+              <EventDateBadge date={event.event_date} events={sameDayEvents} currentEventId={event.id} />
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="min-w-0 truncate text-lg font-bold text-zinc-900 dark:text-white">
+                    {event.name || "(unnamed event)"}
+                    {eventNumber && (
+                      <span className="ml-2 text-xs font-semibold text-zinc-400 dark:text-zinc-600">#{eventNumber}</span>
+                    )}
+                  </h1>
+                  {event.status && (
+                    <span
+                      className="status-chip px-2.5 py-1 text-xs"
+                      style={{ backgroundColor: event.status.color, color: event.status.text_color }}
+                    >
+                      {event.status.name}
+                    </span>
+                  )}
+                  {event.archived_at && (
+                    <span className="rounded bg-amber-200 px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-amber-900 dark:bg-amber-500/30 dark:text-amber-200">
+                      Archived
+                    </span>
+                  )}
+                  {demoMode && (
+                    <span className="rounded bg-amber-500 px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-white">
+                      Demo Mode
+                    </span>
+                  )}
+                  <form action={setEventCommsPaused.bind(null, id, !commsPaused)}>
+                    <button
+                      title={
+                        commsPaused
+                          ? "Automated client emails & texts are paused for this event. Click to resume."
+                          : "Automated client emails & texts are active for this event. Click to pause."
+                      }
+                      className={`rounded-full border px-2.5 py-1 text-xs font-semibold ${
+                        commsPaused
+                          ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200"
+                          : "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
+                      }`}
+                    >
+                      Auto messages {commsPaused ? "off" : "on"}
+                    </button>
+                  </form>
+                </div>
+                <p className="mt-0.5 text-xs text-zinc-500">
+                  <span className="text-zinc-700 dark:text-zinc-300">{dateLong}</span>
+                  {headerMeta.map((m) => (
+                    <span key={m}>
+                      {" · "}
+                      {m}
+                    </span>
+                  ))}
+                </p>
+              </div>
+            </div>
+            <div className="hidden w-full shrink-0 md:block md:w-auto">
+              <BookingHelperBar
+                variant="header"
+                eventId={id}
+                statusId={event.status_id}
+                helpers={helpersWithSummary}
+                ranHelperIds={(helperRuns ?? []).map((r) => r.helper_id)}
+                hasPayments={approvedPayments.length > 0}
+                primaryHelperId={workflowBundle.enabled ? workflowView?.primaryHelperId ?? null : null}
+                eventMenu={eventMenu}
+              />
+            </div>
+          </div>
+        </div>
+
+        {demoMode && <DemoModeBanner className="mb-4" />}
+
+        <EventTabsV2 tabs={tabSpecs} active={activeTab} basePath={`/events/${id}`} />
+
+        {/* Phone sticky footer (mockup 08): primary + Actions; desktop keeps them in the header. */}
+        <div className="fixed inset-x-0 bottom-0 z-40 border-t border-zinc-200 bg-white/95 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-8px_24px_rgba(0,0,0,0.08)] backdrop-blur md:hidden dark:border-white/10 dark:bg-[#0b0913]/95">
+          <BookingHelperBar
+            variant="header"
+            eventId={id}
+            statusId={event.status_id}
+            helpers={helpersWithSummary}
+            ranHelperIds={(helperRuns ?? []).map((r) => r.helper_id)}
+            hasPayments={approvedPayments.length > 0}
+            primaryHelperId={workflowBundle.enabled ? workflowView?.primaryHelperId ?? null : null}
+            eventMenu={eventMenu}
+          />
+        </div>
+        <div className="h-20 md:hidden" aria-hidden />
+      </div>
+    );
+  }
+
   return (
     <div className="max-w-[1700px]">
       {/* ---------- STICKY HEADER ---------- */}
@@ -3067,43 +3569,7 @@ export default async function EventDetailPage({
             id: "comms",
             label: "Comms",
             badge: commsThreads.length || undefined,
-            content: (
-              <div className="space-y-4">
-                <ScheduledComms
-                  eventId={id}
-                  items={scheduledItems}
-                  canEdit={canEditComms}
-                  commsPaused={commsPaused}
-                  tagGroups={commsTagGroups}
-                  socialLinks={commsSocial}
-                />
-                <EventAppNotifications
-                  runs={(appNotifRuns ?? []) as {
-                    id: string;
-                    template_id: string;
-                    trigger_key: string;
-                    status: string;
-                    created_at: string;
-                    app_notification_templates?: { name: string } | { name: string }[] | null;
-                  }[]}
-                  log={(appNotifLog ?? []) as {
-                    id: string;
-                    title: string;
-                    status: string;
-                    audience_role: string;
-                    queued_at: string;
-                    sent_at: string | null;
-                    template_id: string | null;
-                  }[]}
-                />
-                <EventComms
-                  eventId={id}
-                  threads={commsThreads}
-                  startable={commsStartable}
-                  docs={(eventDocs ?? []).filter((d) => d.status !== "void").map((d) => ({ id: d.id, title: d.title }))}
-                />
-              </div>
-            ),
+            content: commsTab,
           },
           { id: "notes", label: "Planning / Notes", badge: openReportCount > 0 ? openReportCount : internalNotes.length || undefined, content: notesTab },
         ]}

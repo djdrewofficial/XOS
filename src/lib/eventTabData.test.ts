@@ -45,14 +45,16 @@ describe("event tab datasets", () => {
   });
 
   it("gates the event-page queries with those datasets", () => {
-    assert.match(page, /loadsOnTab\(activeTab, "planningTemplates"\)[\s\S]{0,180}from\("planning_templates"\)/);
-    assert.match(page, /loadsOnTab\(activeTab, "spotify"\)/);
-    assert.match(page, /loadsOnTab\(activeTab, "plannerTimeline"\)[\s\S]{0,280}from\("planning_sections"\)/);
-    assert.match(page, /loadsOnTab\(activeTab, "addonCatalog"\)[\s\S]{0,180}from\("addons"\)/);
-    assert.match(page, /loadsOnTab\(activeTab, "packages"\)[\s\S]{0,180}from\("packages"\)/);
-    assert.match(page, /loadsOnTab\(activeTab, "trips"\)[\s\S]{0,220}from\("event_trips"\)/);
-    assert.match(page, /loadsOnTab\(activeTab, "vehicles"\)[\s\S]{0,160}from\("vehicles"\)/);
-    assert.match(page, /loadsOnTab\(activeTab, "eventLog"\)[\s\S]{0,180}from\("event_logs"\)/);
+    // Phase 1: page wraps loadsOnTab in tabLoads(...) so classic + v2 share one call site.
+    assert.match(page, /tabLoads\("planningTemplates"\)[\s\S]{0,180}from\("planning_templates"\)/);
+    assert.match(page, /tabLoads\("spotify"\)/);
+    assert.match(page, /tabLoads\("plannerTimeline"\)[\s\S]{0,280}from\("planning_sections"\)/);
+    assert.match(page, /tabLoads\("addonCatalog"\)[\s\S]{0,180}from\("addons"\)/);
+    assert.match(page, /tabLoads\("packages"\)[\s\S]{0,180}from\("packages"\)/);
+    assert.match(page, /tabLoads\("trips"\)[\s\S]{0,220}from\("event_trips"\)/);
+    assert.match(page, /tabLoads\("vehicles"\)[\s\S]{0,160}from\("vehicles"\)/);
+    assert.match(page, /tabLoads\("eventLog"\)[\s\S]{0,180}from\("event_logs"\)/);
+    assert.match(page, /loadsOnTab\(activeTab, dataset, \{ eventPageV2 \}\)/);
     assert.doesNotMatch(page, /want\("notes"\)[\s\S]{0,80}from\("planning_templates"\)/);
     assert.doesNotMatch(page, /want\("booking"\)[\s\S]{0,80}from\("addons"\)/);
     assert.doesNotMatch(page, /want\("booking"\)[\s\S]{0,120}from\("packages"\)/);
