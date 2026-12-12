@@ -1227,18 +1227,20 @@ export async function updateEventDetails(eventId: string, formData: FormData) {
   await requireModule("events", "edit", { mode: "throw" });
   await officeOnly();
   const supabase = await createClient();
-  const { error } = await supabase
-    .from("events")
-    .update({
-      name: clean(formData.get("name")) ?? "",
-      event_type_id: clean(formData.get("event_type_id")),
-      event_date: clean(formData.get("event_date")),
-      setup_time: clean(formData.get("setup_time")),
-      start_time: clean(formData.get("start_time")),
-      end_time: clean(formData.get("end_time")),
-      guest_count: formData.get("guest_count") ? num(formData.get("guest_count")) : null,
-    })
-    .eq("id", eventId);
+  const patch: Record<string, unknown> = {
+    name: clean(formData.get("name")) ?? "",
+    event_type_id: clean(formData.get("event_type_id")),
+    event_date: clean(formData.get("event_date")),
+    setup_time: clean(formData.get("setup_time")),
+    start_time: clean(formData.get("start_time")),
+    end_time: clean(formData.get("end_time")),
+    guest_count: formData.get("guest_count") ? num(formData.get("guest_count")) : null,
+  };
+  // Overview "Edit details" drawer also sets venue; classic Details form omits venue_id.
+  if (formData.has("venue_id")) {
+    patch.venue_id = clean(formData.get("venue_id"));
+  }
+  const { error } = await supabase.from("events").update(patch).eq("id", eventId);
   if (error) throw new Error(error.message);
   revalidatePath(`/events/${eventId}`);
   revalidatePath("/events");

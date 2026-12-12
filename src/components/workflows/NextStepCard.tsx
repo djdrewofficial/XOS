@@ -5,6 +5,8 @@ import type { EvaluatedStep, WorkflowStageRow } from "@/lib/workflows";
 import { daysUntilEvent } from "@/lib/workflows";
 import { markWorkflowStepDone } from "@/app/(app)/events/[id]/workflow-actions";
 import SaveButton from "@/components/SaveButton";
+import { resolveEventV2Tab } from "@/lib/eventPageV2/tabs";
+import { EVENT_V2_TAB_LABELS, type EventV2Tab } from "@/lib/eventPageV2/tabs";
 
 type Helper = { id: string; button_text: string; title: string };
 
@@ -146,32 +148,25 @@ function stepAction(eventId: string, helperId: string | null, builtin: string | 
   if (!builtin) return null;
   if (builtin === "copy_pay_link") {
     return (
-      <Link href="?tab=financials" className="rounded-md border border-zinc-200 px-2 py-1 text-[11px] font-semibold text-brand hover:bg-brand/5 dark:border-white/10">
+      <Link href="?tab=money" className="rounded-md border border-zinc-200 px-2 py-1 text-[11px] font-semibold text-brand hover:bg-brand/5 dark:border-white/10">
         Pay link
       </Link>
     );
   }
   if (builtin === "generate_run_of_show") {
     return (
-      <Link href="?tab=notes" className="rounded-md border border-zinc-200 px-2 py-1 text-[11px] font-semibold text-brand hover:bg-brand/5 dark:border-white/10">
+      <Link href="?tab=planning" className="rounded-md border border-zinc-200 px-2 py-1 text-[11px] font-semibold text-brand hover:bg-brand/5 dark:border-white/10">
         Run of show
       </Link>
     );
   }
   if (builtin.startsWith("open_tab:")) {
-    const tab = builtin.slice("open_tab:".length);
+    const legacy = builtin.slice("open_tab:".length);
+    const tab = resolveEventV2Tab(legacy);
     const label =
-      tab === "staff"
-        ? "Crew"
-        : tab === "financials"
-          ? "Money"
-          : tab === "logistics"
-            ? "Logistics"
-            : tab === "notes"
-              ? "Planning"
-              : tab === "documents"
-                ? "Documents"
-                : tab;
+      tab === "photobooth"
+        ? "Photo Booth"
+        : (EVENT_V2_TAB_LABELS[tab as Exclude<EventV2Tab, "photobooth">] ?? tab);
     return (
       <Link
         href={`?tab=${tab}`}

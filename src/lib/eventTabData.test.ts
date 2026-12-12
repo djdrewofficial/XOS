@@ -34,6 +34,16 @@ describe("event tab datasets", () => {
     assert.equal(loadsOnTab("details", "eventLog"), false);
   });
 
+  it("loads datasets on remapped v2 tabs when eventPageV2 is on", () => {
+    assert.equal(loadsOnTab("overview", "eventLog", { eventPageV2: true }), true);
+    assert.equal(loadsOnTab("activity", "eventLog", { eventPageV2: true }), true);
+    assert.equal(loadsOnTab("booking", "eventLog", { eventPageV2: true }), false);
+    assert.equal(loadsOnTab("money", "addonCatalog", { eventPageV2: true }), true);
+    assert.equal(loadsOnTab("financials", "addonCatalog", { eventPageV2: true }), false);
+    assert.equal(loadsOnTab("planning", "planningTemplates", { eventPageV2: true }), true);
+    assert.equal(loadsOnTab("details", "planningTemplates", { eventPageV2: true }), false);
+  });
+
   it("gates the event-page queries with those datasets", () => {
     assert.match(page, /loadsOnTab\(activeTab, "planningTemplates"\)[\s\S]{0,180}from\("planning_templates"\)/);
     assert.match(page, /loadsOnTab\(activeTab, "spotify"\)/);

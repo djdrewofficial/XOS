@@ -44,7 +44,7 @@ export default async function WorkflowsSettingsPage({
     { data: packageCategories },
     { data: inquirySources },
   ] = await Promise.all([
-    supabase.from("company_settings").select("workflows_enabled").eq("id", true).maybeSingle(),
+    supabase.from("company_settings").select("workflows_enabled, event_page_v2").eq("id", true).maybeSingle(),
     supabase.from("workflows").select("*").order("sort_order"),
     supabase.from("workflow_stages").select("*").order("position"),
     supabase.from("workflow_steps").select("*").order("position"),
@@ -66,6 +66,7 @@ export default async function WorkflowsSettingsPage({
     settingsErr?.message?.includes("workflows_enabled") ||
     wfErr?.message?.toLowerCase().includes("does not exist") ||
     wfErr?.code === "42P01";
+  const eventPageV2Ready = !settingsErr?.message?.includes("event_page_v2");
 
   if (missingTables) {
     return (
@@ -104,6 +105,8 @@ export default async function WorkflowsSettingsPage({
 
       <WorkflowsEditor
         workflowsEnabled={!!settings?.workflows_enabled}
+        eventPageV2Enabled={eventPageV2Ready && !!(settings as { event_page_v2?: boolean } | null)?.event_page_v2}
+        eventPageV2Ready={eventPageV2Ready}
         workflows={(workflows ?? []) as WorkflowRow[]}
         stages={(stages ?? []) as WorkflowStageRow[]}
         steps={(steps ?? []) as WorkflowStepRow[]}

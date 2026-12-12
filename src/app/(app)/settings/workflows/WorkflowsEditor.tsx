@@ -29,6 +29,7 @@ import {
   reorderStages,
   restoreStage,
   saveRules,
+  setEventPageV2Enabled,
   setWorkflowsEnabled,
   updateStage,
   updateStep,
@@ -41,6 +42,8 @@ type Named = { id: string; name: string };
 
 type Props = {
   workflowsEnabled: boolean;
+  eventPageV2Enabled?: boolean;
+  eventPageV2Ready?: boolean;
   workflows: WorkflowRow[];
   stages: WorkflowStageRow[];
   steps: WorkflowStepRow[];
@@ -115,21 +118,46 @@ export default function WorkflowsEditor(props: Props) {
 
   return (
     <div className="space-y-6">
-      {/* Feature flag */}
-      <form action={setWorkflowsEnabled} className="card flex flex-wrap items-center justify-between gap-3 p-4">
-        <div>
-          <div className="text-sm font-semibold text-zinc-900 dark:text-white">Use workflows on event pages</div>
-          <p className="text-xs text-zinc-500">
-            Off by default. When on, the stage tracker and next-step card read from the assigned workflow. When off,
-            today&apos;s SigningChecklist gate stays.
-          </p>
-        </div>
-        <label className="inline-flex items-center gap-2 text-sm">
-          <input type="checkbox" name="workflows_enabled" defaultChecked={props.workflowsEnabled} className="size-4 accent-brand" />
-          Enabled
-        </label>
-        <SaveButton>Save flag</SaveButton>
-      </form>
+      {/* Feature flags */}
+      <div className="grid gap-3 md:grid-cols-2">
+        <form action={setWorkflowsEnabled} className="card flex flex-wrap items-center justify-between gap-3 p-4">
+          <div>
+            <div className="text-sm font-semibold text-zinc-900 dark:text-white">Use workflows on event pages</div>
+            <p className="text-xs text-zinc-500">
+              Off by default. When on, the stage tracker and next-step card read from the assigned workflow. When off,
+              today&apos;s SigningChecklist gate stays.
+            </p>
+          </div>
+          <label className="inline-flex items-center gap-2 text-sm">
+            <input type="checkbox" name="workflows_enabled" defaultChecked={props.workflowsEnabled} className="size-4 accent-brand" />
+            Enabled
+          </label>
+          <SaveButton>Save flag</SaveButton>
+        </form>
+        <form action={setEventPageV2Enabled} className="card flex flex-wrap items-center justify-between gap-3 p-4">
+          <div>
+            <div className="text-sm font-semibold text-zinc-900 dark:text-white">Event page redesign (v2)</div>
+            <p className="text-xs text-zinc-500">
+              Off by default. When on, events use the compact header, Overview tab, and remapped tabs. Classic layout
+              stays when off.
+              {!props.eventPageV2Ready && (
+                <> Apply migration <code className="rounded bg-black/5 px-1 dark:bg-white/10">00259_event_page_v2.sql</code> first.</>
+              )}
+            </p>
+          </div>
+          <label className="inline-flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              name="event_page_v2"
+              defaultChecked={!!props.eventPageV2Enabled}
+              disabled={!props.eventPageV2Ready}
+              className="size-4 accent-brand"
+            />
+            Enabled
+          </label>
+          <SaveButton disabled={!props.eventPageV2Ready}>Save flag</SaveButton>
+        </form>
+      </div>
 
       {/* Workflow tabs */}
       <div className="flex flex-wrap gap-2">
