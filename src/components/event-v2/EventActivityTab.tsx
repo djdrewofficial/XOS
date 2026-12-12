@@ -2,6 +2,14 @@ import Link from "next/link";
 import type { ActivityFilter, ActivityLogRow } from "@/lib/eventPageV2/activity";
 import { ACTIVITY_PAGE_SIZE, activityPageCount } from "@/lib/eventPageV2/activity";
 
+function fmtLogTime(iso: string, timeZone: string): string {
+  try {
+    return new Date(iso).toLocaleString("en-US", { timeZone });
+  } catch {
+    return new Date(iso).toLocaleString("en-US");
+  }
+}
+
 /**
  * v2 Activity tab: who / what / when filters and server-side paging (newest first).
  * Filters submit as GET so the page loader applies them in Postgres.
@@ -12,12 +20,15 @@ export default function EventActivityTab({
   filter,
   total,
   basePath,
+  timeZone = "America/New_York",
 }: {
   logs: ActivityLogRow[];
   actors: string[];
   filter: ActivityFilter;
   total: number;
   basePath: string;
+  /** Company timezone: the When filter and the times shown use the same day boundaries. */
+  timeZone?: string;
 }) {
   const pages = activityPageCount(total);
   const page = Math.min(filter.page, pages);
@@ -93,7 +104,7 @@ export default function EventActivityTab({
             {logs.map((l) => (
               <tr key={l.id} className="row">
                 <td className="whitespace-nowrap px-4 py-3 text-xs text-zinc-400 dark:text-zinc-600">
-                  {new Date(l.created_at).toLocaleString()}
+                  {fmtLogTime(l.created_at, timeZone)}
                 </td>
                 <td className="whitespace-nowrap px-3 py-3 text-xs font-semibold text-brand dark:text-brand-lighter">
                   {l.actor}

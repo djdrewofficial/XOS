@@ -160,8 +160,10 @@ import { planningAccessFor } from "@/lib/eventPageV2/planningPermissions";
 import { maskJoinLink } from "@/lib/eventPageV2/joinLinks";
 import { staffDisplayName } from "@/lib/staffDisplayName";
 import {
+  activityIlikePattern,
   activityRange,
   activityWhenRange,
+  clampActivityPage,
   parseActivityFilter,
   type ActivityFilter,
 } from "@/lib/eventPageV2/activity";
@@ -441,19 +443,37 @@ export default async function EventDetailPage({
   let activityActors: string[] = [];
   let activityFilterUsed: ActivityFilter = activityFilter;
   if (eventPageV2 && activeTab === "activity") {
-    let q = supabase
-      .from("event_logs")
-      .select("*", { count: "exact" })
-      .eq("event_id", id);
-    if (activityFilter.who) q = q.eq("actor", activityFilter.who);
-    if (activityFilter.what) q = q.ilike("action", `%${activityFilter.what}%`);
-    const whenRange = activityWhenRange(activityFilter.when);
-    if (whenRange) q = q.gte("created_at", whenRange.from).lte("created_at", whenRange.to);
-    const { from, to } = activityRange(activityFilter.page);
-    const [{ data: pageRows, count }, { data: actorRows }] = await Promise.all([
-      q.order("created_at", { ascending: false }).range(from, to),
+    const whenRange = activityWhenRange(activityFilter.when, workflowSettings?.timezone || "America/New_York");
+    const filtered = (head = false) => {
+      let q = supabase
+        .from("event_logs")
+        .select(head ? "id" : "*", { count: "exact", head })
+        .eq("event_id", id);
+      if (activityFilter.who) q = q.eq("actor", activityFilter.who);
+      if (activityFilter.what) q = q.ilike("action", activityIlikePattern(activityFilter.what));
+      if (whenRange) q = q.gte("created_at", whenRange.from).lt("created_at", whenRange.to);
+      return q;
+    };
+    const pageQuery = (page: number) => {
+      const { from, to } = activityRange(page);
+      return filtered().order("created_at", { ascending: false }).range(from, to);
+    };
+    const [pageRes, { data: actorRows }] = await Promise.all([
+      pageQuery(activityFilter.page),
       supabase.from("event_logs").select("actor").eq("event_id", id).order("created_at", { ascending: false }).limit(500),
     ]);
+    let pageRows = pageRes.data as EventLogRow[] | null;
+    let count = pageRes.count;
+    // A ?page= past the end (stale link, or filters narrowed) errors / comes back
+    // empty from PostgREST; show the real last page instead of "0 entries".
+    if (activityFilter.page > 1 && (pageRes.error || !(pageRows ?? []).length)) {
+      const { count: total } = await filtered(true);
+      count = total ?? 0;
+      const last = clampActivityPage(activityFilter.page, count);
+      const retry = await pageQuery(last);
+      pageRows = retry.data as EventLogRow[] | null;
+      activityFilter.page = last;
+    }
     eventLogs = (pageRows ?? []) as EventLogRow[];
     activityTotal = count ?? 0;
     activityActors = [
@@ -4466,6 +4486,7 @@ export default async function EventDetailPage({
             filter={activityFilterUsed}
             total={activityTotal}
             basePath={`/events/${id}`}
+            timeZone={workflowSettings?.timezone || "America/New_York"}
           />
         ),
       },
@@ -4598,7 +4619,7 @@ export default async function EventDetailPage({
             statusAutomations={statusAutomations}
           />
         </div>
-        <div className="h-20 md:hidden" aria-hidden />
+        <div className="h-[calc(6rem+env(safe-area-inset-bottom))] md:hidden" aria-hidden />
       </div>
     );
   }
