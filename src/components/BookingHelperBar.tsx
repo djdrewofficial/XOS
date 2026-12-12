@@ -12,6 +12,7 @@ import type {
 } from "@/lib/bookingHelperRun";
 import type { HelperAction } from "@/lib/helperSummary";
 import { groupHelpers } from "@/lib/eventPageV2/helpers";
+import { RUN_HELPER_EVENT } from "@/components/workflows/RunHelperLink";
 
 type Helper = {
   id: string;
@@ -47,6 +48,7 @@ export default function BookingHelperBar({
   eventMenu = null,
   /** When false, skip id={`helper-${id}`} anchors (avoids duplicates when the header is rendered twice for mobile footer). */
   assignHelperAnchors = true,
+  menuPlacement = "down",
 }: {
   eventId: string;
   statusId: string | null;
@@ -60,6 +62,8 @@ export default function BookingHelperBar({
   /** Archive / Delete / Pause rows rendered at the bottom of the Actions menu. */
   eventMenu?: ReactNode;
   assignHelperAnchors?: boolean;
+  /** "up" opens the Actions menu and the started toast above the bar (phone sticky footer). */
+  menuPlacement?: "down" | "up";
 }) {
   const [confirm, setConfirm] = useState<Helper | null>(null);
   const [done, setDone] = useState<string | null>(null);
@@ -98,6 +102,21 @@ export default function BookingHelperBar({
       document.removeEventListener("keydown", onKey);
     };
   }, [menuOpen]);
+
+  // v2 Next-step "Run helper" buttons. Only the copy that is on screen answers
+  // (the header copy is hidden on phones, the footer copy on desktop).
+  useEffect(() => {
+    if (variant !== "header") return;
+    function onRun(e: Event) {
+      const root = menuRef.current;
+      if (!root || root.getClientRects().length === 0) return;
+      const h = visible.find((x) => x.id === (e as CustomEvent<string>).detail);
+      if (h) open(h);
+      else setMenuOpen(true);
+    }
+    window.addEventListener(RUN_HELPER_EVENT, onRun);
+    return () => window.removeEventListener(RUN_HELPER_EVENT, onRun);
+  });
 
   if (variant === "bar" && visible.length === 0) return null;
   if (variant === "header" && visible.length === 0 && !eventMenu && !primaryHelperId) return null;
@@ -389,7 +408,7 @@ export default function BookingHelperBar({
         {menuOpen && (
           <div
             role="menu"
-            className="absolute right-0 top-full z-40 mt-2 max-h-[min(70vh,28rem)] w-[min(100vw-2rem,20rem)] overflow-y-auto rounded-xl border border-zinc-200 bg-white py-2 shadow-xl dark:border-white/10 dark:bg-zinc-900"
+            className={`absolute right-0 z-40 ${menuPlacement === "up" ? "bottom-full mb-2" : "top-full mt-2"} max-h-[min(70vh,28rem)] w-[min(100vw-2rem,20rem)] overflow-y-auto rounded-xl border border-zinc-200 bg-white py-2 shadow-xl dark:border-white/10 dark:bg-zinc-900`}
           >
             {grouped.map((g) => (
               <div key={g.group} className="border-b border-zinc-100 py-1 last:border-b-0 dark:border-white/[0.06]">
@@ -423,7 +442,7 @@ export default function BookingHelperBar({
         )}
 
         {done && (
-          <div className="absolute right-0 top-full z-30 mt-14 w-full min-w-[16rem] rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300">
+          <div className={`absolute right-0 z-30 ${menuPlacement === "up" ? "bottom-full mb-2" : "top-full mt-14"} w-full min-w-[16rem] rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300`}>
             ✓ &ldquo;{done}&rdquo; started — its actions are running.
           </div>
         )}

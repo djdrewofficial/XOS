@@ -5,10 +5,12 @@ import type { EvaluatedStep, WorkflowStageRow } from "@/lib/workflows";
 import { daysUntilEvent } from "@/lib/workflows";
 import { markWorkflowStepDone } from "@/app/(app)/events/[id]/workflow-actions";
 import SaveButton from "@/components/SaveButton";
-import { resolveEventV2Tab } from "@/lib/eventPageV2/tabs";
-import { EVENT_V2_TAB_LABELS, type EventV2Tab } from "@/lib/eventPageV2/tabs";
+import { EVENT_V2_TAB_LABELS, resolveEventV2Tab } from "@/lib/eventPageV2/tabs";
+import RunHelperLink from "@/components/workflows/RunHelperLink";
 
 type Helper = { id: string; button_text: string; title: string };
+/** "classic" links to the pre-v2 tab keys; "v2" to the event page v2 tabs. */
+type TabMode = "classic" | "v2";
 
 export default function NextStepCard({
   eventId,
@@ -21,6 +23,7 @@ export default function NextStepCard({
   headline,
   subhead,
   primaryHelper,
+  tabMode = "classic",
 }: {
   eventId: string;
   stage: WorkflowStageRow;
@@ -32,6 +35,7 @@ export default function NextStepCard({
   headline: string;
   subhead: string;
   primaryHelper: Helper | null;
+  tabMode?: TabMode;
 }) {
   const open = steps.filter((s) => !s.done);
   const done = steps.filter((s) => s.done);
@@ -77,10 +81,17 @@ export default function NextStepCard({
       {primaryHelper && (
         <div className="mt-3">
           {/* Primary helper still runs from the existing BookingHelperBar; Phase 3 moves it into the header. */}
-          <Link href={`#helper-${primaryHelper.id}`} className="btn-primary inline-flex items-center gap-2">
-            <FontAwesomeIcon icon={faPaperPlane} className="size-3.5" />
-            {primaryHelper.button_text || primaryHelper.title}
-          </Link>
+          {tabMode === "v2" ? (
+            <RunHelperLink helperId={primaryHelper.id} className="btn-primary inline-flex items-center gap-2">
+              <FontAwesomeIcon icon={faPaperPlane} className="size-3.5" />
+              {primaryHelper.button_text || primaryHelper.title}
+            </RunHelperLink>
+          ) : (
+            <Link href={`#helper-${primaryHelper.id}`} className="btn-primary inline-flex items-center gap-2">
+              <FontAwesomeIcon icon={faPaperPlane} className="size-3.5" />
+              {primaryHelper.button_text || primaryHelper.title}
+            </Link>
+          )}
         </div>
       )}
 
@@ -107,7 +118,7 @@ export default function NextStepCard({
                   {statusText && <div className="ml-4.5 pl-4 text-[11px] text-zinc-500">{statusText}</div>}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  {stepAction(eventId, step.helper_id, step.builtin_action)}
+                  {stepAction(step.helper_id, step.builtin_action, tabMode)}
                   {step.completion === "manual" && (
                     <form action={markWorkflowStepDone}>
                       <input type="hidden" name="event_id" value={eventId} />
@@ -137,10 +148,25 @@ export default function NextStepCard({
   );
 }
 
-function stepAction(eventId: string, helperId: string | null, builtin: string | null) {
+const CLASSIC_OPEN_TAB_LABELS: Record<string, string> = {
+  staff: "Crew",
+  financials: "Money",
+  logistics: "Logistics",
+  notes: "Planning",
+  documents: "Documents",
+};
+
+function stepAction(helperId: string | null, builtin: string | null, tabMode: TabMode) {
+  const v2 = tabMode === "v2";
+  const actionClass =
+    "rounded-md border border-zinc-200 px-2 py-1 text-[11px] font-semibold text-brand hover:bg-brand/5 dark:border-white/10";
   if (helperId) {
-    return (
-      <Link href={`#helper-${helperId}`} className="rounded-md border border-zinc-200 px-2 py-1 text-[11px] font-semibold text-brand hover:bg-brand/5 dark:border-white/10">
+    return v2 ? (
+      <RunHelperLink helperId={helperId} className={actionClass}>
+        Run helper
+      </RunHelperLink>
+    ) : (
+      <Link href={`#helper-${helperId}`} className={actionClass}>
         Run helper
       </Link>
     );
@@ -148,25 +174,27 @@ function stepAction(eventId: string, helperId: string | null, builtin: string | 
   if (!builtin) return null;
   if (builtin === "copy_pay_link") {
     return (
-      <Link href="?tab=money" className="rounded-md border border-zinc-200 px-2 py-1 text-[11px] font-semibold text-brand hover:bg-brand/5 dark:border-white/10">
+      <Link href={v2 ? "?tab=money" : "?tab=financials"} className={actionClass}>
         Pay link
       </Link>
     );
   }
   if (builtin === "generate_run_of_show") {
     return (
-      <Link href="?tab=planning" className="rounded-md border border-zinc-200 px-2 py-1 text-[11px] font-semibold text-brand hover:bg-brand/5 dark:border-white/10">
+      <Link href={v2 ? "?tab=planning" : "?tab=notes"} className={actionClass}>
         Run of show
       </Link>
     );
   }
   if (builtin.startsWith("open_tab:")) {
     const legacy = builtin.slice("open_tab:".length);
-    const tab = resolveEventV2Tab(legacy);
-    const label =
-      tab === "photobooth"
-        ? "Photo Booth"
-        : (EVENT_V2_TAB_LABELS[tab as Exclude<EventV2Tab, "photobooth">] ?? tab);
+    let tab: string = legacy;
+    let label: string = CLASSIC_OPEN_TAB_LABELS[legacy] ?? legacy;
+    if (v2) {
+      const mapped = resolveEventV2Tab(legacy);
+      tab = mapped;
+      label = mapped === "photobooth" ? "Photo Booth" : EVENT_V2_TAB_LABELS[mapped];
+    }
     return (
       <Link
         href={`?tab=${tab}`}

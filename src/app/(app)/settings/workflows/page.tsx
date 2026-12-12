@@ -3,6 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { getMe, requireModule } from "@/lib/auth";
 import { canEditWorkflows } from "@/lib/workflows/access";
 import WorkflowsEditor from "./WorkflowsEditor";
+import { isEventPageV2ColumnMissing } from "@/lib/eventPageV2/flag";
 import type {
   WorkflowRow,
   WorkflowRuleRow,
@@ -11,6 +12,18 @@ import type {
 } from "@/lib/workflows";
 
 export const dynamic = "force-dynamic";
+
+type Flags = { workflows_enabled?: boolean | null; event_page_v2?: boolean | null };
+
+/** Until migration 00259 adds event_page_v2, fall back so workflows_enabled still reads. */
+async function loadFlags(supabase: Awaited<ReturnType<typeof createClient>>) {
+  const full = await supabase.from("company_settings").select("workflows_enabled, event_page_v2").eq("id", true).maybeSingle();
+  if (isEventPageV2ColumnMissing(full.error)) {
+    const legacy = await supabase.from("company_settings").select("workflows_enabled").eq("id", true).maybeSingle();
+    return { data: legacy.data as Flags | null, error: legacy.error, v2ColumnMissing: true };
+  }
+  return { data: full.data as Flags | null, error: full.error, v2ColumnMissing: false };
+}
 
 export default async function WorkflowsSettingsPage({
   searchParams,
@@ -32,7 +45,7 @@ export default async function WorkflowsSettingsPage({
   const supabase = await createClient();
 
   const [
-    { data: settings, error: settingsErr },
+    { data: settings, error: settingsErr, v2ColumnMissing },
     { data: workflows, error: wfErr },
     { data: stages },
     { data: steps },
@@ -44,7 +57,7 @@ export default async function WorkflowsSettingsPage({
     { data: packageCategories },
     { data: inquirySources },
   ] = await Promise.all([
-    supabase.from("company_settings").select("workflows_enabled, event_page_v2").eq("id", true).maybeSingle(),
+    loadFlags(supabase),
     supabase.from("workflows").select("*").order("sort_order"),
     supabase.from("workflow_stages").select("*").order("position"),
     supabase.from("workflow_steps").select("*").order("position"),
@@ -66,7 +79,7 @@ export default async function WorkflowsSettingsPage({
     settingsErr?.message?.includes("workflows_enabled") ||
     wfErr?.message?.toLowerCase().includes("does not exist") ||
     wfErr?.code === "42P01";
-  const eventPageV2Ready = !settingsErr?.message?.includes("event_page_v2");
+  const eventPageV2Ready = !v2ColumnMissing;
 
   if (missingTables) {
     return (

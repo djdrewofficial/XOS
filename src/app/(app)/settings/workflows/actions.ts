@@ -6,6 +6,7 @@ import { getMe, requireModule } from "@/lib/auth";
 import { AUTO_CHECKS } from "@/lib/workflows/checks";
 import { canEditWorkflows } from "@/lib/workflows/access";
 import { normalizeRuleRows } from "@/lib/workflows/matchRules";
+import { isEventPageV2ColumnMissing } from "@/lib/eventPageV2/flag";
 
 async function sb() {
   await requireModule("settings", "edit", { mode: "throw" });
@@ -46,7 +47,7 @@ export async function setEventPageV2Enabled(formData: FormData) {
   const enabled = formData.get("event_page_v2") === "on";
   const { error } = await supabase.from("company_settings").update({ event_page_v2: enabled }).eq("id", true);
   if (error) {
-    if (error.message?.includes("event_page_v2") || error.code === "42703") {
+    if (isEventPageV2ColumnMissing(error)) {
       throw new Error("Apply migration 00259_event_page_v2.sql first, then refresh.");
     }
     throw new Error(error.message);
