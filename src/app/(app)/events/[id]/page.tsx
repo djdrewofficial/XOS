@@ -57,7 +57,7 @@ import {
   uploadEventFileForm,
 } from "../actions";
 import { generateDocument, setDocumentVisibility } from "@/app/(app)/documents/actions";
-import InlineEditCard from "@/components/InlineEditCard";
+import InlineEditCard, { type InlineField } from "@/components/InlineEditCard";
 import ChangePackageDialog from "@/components/ChangePackageDialog";
 import { catalogOvertimeHourly, effectiveOvertimeHourly } from "@/lib/eventFinancials";
 import EventFilesSection from "@/components/EventFilesSection";
@@ -1727,9 +1727,9 @@ export default async function EventDetailPage({
         default_price: Number(a.default_price) || 0,
         serviceCategoryId: a.category_id ? addonCatMap.get(a.category_id as string) ?? null : null,
       }));
-      const addonLineAmount = (ea: (typeof addonRows)[number]) =>
-        (ea.quantity ?? 1) * Number(ea.price_override ?? ea.price_locked ?? ea.addon?.default_price ?? 0);
       const feesPayer = payerMoney?.feesPayer ?? null;
+      // splitEventMoney takes discounts off the client side.
+      const discountPayer = payerMoney ? ("client" as const) : null;
       moneyTabModel = buildMoneyTabModel({
         categories,
         packageName: event.package?.name ?? null,
@@ -1740,7 +1740,7 @@ export default async function EventDetailPage({
           id: ea.id,
           name: ea.addon?.name ?? "Add-on",
           quantity: ea.quantity ?? 1,
-          amount: addonLineAmount(ea),
+          amount: addonLine(ea),
           payer: addonPayerById.get(ea.id) ?? null,
           serviceCategoryId: ea.addon?.category_id
             ? addonCatMap.get(ea.addon.category_id as string) ?? null
@@ -1759,13 +1759,13 @@ export default async function EventDetailPage({
             key: "discount1",
             label: event.discount1_label ? `Discount (${event.discount1_label})` : "Discount 1",
             amount: -(Number(event.discount1_amount) || 0),
-            payer: feesPayer,
+            payer: discountPayer,
           },
           {
             key: "discount2",
             label: event.discount2_label ? `Discount (${event.discount2_label})` : "Discount 2",
             amount: -(Number(event.discount2_amount) || 0),
-            payer: feesPayer,
+            payer: discountPayer,
           },
         ].filter((f) => f.amount !== 0),
         staff: ((staff ?? []) as Array<{
@@ -1932,6 +1932,308 @@ export default async function EventDetailPage({
         </div>
   );
 
+  const packageDescriptionEditor = (
+    <details className="mt-2">
+      <summary className="cursor-pointer font-semibold text-brand hover:underline dark:text-brand-lighter">
+        Edit description for this event
+      </summary>
+      <form action={updateEventPackageDescription.bind(null, id, pkgBaseDescription)} className="mt-2 space-y-2">
+        <textarea name="description" rows={6} defaultValue={pkgDescription ?? ""} className="input w-full text-xs" />
+        <p className="text-[11px] text-zinc-400">
+          Only changes this event (quote, proposal, contract). Clear it to go back to the package&apos;s standard description.
+        </p>
+        <SaveButton className="btn-primary px-4 py-1.5 text-xs">Save Description</SaveButton>
+      </form>
+    </details>
+  );
+
+  const addonEditControls = (ea: EventAddonRow) => (
+    <>
+      <details className="mb-2">
+        <summary className="cursor-pointer font-semibold text-brand hover:underline dark:text-brand-lighter">
+          Edit this add-on
+        </summary>
+        <form
+          action={updateEventAddon.bind(null, id, ea.id, {
+            price: Number(ea.price_locked ?? ea.addon?.default_price ?? 0),
+            description: ea.addon?.description ?? "",
+          })}
+          className="mt-2 space-y-2"
+        >
+          <div className="flex flex-wrap gap-2">
+            <label className="block">
+              <span className="mb-1 block text-[11px] font-medium text-zinc-500">Quantity</span>
+              <input type="number" name="quantity" min={1} defaultValue={ea.quantity} className="input w-20 text-xs" />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-[11px] font-medium text-zinc-500">Price each ($)</span>
+              <input
+                type="number"
+                step="0.01"
+                name="price"
+                defaultValue={ea.price_override ?? ea.price_locked ?? ea.addon?.default_price ?? 0}
+                className="input w-28 text-xs"
+              />
+            </label>
+          </div>
+          <label className="block">
+            <span className="mb-1 block text-[11px] font-medium text-zinc-500">Description for this event</span>
+            <textarea
+              name="description"
+              rows={4}
+              defaultValue={ea.description_override ?? ea.addon?.description ?? ""}
+              className="input w-full text-xs"
+            />
+          </label>
+          <p className="text-[11px] text-zinc-400">Only changes this event. Clear the description to use the add-on&apos;s standard wording.</p>
+          <SaveButton className="btn-primary px-4 py-1.5 text-xs">Save Add-On</SaveButton>
+        </form>
+      </details>
+      <form action={removeEventAddon.bind(null, id, ea.id)}>
+        <button className="font-semibold text-red-600 dark:text-red-400 hover:underline">Remove Add-On</button>
+      </form>
+    </>
+  );
+
+  const feeEditFields: InlineField[] = [
+      { name: "package_price_override", label: "Package Price Override ($)", type: "number", step: "0.01", value: event.package_price_override, placeholder: "blank = default" },
+      { name: "deposit_value", label: "Deposit ($)", type: "number", step: "0.01", value: event.deposit_value },
+      {
+        name: "overtime_hourly",
+        label: "Overtime hourly rate ($)",
+        type: "number",
+        step: "0.01",
+        value: eventOvertimeHourly,
+        placeholder: `blank = package default (${money(pkgOvertimeHourly)})`,
+      },
+      { name: "overtime_fee", label: "Overtime Fee ($)", type: "number", step: "0.01", value: event.overtime_fee },
+      { name: "travel_fee", label: "Travel Fee ($)", type: "number", step: "0.01", value: event.travel_fee },
+      { name: "discount1_amount", label: "Discount 1 ($)", type: "number", step: "0.01", value: event.discount1_amount },
+      { name: "discount2_amount", label: "Discount 2 ($)", type: "number", step: "0.01", value: event.discount2_amount },
+  ];
+
+  const scheduleSection = (
+    <>
+      <h2 className="card-title">Payment Schedule</h2>
+      <ul className="mb-3 space-y-1.5 text-sm">
+        {(schedule ?? []).map((sp: ScheduledPayment) => (
+          <li key={sp.id} className="flex justify-between">
+            <span className="text-zinc-600 dark:text-zinc-400">#{sp.seq} {sp.label} · due {sp.due_date ?? "—"}</span>
+            <span className="font-semibold">{money(sp.amount)}</span>
+          </li>
+        ))}
+        {(schedule ?? []).length === 0 && (
+          <li className="text-zinc-400 dark:text-zinc-600">
+            {financialsHidden
+              ? "Venue-paid event — Xpress does not collect a client payment schedule."
+              : "No payment schedule yet — generate one under “Edit schedule & billing terms”."}
+          </li>
+        )}
+      </ul>
+
+      <details className="group rounded-lg border border-zinc-200 dark:border-white/10">
+        <summary className="flex cursor-pointer list-none items-center justify-between px-3 py-2 text-xs font-semibold uppercase tracking-wide text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-300 [&::-webkit-details-marker]:hidden">
+          <span>Edit schedule &amp; billing terms</span>
+          <span className="text-base leading-none transition-transform group-open:rotate-90">›</span>
+        </summary>
+        <div className="hidden space-y-5 border-t border-zinc-200 px-3 py-3 group-open:block dark:border-white/10">
+      <div>
+      <h3 className="label-xs">Generate Schedule</h3>
+      <form action={addScheduleBound} className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-end">
+        <input type="hidden" name="total" value={total} />
+        <input type="hidden" name="event_date" value={event.event_date ?? ""} />
+        <div>
+          <label className="label-xs">Deposit</label>
+          <input type="number" step="0.01" name="deposit" defaultValue={event.deposit_value || event.package?.deposit_value || 0} className="input w-28" />
+        </div>
+        <div className="min-w-0 flex-1 sm:flex-none">
+          <label className="label-xs">Plan</label>
+          <select
+            name="plan"
+            defaultValue={
+              eventWithinDays(event.event_date, 30)
+                ? "full"
+                : `split:${paymentRules.splits[0] ?? 1}`
+            }
+            className="input w-full sm:w-64"
+          >
+            <option value="full">Full payment due (entire investment)</option>
+            {paymentRules.splits.map((n) => (
+              <option key={n} value={`split:${n}`}>
+                {n === 1 ? "Deposit + final payment" : `Deposit + ${n} payments`}
+              </option>
+            ))}
+          </select>
+        </div>
+        <SaveButton className="btn-primary px-4 py-2 text-xs" savedLabel="Done">Generate</SaveButton>
+      </form>
+      {eventWithinDays(event.event_date, 30) && (
+        <p className="mt-2 text-xs text-amber-700 dark:text-amber-300">
+          Event is within ~30 days — full payment due is usually the right choice.
+        </p>
+      )}
+      <p className="mt-2 text-xs text-zinc-400 dark:text-zinc-600">
+        Full payment due = one scheduled payment for the whole investment (due today). Installment splits of{" "}
+        {paymentRules.splits.join(" / ")} ·{" "}
+        {paymentRules.terms === "net_days_after"
+          ? `Net ${paymentRules.days} (due ${paymentRules.days} days after the event)`
+          : `balance due ${paymentRules.days} days before the event`}
+        . Package splits also gate the client&apos;s options in the booking agreement.
+      </p>
+      </div>
+
+      <div>
+      <h3 className="label-xs">Client Billing Terms (office-set)</h3>
+      <form action={updateBillingTerms.bind(null, id)} className="flex flex-wrap items-end gap-2">
+        <div>
+          <label className="label-xs">Terms</label>
+          <select name="billing_terms" defaultValue={(event as { billing_terms?: string | null }).billing_terms ?? ""} className="input w-44">
+            <option value="">— Not set —</option>
+            <option value="up_front">Charge up front</option>
+            <option value="net_30">Net 30 (invoice)</option>
+            <option value="installments">Installments</option>
+          </select>
+        </div>
+        <div>
+          <label className="label-xs"># Installments</label>
+          <input type="number" min={1} name="billing_terms_count" defaultValue={(event as { billing_terms_count?: number }).billing_terms_count ?? 2} className="input w-24" />
+        </div>
+        <SaveButton className="btn-ghost px-4 py-2 text-xs" savedLabel="Saved">Save Terms</SaveButton>
+      </form>
+      <p className="mt-2 text-xs text-zinc-400 dark:text-zinc-600">
+        Applies only when the event type&apos;s Payment Chooser is{" "}
+        <span className="font-semibold">Office sets</span>. Couples who pick their own plan ignore this.
+      </p>
+      </div>
+        </div>
+      </details>
+
+      {(() => {
+        const ap = event as {
+          autopay_enabled?: boolean;
+          autopay_vault_id?: string | null;
+          autopay_consent_at?: string | null;
+        };
+        if (!ap.autopay_enabled) return null;
+        const armed = !!ap.autopay_vault_id;
+        return (
+          <div
+            className={`mt-3 rounded-lg px-3 py-2 text-xs ${
+              armed
+                ? "bg-emerald-50 text-emerald-800 dark:bg-emerald-500/10 dark:text-emerald-300"
+                : "bg-amber-50 text-amber-800 dark:bg-amber-500/10 dark:text-amber-300"
+            }`}
+          >
+            <span className="font-semibold">Autopay {armed ? "armed ✓" : "consented"}</span>
+            {ap.autopay_consent_at ? ` · ${new Date(ap.autopay_consent_at).toLocaleDateString()}` : ""}
+            {armed
+              ? " · a card is on file; due payments charge automatically."
+              : " · charges begin once the client makes their first card payment (which saves the method)."}
+          </div>
+        );
+      })()}
+    </>
+  );
+
+  const pendingPaymentsNotice =
+    pendingPayments.length > 0 && (
+      <div className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300">
+        ⏳ {pendingPayments.length} pending {pendingPayments.length === 1 ? "claim" : "claims"} awaiting confirmation
+        ({money(pendingTotal)}). These are <strong>not</strong> counted toward the balance until you confirm them.
+      </div>
+    );
+
+  const paymentEditDetails = (p: Payment) => (
+    <details className="mt-1">
+      <summary className="cursor-pointer text-[11px] font-semibold text-brand hover:underline dark:text-brand-lighter">
+        Edit
+      </summary>
+      <form action={updatePayment.bind(null, p.id, id)} className="mt-2 flex flex-wrap items-end gap-2">
+        <label className="block">
+          <span className="label-xs">Amount</span>
+          <input
+            type="number"
+            step="0.01"
+            name="amount"
+            defaultValue={Number(p.amount).toFixed(2)}
+            disabled={!!p.paypal_capture_id}
+            title={p.paypal_capture_id ? "Card/PayPal amount is what was captured — can't be changed" : undefined}
+            className="input w-28 text-xs disabled:opacity-60"
+          />
+        </label>
+        <label className="block">
+          <span className="label-xs">Date</span>
+          <input type="date" name="paid_at" defaultValue={(p.paid_at ?? "").slice(0, 10)} className="input w-36 text-xs" />
+        </label>
+        <label className="block">
+          <span className="label-xs">Method</span>
+          <select name="method" defaultValue={p.method} className="input w-32 text-xs">
+            {[...new Set([p.method, ...methodOptions])].map((m) => (
+              <option key={m} value={m}>{m}</option>
+            ))}
+          </select>
+        </label>
+        <label className="block">
+          <span className="label-xs">Reason</span>
+          <select name="reason" defaultValue={p.reason ?? ""} className="input w-36 text-xs">
+            <option value="">— Reason —</option>
+            {[...new Set([...(p.reason ? [p.reason] : []), ...reasonOptions])].map((r) => (
+              <option key={r} value={r}>{r}</option>
+            ))}
+          </select>
+        </label>
+        <label className="block w-full">
+          <span className="label-xs">Note</span>
+          <textarea name="notes" rows={3} defaultValue={p.notes ?? ""} placeholder="e.g. check #1042, Zelle from Mom" className="input w-full text-xs" />
+        </label>
+        <SaveButton className="btn-primary px-3 py-1.5 text-xs">Save Payment</SaveButton>
+      </form>
+    </details>
+  );
+
+  const pendingPaymentActions = (p: Payment) => (
+    <div className="mt-1 flex flex-col items-end gap-1.5">
+      <form action={confirmPayment.bind(null, p.id, id)} className="flex items-center gap-1.5">
+        <input
+          name="note"
+          placeholder="Zelle details / note"
+          className="w-36 rounded border border-zinc-200 bg-white px-2 py-1 text-[11px] text-zinc-700 dark:border-white/10 dark:bg-white/5 dark:text-zinc-200"
+        />
+        <SaveButton className="btn-ghost px-2 py-1 text-[11px]" savedLabel="✓">Confirm received</SaveButton>
+      </form>
+      <form action={removePayment.bind(null, p.id, id)}>
+        <SaveButton className="px-2 py-1 text-[11px] text-red-600 hover:underline dark:text-red-400" savedLabel="Removed">Remove</SaveButton>
+      </form>
+    </div>
+  );
+
+  const removedPaymentsBlock =
+    (deletedPayments ?? []).length > 0 && (
+      <div className="card p-5">
+        <h2 className="card-title">Recently Removed Payments</h2>
+        <p className="mb-3 text-xs text-zinc-500 dark:text-zinc-400">
+          Removed payments are kept here so a mistaken deletion can be undone — they don&apos;t count toward the balance.
+        </p>
+        <ul className="divide-y divide-zinc-100 text-sm dark:divide-white/10">
+          {(deletedPayments ?? []).map((p) => (
+            <li key={p.id as string} className="flex items-center justify-between gap-3 py-2">
+              <div className="min-w-0">
+                <div className="font-medium text-zinc-700 line-through dark:text-zinc-300">{money(Number(p.amount))}</div>
+                <div className="truncate text-xs text-zinc-400">
+                  {[p.method, p.reason].filter(Boolean).join(" · ")}
+                  {p.deleted_by ? ` · removed by ${p.deleted_by}` : ""}
+                  {p.deleted_at ? ` · ${new Date(p.deleted_at as string).toLocaleDateString()}` : ""}
+                </div>
+              </div>
+              <form action={restorePayment.bind(null, p.id as string, id)}>
+                <SaveButton className="btn-ghost px-2 py-1 text-[11px]" savedLabel="Restored">Restore</SaveButton>
+              </form>
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+
   const financialsTab = (
     <div className="space-y-5">
       {/* row 1: package & add-ons | fee summary */}
@@ -1952,18 +2254,7 @@ export default async function EventDetailPage({
                 {pkgDescOverride && (
                   <p className="mt-1.5 text-[11px] font-semibold text-brand dark:text-brand-lighter">Custom wording for this event</p>
                 )}
-                <details className="mt-2">
-                  <summary className="cursor-pointer font-semibold text-brand hover:underline dark:text-brand-lighter">
-                    Edit description for this event
-                  </summary>
-                  <form action={updateEventPackageDescription.bind(null, id, pkgBaseDescription)} className="mt-2 space-y-2">
-                    <textarea name="description" rows={6} defaultValue={pkgDescription ?? ""} className="input w-full text-xs" />
-                    <p className="text-[11px] text-zinc-400">
-                      Only changes this event (quote, proposal, contract). Clear it to go back to the package&apos;s standard description.
-                    </p>
-                    <SaveButton className="btn-primary px-4 py-1.5 text-xs">Save Description</SaveButton>
-                  </form>
-                </details>
+                {packageDescriptionEditor}
               </div>
             </details>
           ) : (
@@ -1988,49 +2279,7 @@ export default async function EventDetailPage({
                 {ea.description_override && (
                   <p className="-mt-1 mb-2 text-[11px] font-semibold text-brand dark:text-brand-lighter">Custom wording for this event</p>
                 )}
-                <details className="mb-2">
-                  <summary className="cursor-pointer font-semibold text-brand hover:underline dark:text-brand-lighter">
-                    Edit this add-on
-                  </summary>
-                  <form
-                    action={updateEventAddon.bind(null, id, ea.id, {
-                      price: Number(ea.price_locked ?? ea.addon?.default_price ?? 0),
-                      description: ea.addon?.description ?? "",
-                    })}
-                    className="mt-2 space-y-2"
-                  >
-                    <div className="flex flex-wrap gap-2">
-                      <label className="block">
-                        <span className="mb-1 block text-[11px] font-medium text-zinc-500">Quantity</span>
-                        <input type="number" name="quantity" min={1} defaultValue={ea.quantity} className="input w-20 text-xs" />
-                      </label>
-                      <label className="block">
-                        <span className="mb-1 block text-[11px] font-medium text-zinc-500">Price each ($)</span>
-                        <input
-                          type="number"
-                          step="0.01"
-                          name="price"
-                          defaultValue={ea.price_override ?? ea.price_locked ?? ea.addon?.default_price ?? 0}
-                          className="input w-28 text-xs"
-                        />
-                      </label>
-                    </div>
-                    <label className="block">
-                      <span className="mb-1 block text-[11px] font-medium text-zinc-500">Description for this event</span>
-                      <textarea
-                        name="description"
-                        rows={4}
-                        defaultValue={ea.description_override ?? ea.addon?.description ?? ""}
-                        className="input w-full text-xs"
-                      />
-                    </label>
-                    <p className="text-[11px] text-zinc-400">Only changes this event. Clear the description to use the add-on&apos;s standard wording.</p>
-                    <SaveButton className="btn-primary px-4 py-1.5 text-xs">Save Add-On</SaveButton>
-                  </form>
-                </details>
-                <form action={removeEventAddon.bind(null, id, ea.id)}>
-                  <button className="font-semibold text-red-600 dark:text-red-400 hover:underline">Remove Add-On</button>
-                </form>
+                {addonEditControls(ea)}
               </div>
             </details>
           ))}
@@ -2064,22 +2313,7 @@ export default async function EventDetailPage({
           <InlineEditCard
             save={updateEventFinancials.bind(null, id)}
             editLabel="Edit Fees"
-            fields={[
-              { name: "package_price_override", label: "Package Price Override ($)", type: "number", step: "0.01", value: event.package_price_override, placeholder: "blank = default" },
-              { name: "deposit_value", label: "Deposit ($)", type: "number", step: "0.01", value: event.deposit_value },
-              {
-                name: "overtime_hourly",
-                label: "Overtime hourly rate ($)",
-                type: "number",
-                step: "0.01",
-                value: eventOvertimeHourly,
-                placeholder: `blank = package default (${money(pkgOvertimeHourly)})`,
-              },
-              { name: "overtime_fee", label: "Overtime Fee ($)", type: "number", step: "0.01", value: event.overtime_fee },
-              { name: "travel_fee", label: "Travel Fee ($)", type: "number", step: "0.01", value: event.travel_fee },
-              { name: "discount1_amount", label: "Discount 1 ($)", type: "number", step: "0.01", value: event.discount1_amount },
-              { name: "discount2_amount", label: "Discount 2 ($)", type: "number", step: "0.01", value: event.discount2_amount },
-            ]}
+            fields={feeEditFields}
           >
           <div className="divide-y divide-white/[0.05]">
             {event.package && (
@@ -2175,124 +2409,7 @@ export default async function EventDetailPage({
       {/* row 2: payments | profitability */}
       <div className="grid gap-5 lg:grid-cols-2">
         <div className="card p-5">
-          <h2 className="card-title">Payment Schedule</h2>
-          <ul className="mb-3 space-y-1.5 text-sm">
-            {(schedule ?? []).map((sp: ScheduledPayment) => (
-              <li key={sp.id} className="flex justify-between">
-                <span className="text-zinc-600 dark:text-zinc-400">#{sp.seq} {sp.label} · due {sp.due_date ?? "—"}</span>
-                <span className="font-semibold">{money(sp.amount)}</span>
-              </li>
-            ))}
-            {(schedule ?? []).length === 0 && (
-              <li className="text-zinc-400 dark:text-zinc-600">
-                {financialsHidden
-                  ? "Venue-paid event — Xpress does not collect a client payment schedule."
-                  : "No payment schedule yet — generate one under “Edit schedule & billing terms”."}
-              </li>
-            )}
-          </ul>
-
-          <details className="group rounded-lg border border-zinc-200 dark:border-white/10">
-            <summary className="flex cursor-pointer list-none items-center justify-between px-3 py-2 text-xs font-semibold uppercase tracking-wide text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-300 [&::-webkit-details-marker]:hidden">
-              <span>Edit schedule &amp; billing terms</span>
-              <span className="text-base leading-none transition-transform group-open:rotate-90">›</span>
-            </summary>
-            <div className="hidden space-y-5 border-t border-zinc-200 px-3 py-3 group-open:block dark:border-white/10">
-          <div>
-          <h3 className="label-xs">Generate Schedule</h3>
-          <form action={addScheduleBound} className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-end">
-            <input type="hidden" name="total" value={total} />
-            <input type="hidden" name="event_date" value={event.event_date ?? ""} />
-            <div>
-              <label className="label-xs">Deposit</label>
-              <input type="number" step="0.01" name="deposit" defaultValue={event.deposit_value || event.package?.deposit_value || 0} className="input w-28" />
-            </div>
-            <div className="min-w-0 flex-1 sm:flex-none">
-              <label className="label-xs">Plan</label>
-              <select
-                name="plan"
-                defaultValue={
-                  eventWithinDays(event.event_date, 30)
-                    ? "full"
-                    : `split:${paymentRules.splits[0] ?? 1}`
-                }
-                className="input w-full sm:w-64"
-              >
-                <option value="full">Full payment due (entire investment)</option>
-                {paymentRules.splits.map((n) => (
-                  <option key={n} value={`split:${n}`}>
-                    {n === 1 ? "Deposit + final payment" : `Deposit + ${n} payments`}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <SaveButton className="btn-primary px-4 py-2 text-xs" savedLabel="Done">Generate</SaveButton>
-          </form>
-          {eventWithinDays(event.event_date, 30) && (
-            <p className="mt-2 text-xs text-amber-700 dark:text-amber-300">
-              Event is within ~30 days — full payment due is usually the right choice.
-            </p>
-          )}
-          <p className="mt-2 text-xs text-zinc-400 dark:text-zinc-600">
-            Full payment due = one scheduled payment for the whole investment (due today). Installment splits of{" "}
-            {paymentRules.splits.join(" / ")} ·{" "}
-            {paymentRules.terms === "net_days_after"
-              ? `Net ${paymentRules.days} (due ${paymentRules.days} days after the event)`
-              : `balance due ${paymentRules.days} days before the event`}
-            . Package splits also gate the client&apos;s options in the booking agreement.
-          </p>
-          </div>
-
-          <div>
-          <h3 className="label-xs">Client Billing Terms (office-set)</h3>
-          <form action={updateBillingTerms.bind(null, id)} className="flex flex-wrap items-end gap-2">
-            <div>
-              <label className="label-xs">Terms</label>
-              <select name="billing_terms" defaultValue={(event as { billing_terms?: string | null }).billing_terms ?? ""} className="input w-44">
-                <option value="">— Not set —</option>
-                <option value="up_front">Charge up front</option>
-                <option value="net_30">Net 30 (invoice)</option>
-                <option value="installments">Installments</option>
-              </select>
-            </div>
-            <div>
-              <label className="label-xs"># Installments</label>
-              <input type="number" min={1} name="billing_terms_count" defaultValue={(event as { billing_terms_count?: number }).billing_terms_count ?? 2} className="input w-24" />
-            </div>
-            <SaveButton className="btn-ghost px-4 py-2 text-xs" savedLabel="Saved">Save Terms</SaveButton>
-          </form>
-          <p className="mt-2 text-xs text-zinc-400 dark:text-zinc-600">
-            Applies only when the event type&apos;s Payment Chooser is{" "}
-            <span className="font-semibold">Office sets</span>. Couples who pick their own plan ignore this.
-          </p>
-          </div>
-            </div>
-          </details>
-
-          {(() => {
-            const ap = event as {
-              autopay_enabled?: boolean;
-              autopay_vault_id?: string | null;
-              autopay_consent_at?: string | null;
-            };
-            if (!ap.autopay_enabled) return null;
-            const armed = !!ap.autopay_vault_id;
-            return (
-              <div
-                className={`mt-3 rounded-lg px-3 py-2 text-xs ${
-                  armed
-                    ? "bg-emerald-50 text-emerald-800 dark:bg-emerald-500/10 dark:text-emerald-300"
-                    : "bg-amber-50 text-amber-800 dark:bg-amber-500/10 dark:text-amber-300"
-                }`}
-              >
-                <span className="font-semibold">Autopay {armed ? "armed ✓" : "consented"}</span>
-                {ap.autopay_consent_at ? ` · ${new Date(ap.autopay_consent_at).toLocaleDateString()}` : ""}
-                {armed
-                  ? " · a card is on file; due payments charge automatically."
-                  : " · charges begin once the client makes their first card payment (which saves the method)."}
-              </div>
-            );
-          })()}
+          {scheduleSection}
 
           <hr className="my-4 border-zinc-100 dark:border-white/10" />
           <h3 className="label-xs">Payments Received</h3>
@@ -2331,12 +2448,7 @@ export default async function EventDetailPage({
             <input type="date" name="paid_at" className="input w-40" />
             <SaveButton className="btn-ghost px-4 py-2 text-xs" savedLabel="Added">Add Payment</SaveButton>
           </form>
-          {pendingPayments.length > 0 && (
-            <div className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300">
-              ⏳ {pendingPayments.length} pending {pendingPayments.length === 1 ? "claim" : "claims"} awaiting confirmation
-              ({money(pendingTotal)}). These are <strong>not</strong> counted toward the balance until you confirm them.
-            </div>
-          )}
+          {pendingPaymentsNotice}
           <ul className="divide-y divide-zinc-100 dark:divide-white/[0.06] text-sm">
             {(payments ?? []).map((p: Payment) => {
               const isPending = p.status === "pending";
@@ -2384,71 +2496,13 @@ export default async function EventDetailPage({
                           {noteText}
                         </div>
                       )}
-                      <details className="mt-1">
-                        <summary className="cursor-pointer text-[11px] font-semibold text-brand hover:underline dark:text-brand-lighter">
-                          Edit
-                        </summary>
-                        <form action={updatePayment.bind(null, p.id, id)} className="mt-2 flex flex-wrap items-end gap-2">
-                          <label className="block">
-                            <span className="label-xs">Amount</span>
-                            <input
-                              type="number"
-                              step="0.01"
-                              name="amount"
-                              defaultValue={Number(p.amount).toFixed(2)}
-                              disabled={!!p.paypal_capture_id}
-                              title={p.paypal_capture_id ? "Card/PayPal amount is what was captured — can't be changed" : undefined}
-                              className="input w-28 text-xs disabled:opacity-60"
-                            />
-                          </label>
-                          <label className="block">
-                            <span className="label-xs">Date</span>
-                            <input type="date" name="paid_at" defaultValue={(p.paid_at ?? "").slice(0, 10)} className="input w-36 text-xs" />
-                          </label>
-                          <label className="block">
-                            <span className="label-xs">Method</span>
-                            <select name="method" defaultValue={p.method} className="input w-32 text-xs">
-                              {[...new Set([p.method, ...methodOptions])].map((m) => (
-                                <option key={m} value={m}>{m}</option>
-                              ))}
-                            </select>
-                          </label>
-                          <label className="block">
-                            <span className="label-xs">Reason</span>
-                            <select name="reason" defaultValue={p.reason ?? ""} className="input w-36 text-xs">
-                              <option value="">— Reason —</option>
-                              {[...new Set([...(p.reason ? [p.reason] : []), ...reasonOptions])].map((r) => (
-                                <option key={r} value={r}>{r}</option>
-                              ))}
-                            </select>
-                          </label>
-                          <label className="block w-full">
-                            <span className="label-xs">Note</span>
-                            <textarea name="notes" rows={3} defaultValue={p.notes ?? ""} placeholder="e.g. check #1042, Zelle from Mom" className="input w-full text-xs" />
-                          </label>
-                          <SaveButton className="btn-primary px-3 py-1.5 text-xs">Save Payment</SaveButton>
-                        </form>
-                      </details>
+                      {paymentEditDetails(p)}
                     </div>
                     <div className="shrink-0 text-right">
                       <div className={`font-semibold ${isPending ? "text-amber-600 dark:text-amber-400" : "text-emerald-600 dark:text-emerald-400"}`}>
                         {money(p.amount)}
                       </div>
-                      {isPending && (
-                        <div className="mt-1 flex flex-col items-end gap-1.5">
-                          <form action={confirmPayment.bind(null, p.id, id)} className="flex items-center gap-1.5">
-                            <input
-                              name="note"
-                              placeholder="Zelle details / note"
-                              className="w-36 rounded border border-zinc-200 bg-white px-2 py-1 text-[11px] text-zinc-700 dark:border-white/10 dark:bg-white/5 dark:text-zinc-200"
-                            />
-                            <SaveButton className="btn-ghost px-2 py-1 text-[11px]" savedLabel="✓">Confirm received</SaveButton>
-                          </form>
-                          <form action={removePayment.bind(null, p.id, id)}>
-                            <SaveButton className="px-2 py-1 text-[11px] text-red-600 hover:underline dark:text-red-400" savedLabel="Removed">Remove</SaveButton>
-                          </form>
-                        </div>
-                      )}
+                      {isPending && pendingPaymentActions(p)}
                     </div>
                   </div>
                 </li>
@@ -2458,31 +2512,7 @@ export default async function EventDetailPage({
           </ul>
         </div>
 
-        {(deletedPayments ?? []).length > 0 && (
-          <div className="card p-5">
-            <h2 className="card-title">Recently Removed Payments</h2>
-            <p className="mb-3 text-xs text-zinc-500 dark:text-zinc-400">
-              Removed payments are kept here so a mistaken deletion can be undone — they don&apos;t count toward the balance.
-            </p>
-            <ul className="divide-y divide-zinc-100 text-sm dark:divide-white/10">
-              {(deletedPayments ?? []).map((p) => (
-                <li key={p.id as string} className="flex items-center justify-between gap-3 py-2">
-                  <div className="min-w-0">
-                    <div className="font-medium text-zinc-700 line-through dark:text-zinc-300">{money(Number(p.amount))}</div>
-                    <div className="truncate text-xs text-zinc-400">
-                      {[p.method, p.reason].filter(Boolean).join(" · ")}
-                      {p.deleted_by ? ` · removed by ${p.deleted_by}` : ""}
-                      {p.deleted_at ? ` · ${new Date(p.deleted_at as string).toLocaleDateString()}` : ""}
-                    </div>
-                  </div>
-                  <form action={restorePayment.bind(null, p.id as string, id)}>
-                    <SaveButton className="btn-ghost px-2 py-1 text-[11px]" savedLabel="Restored">Restore</SaveButton>
-                  </form>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
+        {removedPaymentsBlock}
 
         {/* When event_page_v2 is on, profit is owner/admin only (Money tab shows the richer card). Flag-off keeps today's office-wide view. */}
         {(!eventPageV2 || canSeeProfit) && (
@@ -3502,7 +3532,23 @@ export default async function EventDetailPage({
             }))}
             profit={moneyTabModel.profit}
             canEdit={canEditEvents}
-            canRecordVenueCheck={payerModelEnabled && !!billingPartnerForForm}
+            canRecordVenueCheck={canEditEvents && payerModelEnabled && !!billingPartnerForForm}
+            feeFields={feeEditFields}
+            saveFees={updateEventFinancials.bind(null, id)}
+            packageDescriptionEditor={event.package ? packageDescriptionEditor : null}
+            addonControls={Object.fromEntries(addonRows.map((ea) => [ea.id, addonEditControls(ea)]))}
+            scheduleBlock={<div className="card p-5">{scheduleSection}</div>}
+            pendingPaymentsNotice={pendingPaymentsNotice || null}
+            paymentControls={Object.fromEntries(
+              (payments ?? []).map((p: Payment) => [
+                p.id,
+                <div key={p.id} className="flex flex-wrap items-start justify-between gap-3">
+                  {paymentEditDetails(p)}
+                  {p.status === "pending" && pendingPaymentActions(p)}
+                </div>,
+              ]),
+            )}
+            removedPaymentsBlock={removedPaymentsBlock || null}
             catalogAddons={catalogAddonsForBoxes}
             packagesList={(packagesList ?? []).map((p) => ({
               id: p.id,

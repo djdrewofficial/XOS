@@ -1,9 +1,10 @@
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { money } from "@/lib/types";
 import { PayerTag } from "@/components/payer/PayerBalanceStrip";
 import AddonPicker from "@/components/AddonPicker";
 import ChangePackageDialog from "@/components/ChangePackageDialog";
 import SaveButton from "@/components/SaveButton";
+import InlineEditCard, { type InlineField } from "@/components/InlineEditCard";
 import type { MoneyServiceBox, ProfitByService } from "@/lib/serviceBoxes/types";
 import type { Payer } from "@/lib/payer/types";
 
@@ -62,6 +63,13 @@ export default function EventMoneyTab({
   expensesBlock,
   tripsBlock,
   scheduleBlock,
+  feeFields,
+  saveFees,
+  packageDescriptionEditor,
+  addonControls,
+  pendingPaymentsNotice,
+  paymentControls,
+  removedPaymentsBlock,
 }: {
   totals: MoneyTabTotals;
   pkg: MoneyTabPackage;
@@ -81,9 +89,62 @@ export default function EventMoneyTab({
   expensesBlock: ReactNode;
   tripsBlock: ReactNode;
   scheduleBlock?: ReactNode;
+  /** Classic "Edit Fees" fields (override, deposit, overtime, travel, discounts). */
+  feeFields?: InlineField[];
+  saveFees?: (formData: FormData) => Promise<void>;
+  packageDescriptionEditor?: ReactNode;
+  /** Edit / remove controls per event_addons id. */
+  addonControls?: Record<string, ReactNode>;
+  pendingPaymentsNotice?: ReactNode;
+  /** Edit / confirm / remove controls per payment id. */
+  paymentControls?: Record<string, ReactNode>;
+  removedPaymentsBlock?: ReactNode;
 }) {
   const collectedPct = totals.total > 0 ? Math.min(100, Math.round((totals.collected / totals.total) * 1000) / 10) : 0;
   const visibleBoxes = boxes.filter((b) => b.hasContent);
+
+  const packageStrip = (
+    <>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="card-title mb-1">Package</h2>
+          {pkg.name ? (
+            <>
+              <p className="text-base font-semibold text-zinc-900 dark:text-white">
+                {pkg.name}
+                {pkg.payer && <PayerTag payer={pkg.payer} />}
+              </p>
+              <p className="mt-1 text-xs text-zinc-500">
+                {[
+                  pkg.versionNo != null ? `Version ${pkg.versionNo}` : null,
+                  pkg.hours != null ? `${pkg.hours} hours` : null,
+                  pkg.fillsBoxes.length ? `Fills: ${pkg.fillsBoxes.join(", ")}` : null,
+                  `Overtime ${money(pkg.overtimeHourly)}/hr`,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+              <p className="mt-2 text-sm font-bold text-zinc-900 dark:text-white">{money(pkg.price)}</p>
+            </>
+          ) : (
+            <p className="text-sm text-zinc-500">No package selected.</p>
+          )}
+        </div>
+        {canEdit && (
+          <ChangePackageDialog
+            eventId={eventId}
+            currentPackageId={currentPackageId}
+            packages={packagesList.map((p) => ({
+              id: p.id,
+              name: p.name,
+              default_price: p.default_price,
+            }))}
+          />
+        )}
+      </div>
+      {pkg.name && packageDescriptionEditor && <div className="mt-2 text-xs">{packageDescriptionEditor}</div>}
+    </>
+  );
 
   return (
     <div className="space-y-5">
@@ -117,43 +178,13 @@ export default function EventMoneyTab({
 
       {/* Package strip */}
       <div className="card p-5">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0">
-            <h2 className="card-title mb-1">Package</h2>
-            {pkg.name ? (
-              <>
-                <p className="text-base font-semibold text-zinc-900 dark:text-white">
-                  {pkg.name}
-                  {pkg.payer && <PayerTag payer={pkg.payer} />}
-                </p>
-                <p className="mt-1 text-xs text-zinc-500">
-                  {[
-                    pkg.versionNo != null ? `Version ${pkg.versionNo}` : null,
-                    pkg.hours != null ? `${pkg.hours} hours` : null,
-                    pkg.fillsBoxes.length ? `Fills: ${pkg.fillsBoxes.join(", ")}` : null,
-                    `Overtime ${money(pkg.overtimeHourly)}/hr`,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </p>
-                <p className="mt-2 text-sm font-bold text-zinc-900 dark:text-white">{money(pkg.price)}</p>
-              </>
-            ) : (
-              <p className="text-sm text-zinc-500">No package selected.</p>
-            )}
-          </div>
-          {canEdit && (
-            <ChangePackageDialog
-              eventId={eventId}
-              currentPackageId={currentPackageId}
-              packages={packagesList.map((p) => ({
-                id: p.id,
-                name: p.name,
-                default_price: p.default_price,
-              }))}
-            />
-          )}
-        </div>
+        {canEdit && feeFields && saveFees ? (
+          <InlineEditCard fields={feeFields} save={saveFees} editLabel="Edit fees">
+            {packageStrip}
+          </InlineEditCard>
+        ) : (
+          packageStrip
+        )}
       </div>
 
       {/* Service boxes */}
@@ -200,6 +231,7 @@ export default function EventMoneyTab({
               )}
               addAddonAction={addAddonAction}
               canEdit={canEdit}
+              addonControls={addonControls}
             />
           ))}
         </div>
@@ -215,6 +247,7 @@ export default function EventMoneyTab({
           {canRecordVenueCheck && recordVenueCheckForm}
         </div>
         {addPaymentForm}
+        {pendingPaymentsNotice}
         <div className="mt-3 overflow-x-auto">
           <table className="w-full min-w-[32rem] text-left text-sm">
             <thead>
@@ -226,9 +259,10 @@ export default function EventMoneyTab({
                 <th className="py-2 text-right">Amount</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-zinc-100 dark:divide-white/[0.06]">
+            <tbody>
               {payments.map((p) => (
-                <tr key={p.id}>
+                <Fragment key={p.id}>
+                <tr className={paymentControls?.[p.id] || p.notes ? "" : "border-b border-zinc-100 dark:border-white/[0.06]"}>
                   <td className="py-2 pr-3 text-zinc-700 dark:text-zinc-200">
                     {new Date(p.paidAt).toLocaleDateString()}
                   </td>
@@ -240,10 +274,25 @@ export default function EventMoneyTab({
                     )}
                   </td>
                   <td className="py-2 pr-3 text-zinc-500">{p.reason ?? "-"}</td>
-                  <td className="py-2 text-right font-semibold text-emerald-600 dark:text-emerald-400">
+                  <td
+                    className={`py-2 text-right font-semibold ${
+                      p.status === "pending" ? "text-amber-600 dark:text-amber-400" : "text-emerald-600 dark:text-emerald-400"
+                    }`}
+                  >
                     {money(p.amount)}
                   </td>
                 </tr>
+                {(paymentControls?.[p.id] || p.notes) && (
+                  <tr className="border-b border-zinc-100 dark:border-white/[0.06]">
+                    <td colSpan={5} className="pb-2 text-xs">
+                      {p.notes && (
+                        <div className="mb-1 whitespace-pre-line break-words text-zinc-500 dark:text-zinc-400">{p.notes}</div>
+                      )}
+                      {paymentControls?.[p.id]}
+                    </td>
+                  </tr>
+                )}
+                </Fragment>
               ))}
               {payments.length === 0 && (
                 <tr>
@@ -256,6 +305,8 @@ export default function EventMoneyTab({
           </table>
         </div>
       </div>
+
+      {removedPaymentsBlock}
 
       {scheduleBlock}
 
@@ -349,12 +400,14 @@ function ServiceBoxCard({
   catalogAddons,
   addAddonAction,
   canEdit,
+  addonControls,
 }: {
   box: MoneyServiceBox;
   packageName: string | null;
   catalogAddons: CatalogAddon[];
   addAddonAction: (formData: FormData) => Promise<void>;
   canEdit: boolean;
+  addonControls?: Record<string, ReactNode>;
 }) {
   return (
     <div className="card flex flex-col p-5">
@@ -379,6 +432,9 @@ function ServiceBoxCard({
                     </span>
                   )}
                 </div>
+              )}
+              {line.kind === "addon" && addonControls?.[line.key.slice("addon:".length)] && (
+                <div className="mt-1 text-xs">{addonControls[line.key.slice("addon:".length)]}</div>
               )}
             </div>
             <div className="shrink-0 font-semibold text-zinc-900 dark:text-white">
