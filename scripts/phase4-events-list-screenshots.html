@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>XOS Phase 4 — Events list mocked screenshots (no real client PII)</title>
+  <style>
+    :root {
+      --brand: #4b328e;
+      --brand-light: #8b6fd6;
+      --bg: #f4f4f7;
+      --card: #fff;
+      --ink: #18181b;
+      --muted: #71717a;
+      --line: #e4e4e7;
+      --amber: #fbbf24;
+      --amber-bg: #fffbeb;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--ink); }
+    .page { padding: 24px; max-width: 1200px; margin: 0 auto; }
+    h1 { font-size: 18px; margin: 0 0 8px; }
+    .note { color: var(--muted); font-size: 13px; margin-bottom: 24px; }
+    .shot {
+      background: var(--card); border: 1px solid var(--line); border-radius: 16px;
+      padding: 20px; margin-bottom: 28px; box-shadow: 0 8px 28px rgba(0,0,0,.06);
+    }
+    .shot h2 { font-size: 14px; margin: 0 0 14px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+    .head { display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 14px; }
+    .title { font-size: 22px; font-weight: 700; }
+    .sub { font-size: 13px; color: var(--muted); margin-top: 2px; }
+    .btn-primary {
+      background: linear-gradient(135deg, var(--brand), var(--brand-light));
+      color: #fff; border: 0; border-radius: 8px; padding: 8px 14px; font-weight: 700; font-size: 13px;
+    }
+    .btn-ghost { background: #fff; border: 1px solid #d4d4d8; border-radius: 8px; padding: 8px 12px; font-weight: 600; font-size: 12px; }
+    .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; align-items: center; }
+    .chip {
+      border-radius: 999px; padding: 6px 12px; font-size: 12px; font-weight: 600; background: #f4f4f5; color: #3f3f46;
+    }
+    .chip.active { background: var(--brand); color: #fff; }
+    .chip .warn { color: #fcd34d; margin-right: 4px; }
+    .filters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+    .filters input, .filters select {
+      border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12px; background: #fff;
+    }
+    .filters input[type=search] { min-width: 240px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th { text-align: left; font-size: 10px; text-transform: uppercase; letter-spacing: .04em; color: #a1a1aa; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+    td { padding: 12px 10px; border-top: 1px solid #f4f4f5; vertical-align: top; }
+    .g { background: #fafafa; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: #71717a; }
+    .attn { background: var(--amber-bg); border-left: 3px solid var(--amber); }
+    .muted { color: var(--muted); font-size: 11px; }
+    .pill { display: inline-block; border-radius: 999px; padding: 2px 8px; font-size: 11px; font-weight: 700; }
+    .pill.ok { background: #d1fae5; color: #065f46; }
+    .pill.bad { background: #fee2e2; color: #991b1b; }
+    .tag { display: inline-block; background: #fef3c7; color: #92400e; border-radius: 6px; padding: 2px 6px; font-size: 10px; font-weight: 700; margin: 0 2px 2px 0; }
+    .avatar {
+      display: inline-flex; width: 28px; height: 28px; border-radius: 999px; align-items: center; justify-content: center;
+      background: rgba(75,50,142,.15); color: var(--brand); font-size: 10px; font-weight: 800; margin-right: 8px;
+    }
+    .money-due { color: #b45309; font-weight: 600; }
+    .money-ok { color: #047857; font-weight: 700; }
+    .foot { display: flex; justify-content: space-between; margin-top: 12px; font-size: 12px; color: var(--muted); }
+    .mobile { max-width: 390px; border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+    .mcard { padding: 14px 16px; border-bottom: 1px solid #f4f4f5; }
+    .mcard.attn { border-left: 3px solid var(--amber); background: var(--amber-bg); }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <h1>Phase 4 — Events list (mocked data)</h1>
+    <p class="note">Synthetic names and phones only. Matches mockup 07 grouping, chips, and money rules.</p>
+
+    <div class="shot" id="desktop">
+      <h2>Desktop — Needs attention workbench</h2>
+      <div class="head">
+        <div>
+          <div class="title">Events</div>
+          <div class="sub">Fri, Dec 11, 2026</div>
+        </div>
+        <div style="display:flex;gap:8px">
+          <button class="btn-ghost">Show archived</button>
+          <button class="btn-primary">+ Add event</button>
+        </div>
+      </div>
+      <div class="chips">
+        <span class="chip active"><span class="warn">▲</span>Needs attention (3)</span>
+        <span class="chip">Today &amp; this week (6)</span>
+        <span class="chip">Upcoming (162)</span>
+        <span class="chip">Unstaffed</span>
+        <span class="chip">Balance due</span>
+        <span class="chip">Leads</span>
+        <span class="chip">Past</span>
+        <span class="chip">All</span>
+        <span style="font-size:12px;color:var(--brand);font-weight:600">+ Save this view</span>
+      </div>
+      <div class="filters">
+        <input type="search" value="" placeholder="Search events, clients, venues, crew" />
+        <select><option>Status</option></select>
+        <select><option>Venue</option></select>
+        <select><option>Crew</option></select>
+        <select><option>Type</option></select>
+        <select><option>Date range</option></select>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Date</th><th>Event</th><th>Client</th><th>Venue</th><th>Status</th><th>Money</th><th>Crew</th><th>Needs attention</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr class="g"><td colspan="8">Needs attention (3 events)</td></tr>
+          <tr class="attn">
+            <td>Sun, Dec 13<br><span class="muted">In 2 days</span></td>
+            <td><strong>Alex &amp; Jordan Wedding</strong><br><span class="muted">Wedding</span></td>
+            <td>Alex Rivera<br><span class="muted">(305) 555-0142</span></td>
+            <td>Bayfront Gardens</td>
+            <td><span class="pill ok">Booked</span></td>
+            <td>$450 of $1,850</td>
+            <td><span class="avatar">DF</span>Dana Flores</td>
+            <td><span class="tag">Crew not notified</span><span class="tag">No run of show</span></td>
+          </tr>
+          <tr class="attn">
+            <td>Sun, Dec 13<br><span class="muted">In 2 days</span></td>
+            <td><strong>Northwind Holiday Party</strong><br><span class="muted">Corporate</span></td>
+            <td>Sam Patel<br><span class="muted">(786) 555-0199</span></td>
+            <td>Harbor Loft</td>
+            <td><span class="pill bad">No status</span></td>
+            <td>$0</td>
+            <td><span class="pill bad">Unassigned</span></td>
+            <td><span class="tag">No status</span><span class="tag">No crew assigned</span></td>
+          </tr>
+          <tr class="attn">
+            <td>Mon, Dec 14<br><span class="muted">In 3 days</span></td>
+            <td><strong>Mia Quince</strong><br><span class="muted">Quince</span></td>
+            <td>Casey Nguyen<br><span class="muted">(954) 555-0177</span></td>
+            <td>Palm Ballroom</td>
+            <td><span class="pill ok">Booked</span></td>
+            <td class="money-due">$2,100</td>
+            <td><span class="avatar">RC</span>Riley Chen</td>
+            <td><span class="tag">No run of show</span></td>
+          </tr>
+          <tr class="g"><td colspan="8">Today (1 event)</td></tr>
+          <tr>
+            <td>Fri, Dec 11<br><span class="muted">Today</span></td>
+            <td><strong>Morgan &amp; Taylor Wedding</strong><br><span class="muted">Wedding</span></td>
+            <td>Morgan Lee<br><span class="muted">(561) 555-0110</span></td>
+            <td>Lakeside Manor</td>
+            <td><span class="pill ok">Booked</span></td>
+            <td class="money-ok">Paid in full</td>
+            <td><span class="avatar">DF</span>Dana Flores</td>
+            <td class="muted">—</td>
+          </tr>
+          <tr class="g"><td colspan="8">Tomorrow (2 events)</td></tr>
+          <tr>
+            <td>Sat, Dec 12<br><span class="muted">Tomorrow</span></td>
+            <td><strong>Coastal Kickoff</strong><br><span class="muted">Corporate</span></td>
+            <td>Jamie Brooks<br><span class="muted">(954) 555-0133</span></td>
+            <td>Ocean Club</td>
+            <td><span class="pill ok">Booked</span></td>
+            <td class="money-ok">Paid in full</td>
+            <td><span class="avatar">RC</span>Riley Chen · 2 people</td>
+            <td class="muted">—</td>
+          </tr>
+          <tr>
+            <td>Sat, Dec 12<br><span class="muted">Tomorrow</span></td>
+            <td><strong>Emma &amp; Chris Wedding</strong><br><span class="muted">Wedding</span></td>
+            <td>Emma Walsh<br><span class="muted">(305) 555-0166</span></td>
+            <td>Coral House</td>
+            <td><span class="pill ok">Booked</span></td>
+            <td class="money-due">$800</td>
+            <td><span class="avatar">DF</span>Dana Flores</td>
+            <td><span class="tag">No package</span></td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="foot">
+        <span>Showing 6 of 162</span>
+        <span>Money on venue-paid rows shows collected of total and is not flagged as overdue.</span>
+      </div>
+    </div>
+
+    <div class="shot" id="mobile">
+      <h2>Mobile — card rows</h2>
+      <div class="mobile">
+        <div class="mcard attn">
+          <div class="muted">Sun, Dec 13 · In 2 days</div>
+          <div style="font-weight:700;margin-top:2px">Alex &amp; Jordan Wedding</div>
+          <div class="muted">Wedding · Alex Rivera · Bayfront Gardens</div>
+          <div class="muted">(305) 555-0142</div>
+          <div style="margin-top:8px"><span class="tag">Crew not notified</span><span class="tag">No run of show</span></div>
+        </div>
+        <div class="mcard attn">
+          <div class="muted">Sun, Dec 13 · In 2 days</div>
+          <div style="font-weight:700;margin-top:2px">Northwind Holiday Party</div>
+          <div class="muted">Corporate · Sam Patel · Harbor Loft</div>
+          <div style="margin-top:8px"><span class="pill bad">Unassigned</span> <span class="tag">No status</span></div>
+        </div>
+        <div class="mcard">
+          <div class="muted">Fri, Dec 11 · Today</div>
+          <div style="font-weight:700;margin-top:2px">Morgan &amp; Taylor Wedding</div>
+          <div class="muted">Wedding · Lakeside Manor</div>
+          <div style="margin-top:8px" class="money-ok">Paid in full</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

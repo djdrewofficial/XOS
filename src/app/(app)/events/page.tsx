@@ -2,16 +2,19 @@ import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
 import EventsGrid, { type GridRow } from "@/components/EventsGrid";
 import AddEventModal from "@/components/AddEventModal";
+import EventsListV2 from "@/components/event-list-v2/EventsListV2";
 import { getMe } from "@/lib/auth";
 import type { XEvent } from "@/lib/types";
 import { eventSource, eventsListSelect, addonNameSelect, addonName, staffNameSelect, staffName } from "@/lib/eventSource";
 import { displayPhone } from "@/lib/phone";
+import { readEventPageV2Flag } from "@/lib/eventPageV2/flag";
+import { loadEventListV2 } from "@/lib/eventListV2/load";
+import { canEditWorkflows } from "@/lib/workflows/access";
 
 export const dynamic = "force-dynamic";
 
-export default async function EventsPage({ searchParams }: { searchParams: Promise<{ show?: string }> }) {
+async function ClassicEventsList({ showArchived }: { showArchived: boolean }) {
   const supabase = await createClient();
-  const showArchived = (await searchParams).show === "archived";
   // Field staff read the money-free views (assigned events only, no fees).
   const me = await getMe(supabase);
   const src = eventSource(!!me?.fieldStaff);
@@ -166,4 +169,38 @@ export default async function EventsPage({ searchParams }: { searchParams: Promi
       <EventsGrid rows={rows} moneyFree={moneyFree} />
     </div>
   );
+}
+
+export default async function EventsPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const supabase = await createClient();
+  const me = await getMe(supabase);
+  const params = await searchParams;
+  const showArchived = params.show === "archived";
+
+  // Field staff keep the classic list (assigned events only). Office gets v2 when flagged.
+  const settingsRes = await supabase
+    .from("company_settings")
+    .select("event_page_v2")
+    .eq("id", true)
+    .maybeSingle();
+  const v2 = readEventPageV2Flag(
+    settingsRes.data as { event_page_v2?: boolean } | null,
+    settingsRes.error,
+  );
+
+  if (v2 && me && !me.fieldStaff) {
+    const data = await loadEventListV2({
+      supabase,
+      canShareViews: canEditWorkflows(me),
+      userId: me.userId,
+      searchParams: params,
+    });
+    return <EventsListV2 data={data} />;
+  }
+
+  return <ClassicEventsList showArchived={showArchived} />;
 }

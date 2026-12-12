@@ -136,10 +136,10 @@ export default function WorkflowsEditor(props: Props) {
         </form>
         <form action={setEventPageV2Enabled} className="card flex flex-wrap items-center justify-between gap-3 p-4">
           <div>
-            <div className="text-sm font-semibold text-zinc-900 dark:text-white">Event page redesign (v2)</div>
+            <div className="text-sm font-semibold text-zinc-900 dark:text-white">Event redesign (v2)</div>
             <p className="text-xs text-zinc-500">
-              Off by default. When on, events use the compact header, Overview tab, and remapped tabs. Classic layout
-              stays when off.
+              Off by default. When on, the compact event page and the new Events list are used. Classic layouts stay
+              when off. Field staff keep today&apos;s list scoped to their assigned events.
               {!props.eventPageV2Ready && (
                 <> Apply migration <code className="rounded bg-black/5 px-1 dark:bg-white/10">00259_event_page_v2.sql</code> first.</>
               )}
