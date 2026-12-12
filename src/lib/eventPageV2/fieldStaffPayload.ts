@@ -47,6 +47,8 @@ export type FieldStaffV2Client = {
   /** Day-of contact only (same fields the classic FS page shows for calling/texting). */
   cell_phone: string | null;
   email: string | null;
+  /** Only when the event is held at the client's address (classic FS page rule). */
+  event_address: string | null;
 };
 
 /** Public crew row: stage names, no wages except the viewer's own. */
@@ -89,7 +91,10 @@ export function stripMoneyFields<T extends Record<string, unknown>>(row: T): T {
  * Clients for the v2 field-staff Overview: first name + day-of contact.
  * Drops last name, organization, and mailing address from the payload.
  */
-export function gateFieldStaffClients(rows: FieldStaffClientRow[]): FieldStaffV2Client[] {
+export function gateFieldStaffClients(
+  rows: FieldStaffClientRow[],
+  opts: { useClientAddress?: boolean } = {},
+): FieldStaffV2Client[] {
   return rows
     .map((ec) => {
       const c = ec.client;
@@ -101,6 +106,7 @@ export function gateFieldStaffClients(rows: FieldStaffClientRow[]): FieldStaffV2
         first_name: c.first_name || "Client",
         cell_phone: c.cell_phone ?? null,
         email: c.email ?? null,
+        event_address: opts.useClientAddress ? c.mailing_address ?? null : null,
       };
     })
     .filter((x): x is FieldStaffV2Client => x != null);
@@ -160,4 +166,159 @@ export function payloadHasRestrictedFieldStaffData(payload: unknown): boolean {
     return false;
   };
   return walk(payload, 0);
+}
+
+type Named = { name: string } | null;
+
+/** Loader output this builder reads (structural subset of FieldStaffEventData). */
+export type FieldStaffLoaderData = {
+  event: {
+    name: string | null;
+    event_number: number | null;
+    event_date: string | null;
+    setup_time: string | null;
+    start_time: string | null;
+    end_time: string | null;
+    guest_count: number | null;
+    demo_mode?: boolean | null;
+    internal_notes: string | null;
+    use_client_address: boolean | null;
+    planning_seeded: boolean | null;
+    custom_fields: Record<string, unknown> | null;
+    package_description_override: string | null;
+    status: { name: string; color: string; text_color: string } | null;
+    client: FieldStaffClientContact | null;
+    venue: {
+      id?: string;
+      name: string;
+      address: string | null;
+      city: string | null;
+      state: string | null;
+      zip: string | null;
+      load_in_details: string | null;
+      driving_notes: string | null;
+      notes: string | null;
+      contact_name: string | null;
+      phone: string | null;
+    } | null;
+    venue_room: Named;
+    event_type: Named;
+    package: { name: string; description: string | null; included_hours: number | null } | null;
+  };
+  clients: FieldStaffClientRow[];
+  staff: FieldStaffCrewRow[];
+  addons: { id: string; name: string | null; description: string | null; quantity: number }[];
+  vendors: { id: string; role: string; notes: string | null; vendor: { company_name: string; category: string | null } | null }[];
+  equipment: {
+    id: string;
+    quantity: number;
+    notes: string | null;
+    packed: boolean;
+    checked_out_at?: string | null;
+    checked_in_at?: string | null;
+    item: Named;
+    system: (Named & { qr_code?: string | null }) | null;
+  }[];
+  notes: { id: string; body: string; kind: string | null; created_at: string }[];
+  files: { id: string; name: string; url: string | null; created_at: string }[];
+  planner: {
+    sections: { id: string; title: string; notes: string | null; staffNotes: string | null }[];
+    playlists: { id: string; title: string; songs: { id: string; title: string; artist: string | null }[] }[];
+    doNotPlayText: string | null;
+    doNotPlaySongs: { id: string; title: string; artist: string | null }[];
+  } | null;
+};
+
+/**
+ * Everything the v2 field-staff page renders, built with an explicit allow-list
+ * so nothing new on the loader rows (wages, client PII, prices) leaks through.
+ * `toPlain` turns rich-text catalog descriptions into plain text.
+ */
+export function buildFieldStaffV2Payload(
+  data: FieldStaffLoaderData,
+  viewerEmployeeId: string | null,
+  toPlain: (html: string | null | undefined) => string = (s) => s ?? "",
+) {
+  const { event } = data;
+  const clientRows: FieldStaffClientRow[] = data.clients.length
+    ? data.clients
+    : event.client
+      ? [{ id: event.client.id, role: null, is_primary: true, client: event.client }]
+      : [];
+  const crew = gateFieldStaffCrew(data.staff, viewerEmployeeId);
+  const viboLink = (event.custom_fields ?? {}).vibo_link;
+  return {
+    event: {
+      name: event.name,
+      event_number: event.event_number,
+      event_date: event.event_date,
+      setup_time: event.setup_time,
+      start_time: event.start_time,
+      end_time: event.end_time,
+      guest_count: event.guest_count,
+      demo_mode: event.demo_mode,
+      internal_notes: event.internal_notes,
+      status: event.status,
+      venue: event.venue
+        ? {
+            name: event.venue.name,
+            address: event.venue.address,
+            city: event.venue.city,
+            state: event.venue.state,
+            zip: event.venue.zip,
+            load_in_details: event.venue.load_in_details,
+            driving_notes: event.venue.driving_notes,
+            notes: event.venue.notes,
+            contact_name: event.venue.contact_name,
+            phone: event.venue.phone,
+          }
+        : null,
+      venue_room: event.venue_room ? { name: event.venue_room.name } : null,
+      event_type: event.event_type ? { name: event.event_type.name } : null,
+      package_name: event.package?.name ?? null,
+      package_hours: event.package?.included_hours ?? null,
+      package_description: toPlain(event.package_description_override ?? event.package?.description) || null,
+      use_client_address: !!event.use_client_address,
+      vibo_link: !event.planning_seeded && typeof viboLink === "string" && viboLink ? viboLink : null,
+    },
+    clients: gateFieldStaffClients(clientRows, { useClientAddress: !!event.use_client_address }),
+    crew,
+    mine: crew.filter((s) => !!viewerEmployeeId && s.employee_id === viewerEmployeeId),
+    planning: data.planner
+      ? {
+          sections: data.planner.sections.map((s) => ({ id: s.id, title: s.title, notes: s.notes, staffNotes: s.staffNotes })),
+          playlists: data.planner.playlists,
+          doNotPlayText: data.planner.doNotPlayText,
+          doNotPlaySongs: data.planner.doNotPlaySongs,
+        }
+      : null,
+    notes: data.notes
+      .filter((n) => n.kind !== "logistics")
+      .map((n) => ({ id: n.id, body: n.body, created_at: n.created_at })),
+    logisticsNotes: data.notes.filter((n) => n.kind === "logistics").map((n) => ({ id: n.id, body: n.body })),
+    timelineFiles: data.files.map((f) => ({ id: f.id, name: f.name, url: f.url, created_at: f.created_at })),
+    addons: data.addons.map((a) => ({
+      id: a.id,
+      name: a.name,
+      quantity: a.quantity,
+      description: toPlain(a.description) || null,
+    })),
+    vendors: data.vendors.map((v) => ({
+      id: v.id,
+      role: v.role,
+      notes: v.notes,
+      company_name: v.vendor?.company_name ?? null,
+      category: v.vendor?.category ?? null,
+    })),
+    gear: data.equipment.map((r) => ({
+      id: r.id,
+      quantity: r.quantity,
+      notes: r.notes,
+      packed: r.packed,
+      checked_out_at: r.checked_out_at ?? null,
+      checked_in_at: r.checked_in_at ?? null,
+      label: r.system?.name ?? r.item?.name ?? "Gear",
+      qr_code: r.system?.qr_code ?? null,
+    })),
+  };
 }

@@ -1,10 +1,10 @@
-/* Field-staff v2 event view (Phase 9). Read-only essentials: Overview, Planning,
-   and own gear with pack/out/in scanning when the viewer may touch the event.
+/* Field-staff v2 event view (Phase 9). Read-only: Overview (when/where, load-in,
+   notes, crew, day-of clients), Planning (run of show, playlists, timeline,
+   inclusions), and Crew & Gear (gear with pack/out/in scanning, vendors).
    Money and other staff pay never appear. Client payload is first name + day-of
    contact only (gated in fieldStaffPayload). Flag-off keeps FieldStaffEventPage. */
 
 import Link from "next/link";
-import type { Me } from "@/lib/auth";
 import { money } from "@/lib/types";
 import { displayPhone } from "@/lib/phone";
 import { mapsSearchUrl } from "@/lib/staffHome";
@@ -26,7 +26,6 @@ const fmtTime = (t: string | null) => {
 const tel = (p: string | null | undefined) => (p ? `tel:${p.replace(/[^\d+]/g, "")}` : undefined);
 
 export type FieldStaffV2Props = {
-  me: Me;
   eventId: string;
   activeTab: "overview" | "planning" | "crew";
   event: {
@@ -49,17 +48,23 @@ export type FieldStaffV2Props = {
       load_in_details: string | null;
       driving_notes: string | null;
       notes: string | null;
+      contact_name: string | null;
       phone: string | null;
     } | null;
     venue_room: { name: string } | null;
     event_type: { name: string } | null;
     package_name: string | null;
+    package_hours: number | null;
+    package_description: string | null;
+    use_client_address: boolean;
+    vibo_link: string | null;
   };
   clients: FieldStaffV2Client[];
   crew: FieldStaffV2Crew[];
   mine: FieldStaffV2Crew[];
   planning: {
     sections: { id: string; title: string; notes: string | null; staffNotes: string | null }[];
+    playlists: { id: string; title: string; songs: { id: string; title: string; artist: string | null }[] }[];
     doNotPlayText: string | null;
     doNotPlaySongs: { id: string; title: string; artist: string | null }[];
   } | null;
@@ -73,6 +78,11 @@ export type FieldStaffV2Props = {
     label: string;
     qr_code: string | null;
   }[];
+  notes: { id: string; body: string; created_at: string }[];
+  logisticsNotes: { id: string; body: string }[];
+  timelineFiles: { id: string; name: string; url: string | null; created_at: string }[];
+  addons: { id: string; name: string | null; quantity: number; description: string | null }[];
+  vendors: { id: string; role: string; notes: string | null; company_name: string | null; category: string | null }[];
   canScanGear: boolean;
   shiftClock: {
     eventStaffId: string | null;
@@ -85,7 +95,23 @@ export type FieldStaffV2Props = {
 };
 
 export default function FieldStaffEventPageV2(props: FieldStaffV2Props) {
-  const { event, eventId, activeTab, clients, crew, mine, planning, gear, canScanGear, shiftClock } = props;
+  const {
+    event,
+    eventId,
+    activeTab,
+    clients,
+    crew,
+    mine,
+    planning,
+    gear,
+    canScanGear,
+    shiftClock,
+    notes,
+    logisticsNotes,
+    timelineFiles,
+    addons,
+    vendors,
+  } = props;
   const dateObj = event.event_date ? new Date(`${event.event_date}T12:00:00`) : null;
   const dateLong = dateObj
     ? dateObj.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" })
@@ -135,6 +161,30 @@ export default function FieldStaffEventPageV2(props: FieldStaffV2Props) {
               </dd>
             </div>
           )}
+          {!event.venue && event.use_client_address && (
+            <div className="flex justify-between gap-3">
+              <dt className="text-zinc-500">Address</dt>
+              <dd className="text-right text-xs">
+                {clients.find((c) => c.event_address)?.event_address ?? "At the client's address"}
+              </dd>
+            </div>
+          )}
+          {event.venue?.contact_name && (
+            <div className="flex justify-between gap-3">
+              <dt className="text-zinc-500">Venue contact</dt>
+              <dd className="text-right">{event.venue.contact_name}</dd>
+            </div>
+          )}
+          {event.venue?.phone && (
+            <div className="flex justify-between gap-3">
+              <dt className="text-zinc-500">Venue phone</dt>
+              <dd className="text-right">
+                <a href={tel(event.venue.phone)} className="text-brand hover:underline dark:text-brand-lighter">
+                  {displayPhone(event.venue.phone)}
+                </a>
+              </dd>
+            </div>
+          )}
         </dl>
         {directions && (
           <a href={directions} target="_blank" rel="noreferrer" className="btn-primary mt-3 inline-flex min-h-11 items-center px-4 text-sm">
@@ -144,10 +194,50 @@ export default function FieldStaffEventPageV2(props: FieldStaffV2Props) {
       </div>
 
       <div className="card p-4 sm:p-5">
-        <h2 className="card-title">Load-in notes</h2>
-        <p className="whitespace-pre-wrap text-sm text-zinc-700 dark:text-zinc-300">
-          {event.venue?.load_in_details || event.venue?.driving_notes || event.venue?.notes || "No load-in notes."}
-        </p>
+        <h2 className="card-title">Load-in and driving</h2>
+        <dl className="space-y-2 text-sm text-zinc-700 dark:text-zinc-300">
+          <div>
+            <dt className="label-xs">Load-in</dt>
+            <dd className="whitespace-pre-wrap">{event.venue?.load_in_details || "—"}</dd>
+          </div>
+          <div>
+            <dt className="label-xs">Driving notes</dt>
+            <dd className="whitespace-pre-wrap">{event.venue?.driving_notes || "—"}</dd>
+          </div>
+          {event.venue?.notes && (
+            <div>
+              <dt className="label-xs">Venue notes</dt>
+              <dd className="whitespace-pre-wrap">{event.venue.notes}</dd>
+            </div>
+          )}
+        </dl>
+        {logisticsNotes.length > 0 && (
+          <ul className="mt-3 space-y-2 text-sm">
+            {logisticsNotes.map((n) => (
+              <li key={n.id} className="whitespace-pre-wrap rounded-lg bg-black/[0.03] p-2 dark:bg-white/[0.04]">
+                {n.body}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <div className="card p-4 sm:p-5">
+        <h2 className="card-title">Notes</h2>
+        {event.internal_notes && (
+          <p className="mb-3 whitespace-pre-wrap rounded-lg bg-amber-400/10 p-3 text-sm text-amber-900 dark:text-amber-100">
+            {event.internal_notes}
+          </p>
+        )}
+        <ul className="space-y-2 text-sm">
+          {notes.map((n) => (
+            <li key={n.id} className="whitespace-pre-wrap rounded-lg bg-black/[0.03] p-2 dark:bg-white/[0.04]">
+              {n.body}
+              <span className="ml-2 text-xs text-zinc-400">{n.created_at.slice(0, 10)}</span>
+            </li>
+          ))}
+          {notes.length === 0 && !event.internal_notes && <li className="text-zinc-500">No notes yet.</li>}
+        </ul>
       </div>
 
       {mine.length > 0 && (
@@ -207,11 +297,19 @@ export default function FieldStaffEventPageV2(props: FieldStaffV2Props) {
                 {c.is_primary && <span className="ml-2 text-[10px] font-bold uppercase text-brand">Primary</span>}
                 {c.role && <span className="ml-2 text-xs font-normal text-zinc-500">{c.role}</span>}
               </div>
-              {c.cell_phone && (
-                <a href={tel(c.cell_phone)} className="text-brand hover:underline dark:text-brand-lighter">
-                  {displayPhone(c.cell_phone)}
-                </a>
-              )}
+              <div className="flex flex-wrap gap-x-4 gap-y-1">
+                {c.cell_phone && (
+                  <a href={tel(c.cell_phone)} className="inline-flex min-h-11 items-center text-brand hover:underline dark:text-brand-lighter">
+                    {displayPhone(c.cell_phone)}
+                  </a>
+                )}
+                {c.email && (
+                  <a href={`mailto:${c.email}`} className="inline-flex min-h-11 items-center break-all text-brand hover:underline dark:text-brand-lighter">
+                    {c.email}
+                  </a>
+                )}
+              </div>
+              {c.event_address && <p className="text-xs text-zinc-500">{c.event_address}</p>}
             </li>
           ))}
           {clients.length === 0 && <li className="text-zinc-500">No clients listed.</li>}
@@ -241,6 +339,38 @@ export default function FieldStaffEventPageV2(props: FieldStaffV2Props) {
           <p className="text-sm text-zinc-500">No run-of-show moments yet.</p>
         )}
       </div>
+      {event.vibo_link && (
+        <div className="card p-4 sm:p-5">
+          <h2 className="card-title">Event planner</h2>
+          <a href={event.vibo_link} target="_blank" rel="noreferrer" className="text-sm text-brand hover:underline dark:text-brand-lighter">
+            Open Vibo →
+          </a>
+        </div>
+      )}
+      {planning && planning.playlists.length > 0 && (
+        <div className="card p-4 sm:p-5">
+          <h2 className="card-title">Playlists</h2>
+          <div className="space-y-3 text-sm">
+            {planning.playlists.map((p) => (
+              <div key={p.id}>
+                <div className="font-semibold">{p.title}</div>
+                {p.songs.length > 0 ? (
+                  <ol className="mt-1 list-decimal space-y-0.5 pl-5 text-xs text-zinc-600 dark:text-zinc-400">
+                    {p.songs.map((s) => (
+                      <li key={s.id}>
+                        {s.title}
+                        {s.artist ? ` · ${s.artist}` : ""}
+                      </li>
+                    ))}
+                  </ol>
+                ) : (
+                  <p className="text-xs text-zinc-500">No songs yet.</p>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
       {planning && (planning.doNotPlayText || planning.doNotPlaySongs.length > 0) && (
         <div className="card p-4 sm:p-5">
           <h2 className="card-title">Do not play</h2>
@@ -255,12 +385,43 @@ export default function FieldStaffEventPageV2(props: FieldStaffV2Props) {
           </ul>
         </div>
       )}
-      {event.package_name && (
-        <div className="card p-4 sm:p-5">
-          <h2 className="card-title">Package</h2>
-          <p className="text-sm font-semibold">{event.package_name}</p>
-        </div>
-      )}
+      <div className="card p-4 sm:p-5">
+        <h2 className="card-title">Timeline</h2>
+        {timelineFiles.length === 0 && <p className="text-sm text-zinc-500">No timeline uploaded yet.</p>}
+        <ul className="space-y-1 text-sm">
+          {timelineFiles.map((f) => (
+            <li key={f.id} className="min-w-0 break-words">
+              {f.url ? (
+                <a href={f.url} target="_blank" rel="noreferrer" className="text-brand hover:underline dark:text-brand-lighter">
+                  {f.name}
+                </a>
+              ) : (
+                <span>{f.name}</span>
+              )}
+              <span className="ml-2 text-xs text-zinc-400">{f.created_at.slice(0, 10)}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+      <div className="card p-4 sm:p-5">
+        <h2 className="card-title">Inclusions</h2>
+        <p className="text-sm font-semibold">{event.package_name ?? "No package"}</p>
+        {event.package_hours != null && <p className="text-xs text-zinc-500">{event.package_hours} hours included</p>}
+        {event.package_description && (
+          <p className="mt-2 whitespace-pre-wrap text-sm text-zinc-600 dark:text-zinc-400">{event.package_description}</p>
+        )}
+        {addons.length > 0 && (
+          <ul className="mt-3 space-y-2 border-t border-zinc-100 pt-3 text-sm dark:border-white/[0.06]">
+            {addons.map((a) => (
+              <li key={a.id}>
+                <span className="font-semibold">{a.name ?? "Add-on"}</span>
+                {a.quantity > 1 && <span className="text-zinc-500"> ×{a.quantity}</span>}
+                {a.description && <p className="mt-1 whitespace-pre-wrap text-xs text-zinc-600 dark:text-zinc-400">{a.description}</p>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
     </div>
   );
 
@@ -303,6 +464,20 @@ export default function FieldStaffEventPageV2(props: FieldStaffV2Props) {
             </li>
           ))}
           {gear.length === 0 && <li className="py-2 text-zinc-500">No gear listed.</li>}
+        </ul>
+      </div>
+      <div className="card p-4 sm:p-5">
+        <h2 className="card-title">Vendors</h2>
+        <ul className="space-y-3 text-sm">
+          {vendors.map((v) => (
+            <li key={v.id}>
+              <span className="font-semibold">{v.company_name ?? "(unknown vendor)"}</span>
+              <span className="ml-2 text-[10px] font-bold uppercase text-zinc-500">{v.role}</span>
+              {v.category && <span className="ml-2 text-xs text-zinc-500">{v.category}</span>}
+              {v.notes && <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">{v.notes}</p>}
+            </li>
+          ))}
+          {vendors.length === 0 && <li className="text-zinc-500">No vendors on this event.</li>}
         </ul>
       </div>
     </div>
@@ -361,10 +536,7 @@ export default function FieldStaffEventPageV2(props: FieldStaffV2Props) {
       {event.demo_mode && <DemoModeBanner className="mb-4" audience="staff" />}
 
       <EventTabsV2
-        tabs={tabs.map((t) => ({
-          ...t,
-          // Remap crew label visually: EventTabsV2 uses EVENT_V2_TAB_LABELS ("Crew & Gear")
-        }))}
+        tabs={tabs}
         active={activeTab}
         basePath={`/events/${eventId}`}
       />
