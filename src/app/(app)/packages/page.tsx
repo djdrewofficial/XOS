@@ -1,9 +1,11 @@
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
+import { getMe } from "@/lib/auth";
 import { money } from "@/lib/types";
 import LiveFilter from "@/components/LiveFilter";
 import SaveButton from "@/components/SaveButton";
 import DeleteButton from "@/components/DeleteButton";
+import { canEditServiceBoxes } from "@/lib/serviceBoxes";
 import {
   createPackage,
   deletePackage,
@@ -21,6 +23,8 @@ export const dynamic = "force-dynamic";
 
 export default async function PackagesPage() {
   const supabase = await createClient();
+  const me = await getMe(supabase);
+  const canMapServiceBoxes = canEditServiceBoxes(me);
   const [
     { data: categories },
     { data: packages },
@@ -29,6 +33,7 @@ export default async function PackagesPage() {
     { data: addonCategories },
     { data: evPkg },
     { data: evAddon },
+    serviceCatsRes,
   ] = await Promise.all([
     supabase.from("package_categories").select("*").order("sort_order"),
     supabase.from("packages").select("*").order("display_order", { ascending: false }),
@@ -37,7 +42,9 @@ export default async function PackagesPage() {
     supabase.from("addon_categories").select("*").order("sort_order"),
     supabase.from("events").select("package_id"),
     supabase.from("event_addons").select("addon_id"),
+    supabase.from("service_categories").select("id, name").eq("is_active", true).order("sort_order"),
   ]);
+  const serviceCategories = serviceCatsRes.error ? [] : (serviceCatsRes.data ?? []);
 
   // items still attached to events can't be deleted (NO ACTION FK) — hide their delete
   const pkgInUse = new Set((evPkg ?? []).map((e) => e.package_id).filter(Boolean));
@@ -317,8 +324,21 @@ export default async function PackagesPage() {
             <ul className="divide-y divide-zinc-100 dark:divide-white/[0.06]">
               {(addonCategories ?? []).map((c) => (
                 <li key={c.id} className={`px-4 py-2 ${!c.is_active ? "opacity-50" : ""}`}>
-                  <form action={updateAddonCategory.bind(null, c.id)} className="flex items-center gap-2 text-sm">
-                    <input name="name" defaultValue={c.name} className="input w-full py-1.5" />
+                  <form action={updateAddonCategory.bind(null, c.id)} className="flex flex-wrap items-center gap-2 text-sm">
+                    <input name="name" defaultValue={c.name} className="input min-w-[10rem] flex-1 py-1.5" />
+                    {canMapServiceBoxes && serviceCategories.length > 0 && (
+                      <select
+                        name="service_category_id"
+                        defaultValue={(c as { service_category_id?: string | null }).service_category_id ?? ""}
+                        className="input w-44 py-1.5 text-xs"
+                        title="Money-tab service box"
+                      >
+                        <option value="">Service box…</option>
+                        {serviceCategories.map((sc) => (
+                          <option key={sc.id} value={sc.id}>{sc.name}</option>
+                        ))}
+                      </select>
+                    )}
                     <label className="flex shrink-0 items-center gap-1 text-xs text-zinc-500">
                       <input type="checkbox" name="is_active" defaultChecked={c.is_active} className="size-3.5 accent-brand-light" />
                       active

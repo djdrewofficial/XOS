@@ -8,6 +8,7 @@ import EventDemoMode, { DemoModeBanner } from "@/components/EventDemoMode";
 import NoteItem from "@/components/NoteItem";
 import {
   addPayment,
+  recordVenueCheckForEvent,
   confirmPayment,
   updatePayment,
   removePayment,
@@ -130,6 +131,10 @@ import { stageTrackerStates, todayYmdInTz } from "@/lib/workflows";
 import { loadEventPayerMoney } from "@/lib/payer/eventMoneyServer";
 import { partnerForVenue } from "@/lib/payer/resolve";
 import PayerBalanceStrip, { PayerTag } from "@/components/payer/PayerBalanceStrip";
+import EventMoneyTab, { RecordVenueCheckButton } from "@/components/event-v2/EventMoneyTab";
+import { canViewEventProfit } from "@/lib/serviceBoxes";
+import { buildMoneyTabModel } from "@/lib/serviceBoxes/buildMoneyTab";
+import type { PackageItemRow, ServiceCategory } from "@/lib/serviceBoxes/types";
 import FieldStaffEventPage from "./FieldStaffEventPage";
 
 export const dynamic = "force-dynamic";
@@ -763,7 +768,13 @@ export default async function EventDetailPage({
     price_override: number | null;
     price_locked?: number | null;
     description_override?: string | null;
-    addon: { id: string; name: string; default_price: number; description: string | null } | null;
+    addon: {
+      id: string;
+      name: string;
+      default_price: number;
+      description: string | null;
+      category_id?: string | null;
+    } | null;
   };
   const addonRows = (eventAddons ?? []) as unknown as EventAddonRow[];
   const addonLine = (ea: EventAddonRow) =>
@@ -1661,9 +1672,10 @@ export default async function EventDetailPage({
   const billingPartnerForForm = payerMoney ? partnerForVenue(payerMoney.ctx.partners, event.venue_id ?? null) : null;
   const addonPayerById = new Map((payerMoney?.addons ?? []).map((a) => [a.id, a.payer]));
 
-  // description + overtime pinned to the version the event was sold with (falls back to live package)
+  // description + overtime (+ package_items) pinned to the version the event was sold with
   let pkgDescription = (event.package as unknown as { description?: string | null } | null)?.description;
   let pkgVersionOvertimeHourly: number | null = null;
+  let pinnedPackageSnapshot: unknown | null = null;
   const pinnedVersionNo = (event as { package_version_no?: number | null }).package_version_no;
   if (event.package_id && pinnedVersionNo != null) {
     const { data: pinnedVersion } = await supabase
@@ -1672,11 +1684,125 @@ export default async function EventDetailPage({
       .eq("package_id", event.package_id)
       .eq("version_no", pinnedVersionNo)
       .maybeSingle();
+    pinnedPackageSnapshot = pinnedVersion?.snapshot ?? null;
     const snap = pinnedVersion?.snapshot as { description?: string | null; overtime_hourly?: number | string | null } | undefined;
     if (snap?.description !== undefined) pkgDescription = snap.description;
     if (snap && snap.overtime_hourly != null && snap.overtime_hourly !== "") {
       const n = Number(snap.overtime_hourly);
       if (Number.isFinite(n)) pkgVersionOvertimeHourly = n;
+    }
+  }
+
+  // Money tab v2: service boxes + profit (owner/admin). Tolerate missing 00263.
+  const canSeeProfit = canViewEventProfit(viewer);
+  let moneyTabModel: ReturnType<typeof buildMoneyTabModel> | null = null;
+  let catalogAddonsForBoxes: Array<{ id: string; name: string; default_price: number; serviceCategoryId: string | null }> = [];
+  if (eventPageV2 && want("financials")) {
+    const [svcRes, liveItemsRes, addonCatRes] = await Promise.all([
+      supabase.from("service_categories").select("id, name, slug, sort_order, is_active").eq("is_active", true).order("sort_order"),
+      event.package_id
+        ? supabase
+            .from("package_items")
+            .select("id, package_id, service_category_id, name, client_facing_text, quantity, addon_id, internal_value, needed_role, sort_order")
+            .eq("package_id", event.package_id)
+            .order("sort_order")
+            .order("id")
+        : Promise.resolve({ data: [] as PackageItemRow[], error: null }),
+      supabase.from("addon_categories").select("id, service_category_id"),
+    ]);
+    const missingServiceBoxes =
+      !!svcRes.error?.message?.includes("service_categories") ||
+      !!liveItemsRes.error?.message?.includes("package_items");
+    if (!missingServiceBoxes && (svcRes.data?.length ?? 0) > 0) {
+      const categories = (svcRes.data ?? []) as ServiceCategory[];
+      const addonCatMap = new Map(
+        (addonCatRes.error ? [] : addonCatRes.data ?? []).map((c) => [
+          c.id as string,
+          (c as { service_category_id?: string | null }).service_category_id ?? null,
+        ]),
+      );
+      catalogAddonsForBoxes = (addonCatalog ?? []).map((a) => ({
+        id: a.id as string,
+        name: a.name as string,
+        default_price: Number(a.default_price) || 0,
+        serviceCategoryId: a.category_id ? addonCatMap.get(a.category_id as string) ?? null : null,
+      }));
+      const addonLineAmount = (ea: (typeof addonRows)[number]) =>
+        (ea.quantity ?? 1) * Number(ea.price_override ?? ea.price_locked ?? ea.addon?.default_price ?? 0);
+      const feesPayer = payerMoney?.feesPayer ?? null;
+      moneyTabModel = buildMoneyTabModel({
+        categories,
+        packageName: event.package?.name ?? null,
+        packageAmount: Number(pkgPrice) || 0,
+        packageSnapshot: pinnedPackageSnapshot,
+        livePackageItems: (liveItemsRes.data ?? []) as PackageItemRow[],
+        addons: addonRows.map((ea) => ({
+          id: ea.id,
+          name: ea.addon?.name ?? "Add-on",
+          quantity: ea.quantity ?? 1,
+          amount: addonLineAmount(ea),
+          payer: addonPayerById.get(ea.id) ?? null,
+          serviceCategoryId: ea.addon?.category_id
+            ? addonCatMap.get(ea.addon.category_id as string) ?? null
+            : null,
+        })),
+        fees: [
+          { key: "overtime", label: "Overtime", amount: Number(event.overtime_fee) || 0, payer: feesPayer },
+          { key: "travel", label: "Travel fee", amount: Number(event.travel_fee) || 0, payer: feesPayer },
+          {
+            key: "setup",
+            label: `Venue setup fee${event.venue?.name ? ` (${event.venue.name})` : ""}`,
+            amount: venueSetupFee,
+            payer: feesPayer,
+          },
+          {
+            key: "discount1",
+            label: event.discount1_label ? `Discount (${event.discount1_label})` : "Discount 1",
+            amount: -(Number(event.discount1_amount) || 0),
+            payer: feesPayer,
+          },
+          {
+            key: "discount2",
+            label: event.discount2_label ? `Discount (${event.discount2_label})` : "Discount 2",
+            amount: -(Number(event.discount2_amount) || 0),
+            payer: feesPayer,
+          },
+        ].filter((f) => f.amount !== 0),
+        staff: ((staff ?? []) as Array<{
+          id: string;
+          role: string | null;
+          flat_wage: number;
+          confirmed_at?: string | null;
+          declined_at?: string | null;
+          service_category_id?: string | null;
+          employee?: { first_name?: string; last_name?: string } | null;
+        }>).map((st) => ({
+          id: st.id,
+          name: `${st.employee?.first_name ?? ""} ${st.employee?.last_name ?? ""}`.trim() || "Staff",
+          role: st.role,
+          status: st.declined_at ? "Declined" : st.confirmed_at ? "Confirmed" : "Pending",
+          flatWage: Number(st.flat_wage) || 0,
+          service_category_id: st.service_category_id ?? null,
+        })),
+        gear: ((equipmentRows ?? []) as Array<{
+          id: string;
+          quantity: number | null;
+          service_category_id?: string | null;
+          item?: { name?: string } | null;
+          system?: { name?: string } | null;
+        }>).map((eq) => ({
+          id: eq.id,
+          name: eq.item?.name ?? eq.system?.name ?? "Gear",
+          quantity: eq.quantity ?? 1,
+          service_category_id: eq.service_category_id ?? null,
+        })),
+        expenses: ((expenses ?? []) as Array<{ amount: number; service_category_id?: string | null }>).map((ex) => ({
+          amount: Number(ex.amount) || 0,
+          service_category_id: ex.service_category_id ?? null,
+        })),
+        guestCount: event.guest_count ?? null,
+        includeProfit: canSeeProfit,
+      });
     }
   }
   const pkgOvertimeHourly = catalogOvertimeHourly(pkgVersionOvertimeHourly, pkgLiveOvertimeHourly);
@@ -1697,6 +1823,114 @@ export default async function EventDetailPage({
   };
 
   const feeRow = "flex justify-between py-1.5 text-sm";
+
+  const expensesBlock = (
+        <div className="card p-5">
+          <h2 className="card-title">Event Expenses</h2>
+          <form action={addExpense.bind(null, id)} className="mb-4 grid grid-cols-2 gap-2">
+            <input type="number" step="0.01" name="amount" placeholder="Amount" required className="input" />
+            <input type="date" name="expense_date" className="input" />
+            <select name="category_id" className="input">
+              <option value="">Category…</option>
+              {(expenseCategories ?? []).map((c) => (
+                <option key={c.id} value={c.id}>{c.name}</option>
+              ))}
+            </select>
+            <input name="new_category" placeholder="…or new category" className="input" />
+            <input name="payee" placeholder="Payee (e.g. subcontractor)" list="payee-options" className="input" />
+            <datalist id="payee-options">
+              {payeeOptions.map((p) => (
+                <option key={p} value={p} />
+              ))}
+            </datalist>
+            <select name="payment_method" className="input">
+              <option value="">Payment method…</option>
+              {expenseMethodOptions.map((m) => (
+                <option key={m} value={m}>{m}</option>
+              ))}
+            </select>
+            <input name="description" placeholder="Description" className="input col-span-2" />
+            <div className="col-span-2">
+              <SaveButton className="btn-primary px-5 py-2 text-xs" savedLabel="Added">Add Expense</SaveButton>
+            </div>
+          </form>
+          <ul className="divide-y divide-zinc-100 dark:divide-white/[0.06] text-sm">
+            {(expenses ?? []).map((x) => (
+              <li key={x.id} className="flex items-center justify-between py-2">
+                <span className="text-zinc-600 dark:text-zinc-400">
+                  {x.expense_date} ·{" "}
+                  <span className="rounded bg-black/[0.07] dark:bg-white/10 px-1.5 py-0.5 text-[10px] font-bold uppercase text-zinc-700 dark:text-zinc-300">
+                    {(x.category as { name?: string } | null)?.name ?? "uncategorized"}
+                  </span>{" "}
+                  {x.payee && <span className="text-zinc-700 dark:text-zinc-300">{x.payee}</span>}
+                  {x.description && <span className="text-zinc-500"> — {x.description}</span>}
+                </span>
+                <span className="flex items-center gap-3">
+                  <span className="font-semibold text-red-700 dark:text-red-300">{money(x.amount)}</span>
+                  <form action={deleteExpense.bind(null, id, x.id)}>
+                    <button className="text-xs text-red-600 dark:text-red-400 hover:underline">✕</button>
+                  </form>
+                </span>
+              </li>
+            ))}
+            {(expenses ?? []).length === 0 && <li className="py-2 text-zinc-400 dark:text-zinc-600">No expenses logged.</li>}
+          </ul>
+          {expensesTotal > 0 && (
+            <div className="row mt-2 flex justify-between pt-2 text-sm">
+              <span className="font-semibold text-zinc-700 dark:text-zinc-300">Total Expenses</span>
+              <span className="font-bold text-red-700 dark:text-red-300">{money(expensesTotal)}</span>
+            </div>
+          )}
+        </div>
+  );
+
+  const tripsBlock = (
+        <div className="card p-5">
+          <h2 className="card-title">Trip Tracker</h2>
+          <form action={addTrip.bind(null, id)} className="mb-4 grid grid-cols-2 gap-2">
+            <input type="number" step="0.1" name="miles" placeholder="Miles" required className="input" />
+            <input type="date" name="trip_date" className="input" />
+            <input name="vehicle" placeholder="Vehicle" list="vehicle-list" className="input" />
+            <datalist id="vehicle-list">
+              {(vehicles ?? []).map((v) => (
+                <option key={v.id} value={v.name} />
+              ))}
+            </datalist>
+            <input name="notes" placeholder="Notes (e.g. venue walkthrough)" className="input" />
+            <div className="col-span-2">
+              <SaveButton className="btn-primary px-5 py-2 text-xs" savedLabel="Done">Log Trip</SaveButton>
+            </div>
+          </form>
+          <ul className="divide-y divide-zinc-100 dark:divide-white/[0.06] text-sm">
+            {(trips ?? []).map((t) => (
+              <li key={t.id} className="flex items-center justify-between py-2">
+                <span className="text-zinc-600 dark:text-zinc-400">
+                  {t.trip_date}
+                  {(t.vehicle as { name?: string } | null)?.name && (
+                    <span className="ml-2 rounded bg-black/[0.07] dark:bg-white/10 px-1.5 py-0.5 text-[10px] font-bold uppercase text-zinc-700 dark:text-zinc-300">
+                      {(t.vehicle as { name?: string }).name}
+                    </span>
+                  )}
+                  {t.notes && <span className="text-zinc-500"> — {t.notes}</span>}
+                </span>
+                <span className="flex items-center gap-3">
+                  <span className="font-semibold">{Number(t.miles).toFixed(1)} mi</span>
+                  <form action={deleteTrip.bind(null, id, t.id)}>
+                    <button className="text-xs text-red-600 dark:text-red-400 hover:underline">✕</button>
+                  </form>
+                </span>
+              </li>
+            ))}
+            {(trips ?? []).length === 0 && <li className="py-2 text-zinc-400 dark:text-zinc-600">No trips logged.</li>}
+          </ul>
+          {totalMiles > 0 && (
+            <div className="row mt-2 flex justify-between pt-2 text-sm">
+              <span className="font-semibold text-zinc-700 dark:text-zinc-300">Total Miles</span>
+              <span className="font-bold">{totalMiles.toFixed(1)} mi</span>
+            </div>
+          )}
+        </div>
+  );
 
   const financialsTab = (
     <div className="space-y-5">
@@ -2250,6 +2484,8 @@ export default async function EventDetailPage({
           </div>
         )}
 
+        {/* When event_page_v2 is on, profit is owner/admin only (Money tab shows the richer card). Flag-off keeps today's office-wide view. */}
+        {(!eventPageV2 || canSeeProfit) && (
         <div className="card p-5">
           <h2 className="card-title">Event Profitability</h2>
           <dl className="space-y-2 text-sm">
@@ -2277,113 +2513,13 @@ export default async function EventDetailPage({
             )}
           </dl>
         </div>
+        )}
       </div>
 
       {/* row 3: expenses | trip tracker */}
       <div className="grid gap-5 lg:grid-cols-2">
-        <div className="card p-5">
-          <h2 className="card-title">Event Expenses</h2>
-          <form action={addExpense.bind(null, id)} className="mb-4 grid grid-cols-2 gap-2">
-            <input type="number" step="0.01" name="amount" placeholder="Amount" required className="input" />
-            <input type="date" name="expense_date" className="input" />
-            <select name="category_id" className="input">
-              <option value="">Category…</option>
-              {(expenseCategories ?? []).map((c) => (
-                <option key={c.id} value={c.id}>{c.name}</option>
-              ))}
-            </select>
-            <input name="new_category" placeholder="…or new category" className="input" />
-            <input name="payee" placeholder="Payee (e.g. subcontractor)" list="payee-options" className="input" />
-            <datalist id="payee-options">
-              {payeeOptions.map((p) => (
-                <option key={p} value={p} />
-              ))}
-            </datalist>
-            <select name="payment_method" className="input">
-              <option value="">Payment method…</option>
-              {expenseMethodOptions.map((m) => (
-                <option key={m} value={m}>{m}</option>
-              ))}
-            </select>
-            <input name="description" placeholder="Description" className="input col-span-2" />
-            <div className="col-span-2">
-              <SaveButton className="btn-primary px-5 py-2 text-xs" savedLabel="Added">Add Expense</SaveButton>
-            </div>
-          </form>
-          <ul className="divide-y divide-zinc-100 dark:divide-white/[0.06] text-sm">
-            {(expenses ?? []).map((x) => (
-              <li key={x.id} className="flex items-center justify-between py-2">
-                <span className="text-zinc-600 dark:text-zinc-400">
-                  {x.expense_date} ·{" "}
-                  <span className="rounded bg-black/[0.07] dark:bg-white/10 px-1.5 py-0.5 text-[10px] font-bold uppercase text-zinc-700 dark:text-zinc-300">
-                    {(x.category as { name?: string } | null)?.name ?? "uncategorized"}
-                  </span>{" "}
-                  {x.payee && <span className="text-zinc-700 dark:text-zinc-300">{x.payee}</span>}
-                  {x.description && <span className="text-zinc-500"> — {x.description}</span>}
-                </span>
-                <span className="flex items-center gap-3">
-                  <span className="font-semibold text-red-700 dark:text-red-300">{money(x.amount)}</span>
-                  <form action={deleteExpense.bind(null, id, x.id)}>
-                    <button className="text-xs text-red-600 dark:text-red-400 hover:underline">✕</button>
-                  </form>
-                </span>
-              </li>
-            ))}
-            {(expenses ?? []).length === 0 && <li className="py-2 text-zinc-400 dark:text-zinc-600">No expenses logged.</li>}
-          </ul>
-          {expensesTotal > 0 && (
-            <div className="row mt-2 flex justify-between pt-2 text-sm">
-              <span className="font-semibold text-zinc-700 dark:text-zinc-300">Total Expenses</span>
-              <span className="font-bold text-red-700 dark:text-red-300">{money(expensesTotal)}</span>
-            </div>
-          )}
-        </div>
-
-        <div className="card p-5">
-          <h2 className="card-title">Trip Tracker</h2>
-          <form action={addTrip.bind(null, id)} className="mb-4 grid grid-cols-2 gap-2">
-            <input type="number" step="0.1" name="miles" placeholder="Miles" required className="input" />
-            <input type="date" name="trip_date" className="input" />
-            <input name="vehicle" placeholder="Vehicle" list="vehicle-list" className="input" />
-            <datalist id="vehicle-list">
-              {(vehicles ?? []).map((v) => (
-                <option key={v.id} value={v.name} />
-              ))}
-            </datalist>
-            <input name="notes" placeholder="Notes (e.g. venue walkthrough)" className="input" />
-            <div className="col-span-2">
-              <SaveButton className="btn-primary px-5 py-2 text-xs" savedLabel="Done">Log Trip</SaveButton>
-            </div>
-          </form>
-          <ul className="divide-y divide-zinc-100 dark:divide-white/[0.06] text-sm">
-            {(trips ?? []).map((t) => (
-              <li key={t.id} className="flex items-center justify-between py-2">
-                <span className="text-zinc-600 dark:text-zinc-400">
-                  {t.trip_date}
-                  {(t.vehicle as { name?: string } | null)?.name && (
-                    <span className="ml-2 rounded bg-black/[0.07] dark:bg-white/10 px-1.5 py-0.5 text-[10px] font-bold uppercase text-zinc-700 dark:text-zinc-300">
-                      {(t.vehicle as { name?: string }).name}
-                    </span>
-                  )}
-                  {t.notes && <span className="text-zinc-500"> — {t.notes}</span>}
-                </span>
-                <span className="flex items-center gap-3">
-                  <span className="font-semibold">{Number(t.miles).toFixed(1)} mi</span>
-                  <form action={deleteTrip.bind(null, id, t.id)}>
-                    <button className="text-xs text-red-600 dark:text-red-400 hover:underline">✕</button>
-                  </form>
-                </span>
-              </li>
-            ))}
-            {(trips ?? []).length === 0 && <li className="py-2 text-zinc-400 dark:text-zinc-600">No trips logged.</li>}
-          </ul>
-          {totalMiles > 0 && (
-            <div className="row mt-2 flex justify-between pt-2 text-sm">
-              <span className="font-semibold text-zinc-700 dark:text-zinc-300">Total Miles</span>
-              <span className="font-bold">{totalMiles.toFixed(1)} mi</span>
-            </div>
-          )}
-        </div>
+        {expensesBlock}
+        {tripsBlock}
       </div>
     </div>
   );
@@ -3280,6 +3416,44 @@ export default async function EventDetailPage({
       </div>
     );
 
+    const moneyAddPaymentForm = (
+      <form action={addPaymentBound} className="mb-3 flex flex-wrap items-end gap-2">
+        <input
+          type="number"
+          step="0.01"
+          name="amount"
+          placeholder="Amount"
+          required
+          defaultValue={autofillAmount !== undefined ? autofillAmount.toFixed(2) : undefined}
+          className="input w-28"
+        />
+        <select name="method" className="input w-36">
+          {methodOptions.map((m) => (
+            <option key={m} value={m}>{m}</option>
+          ))}
+        </select>
+        <select name="reason" defaultValue={prefillReason} className="input w-40">
+          <option value="">— Reason —</option>
+          {reasonOptions.map((r) => (
+            <option key={r} value={r}>{r}</option>
+          ))}
+        </select>
+        {payerModelEnabled && billingPartnerForForm && (
+          <div>
+            <label className="label-xs">Received from</label>
+            <select name="payer" defaultValue="" className="input w-44">
+              <option value="">Auto (by method)</option>
+              <option value="client">Client</option>
+              <option value="venue">{billingPartnerForForm.name}</option>
+            </select>
+            <input type="hidden" name="billing_partner_id" value={billingPartnerForForm.id} />
+          </div>
+        )}
+        <input type="date" name="paid_at" className="input w-40" />
+        <SaveButton className="btn-ghost px-4 py-2 text-xs" savedLabel="Added">Add Payment</SaveButton>
+      </form>
+    );
+
     const moneyContent = (
       <div className="space-y-5">
         {schedSplit && (
@@ -3293,7 +3467,67 @@ export default async function EventDetailPage({
           />
         )}
         {!financialsHidden && <CopyPaymentLink url={buildPayUrl(event.pay_token)} />}
-        {financialsTab}
+        {moneyTabModel ? (
+          <EventMoneyTab
+            totals={{
+              total,
+              collected: paid,
+              balance,
+              clientBalance: payerMoney?.split.clientBalance ?? null,
+              venueBalance: payerMoney?.split.venueBalance ?? null,
+              venueLabel: billingPartnerForForm?.name ?? "Venue",
+              payerModelOn: payerModelEnabled,
+            }}
+            pkg={{
+              id: event.package_id,
+              name: event.package?.name ?? null,
+              versionNo: pinnedVersionNo ?? null,
+              hours: (event.package as { included_hours?: number | null } | null)?.included_hours ?? null,
+              overtimeHourly: overtimeHourlyRate,
+              price: Number(pkgPrice) || 0,
+              payer: payerMoney?.packagePayer ?? null,
+              fillsBoxes: moneyTabModel.fillsBoxes,
+            }}
+            boxes={moneyTabModel.boxes}
+            emptyBoxes={moneyTabModel.emptyBoxes}
+            payments={(payments ?? []).map((p: Payment) => ({
+              id: p.id,
+              paidAt: p.paid_at,
+              method: p.method,
+              amount: Number(p.amount) || 0,
+              status: p.status,
+              reason: p.reason ?? null,
+              payer: (payerMoney?.payments.find((x) => x.id === p.id)?.payer as "client" | "venue" | undefined) ?? null,
+              notes: p.notes ?? null,
+            }))}
+            profit={moneyTabModel.profit}
+            canEdit={canEditEvents}
+            canRecordVenueCheck={payerModelEnabled && !!billingPartnerForForm}
+            catalogAddons={catalogAddonsForBoxes}
+            packagesList={(packagesList ?? []).map((p) => ({
+              id: p.id,
+              name: p.name,
+              default_price: (p as { default_price?: number }).default_price,
+            }))}
+            eventId={id}
+            currentPackageId={event.package_id}
+            addAddonAction={addEventAddon.bind(null, id)}
+            addPaymentForm={moneyAddPaymentForm}
+            recordVenueCheckForm={
+              billingPartnerForForm ? (
+                <RecordVenueCheckButton
+                  action={recordVenueCheckForEvent.bind(null, id)}
+                  partnerId={billingPartnerForForm.id}
+                  defaultAmount={payerMoney?.split.venueBalance}
+                />
+              ) : null
+            }
+            expensesBlock={expensesBlock}
+            tripsBlock={tripsBlock}
+          />
+        ) : (
+          financialsTab
+        )}
       </div>
     );
 
