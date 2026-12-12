@@ -19,7 +19,7 @@ begin
   select id into v_uncat_pkg
   from public.packages
   where name = 'Toscana Xpress Package' and category_id is null
-  order by created_at nulls last
+  order by id
   limit 1;
 
   if v_venue_id is null then
