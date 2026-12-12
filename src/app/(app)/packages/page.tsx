@@ -6,6 +6,7 @@ import LiveFilter from "@/components/LiveFilter";
 import SaveButton from "@/components/SaveButton";
 import DeleteButton from "@/components/DeleteButton";
 import { canEditServiceBoxes } from "@/lib/serviceBoxes";
+import { loadEventPageV2Flag } from "@/lib/eventPageV2/flag";
 import {
   createPackage,
   deletePackage,
@@ -23,8 +24,9 @@ export const dynamic = "force-dynamic";
 
 export default async function PackagesPage() {
   const supabase = await createClient();
-  const me = await getMe(supabase);
-  const canMapServiceBoxes = canEditServiceBoxes(me);
+  const [me, eventPageV2] = await Promise.all([getMe(supabase), loadEventPageV2Flag(supabase)]);
+  // Service boxes are part of the v2 Money tab; flag-off the catalog stays as it was.
+  const canMapServiceBoxes = eventPageV2 && canEditServiceBoxes(me);
   const [
     { data: categories },
     { data: packages },
@@ -42,7 +44,9 @@ export default async function PackagesPage() {
     supabase.from("addon_categories").select("*").order("sort_order"),
     supabase.from("events").select("package_id"),
     supabase.from("event_addons").select("addon_id"),
-    supabase.from("service_categories").select("id, name").eq("is_active", true).order("sort_order"),
+    canMapServiceBoxes
+      ? supabase.from("service_categories").select("id, name").eq("is_active", true).order("sort_order")
+      : Promise.resolve({ data: [] as { id: string; name: string }[], error: null }),
   ]);
   const serviceCategories = serviceCatsRes.error ? [] : (serviceCatsRes.data ?? []);
 

@@ -218,6 +218,9 @@ export async function savePackageItems(packageId: string, formData: FormData) {
     if (!name || !service_category_id) {
       throw new Error(`Item ${i + 1} needs a name and service box.`);
     }
+    if (r.internal_value != null && r.internal_value !== "" && Number(r.internal_value) < 0) {
+      throw new Error(`Item ${i + 1}: internal value can't be negative.`);
+    }
     return {
       package_id: packageId,
       service_category_id,
@@ -234,11 +237,18 @@ export async function savePackageItems(packageId: string, formData: FormData) {
     };
   });
 
-  const { error: delErr } = await supabase.from("package_items").delete().eq("package_id", packageId);
-  if (delErr) throw new Error(delErr.message);
+  // Insert the new set before deleting the old one, so a failed insert leaves the
+  // package's current items in place instead of an empty list.
+  const { data: oldRows, error: oldErr } = await supabase.from("package_items").select("id").eq("package_id", packageId);
+  if (oldErr) throw new Error(oldErr.message);
   if (rows.length > 0) {
     const { error: insErr } = await supabase.from("package_items").insert(rows);
     if (insErr) throw new Error(insErr.message);
+  }
+  const oldIds = (oldRows ?? []).map((r) => r.id as string);
+  if (oldIds.length > 0) {
+    const { error: delErr } = await supabase.from("package_items").delete().in("id", oldIds);
+    if (delErr) throw new Error(delErr.message);
   }
 
   // Keep the current version snapshot in sync (typo-fix style rewrite).
