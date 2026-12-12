@@ -164,6 +164,7 @@ export default function BookingHelperBar({
         {visible.map((h) => (
           <button
             key={h.id}
+            id={`helper-${h.id}`}
             type="button"
             onClick={() => open(h)}
             className="rounded px-3 py-1.5 shadow-sm transition-transform hover:scale-105"

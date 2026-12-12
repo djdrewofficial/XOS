@@ -1,0 +1,185 @@
+import Link from "next/link";
+import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+import { faCheck, faPaperPlane } from "@fortawesome/free-solid-svg-icons";
+import type { EvaluatedStep, WorkflowStageRow } from "@/lib/workflows";
+import { daysUntilEvent } from "@/lib/workflows";
+import { markWorkflowStepDone } from "@/app/(app)/events/[id]/workflow-actions";
+import SaveButton from "@/components/SaveButton";
+
+type Helper = { id: string; button_text: string; title: string };
+
+export default function NextStepCard({
+  eventId,
+  stage,
+  stageIndex,
+  stageCount,
+  steps,
+  eventDate,
+  todayYmd,
+  headline,
+  subhead,
+  primaryHelper,
+}: {
+  eventId: string;
+  stage: WorkflowStageRow;
+  stageIndex: number;
+  stageCount: number;
+  steps: EvaluatedStep[];
+  eventDate: string | null;
+  todayYmd: string;
+  headline: string;
+  subhead: string;
+  primaryHelper: Helper | null;
+}) {
+  const open = steps.filter((s) => !s.done);
+  const done = steps.filter((s) => s.done);
+  const until = daysUntilEvent(eventDate, todayYmd);
+  const countdown =
+    until == null
+      ? null
+      : until > 1
+        ? `${until} days`
+        : until === 1
+          ? "1 day"
+          : until === 0
+            ? "Today"
+            : `${Math.abs(until)} day${Math.abs(until) === 1 ? "" : "s"} ago`;
+
+  return (
+    <div className="mb-5 rounded-xl border border-brand/30 bg-white p-4 shadow-sm dark:border-brand/40 dark:bg-white/[0.03] md:p-5">
+      <div className="mb-1 text-[11px] font-bold uppercase tracking-wide text-brand dark:text-brand-lighter">
+        Next step · {stage.name}
+        {stageCount > 0 && (
+          <span className="ml-2 font-medium text-zinc-400">
+            (stage {stageIndex + 1} of {stageCount})
+          </span>
+        )}
+      </div>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <h2 className="text-lg font-bold text-zinc-900 dark:text-white md:text-xl">{headline}</h2>
+          <p className="mt-1 text-sm text-zinc-500">{subhead}</p>
+        </div>
+        {countdown && (
+          <div className="text-right">
+            <div className="text-2xl font-black tabular-nums text-zinc-900 dark:text-white">{countdown}</div>
+            {eventDate && (
+              <div className="text-[11px] text-zinc-400">
+                {until != null && until >= 0 ? "until" : "since"} {eventDate}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {primaryHelper && (
+        <div className="mt-3">
+          {/* Primary helper still runs from the existing BookingHelperBar; Phase 3 moves it into the header. */}
+          <Link href={`#helper-${primaryHelper.id}`} className="btn-primary inline-flex items-center gap-2">
+            <FontAwesomeIcon icon={faPaperPlane} className="size-3.5" />
+            {primaryHelper.button_text || primaryHelper.title}
+          </Link>
+        </div>
+      )}
+
+      {open.length > 0 && (
+        <div className="mt-4">
+          <div className="mb-2 text-[11px] font-bold uppercase tracking-wide text-zinc-400">
+            {until != null && until >= 0 && until <= 7 ? "Before the event" : "Open steps"}
+          </div>
+          <ul className="space-y-2">
+            {open.map(({ step, statusText, overdue }) => (
+              <li
+                key={step.id}
+                className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 ${
+                  overdue
+                    ? "border-amber-300 bg-amber-50/60 dark:border-amber-500/30 dark:bg-amber-500/10"
+                    : "border-zinc-200 dark:border-white/10"
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="size-2.5 shrink-0 rounded-full border-2 border-amber-400" />
+                    <span className="text-sm font-medium text-zinc-800 dark:text-zinc-100">{step.name}</span>
+                  </div>
+                  {statusText && <div className="ml-4.5 pl-4 text-[11px] text-zinc-500">{statusText}</div>}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {stepAction(eventId, step.helper_id, step.builtin_action)}
+                  {step.completion === "manual" && (
+                    <form action={markWorkflowStepDone}>
+                      <input type="hidden" name="event_id" value={eventId} />
+                      <input type="hidden" name="step_id" value={step.id} />
+                      <SaveButton className="btn-secondary text-xs" savedLabel="Done">
+                        Mark done
+                      </SaveButton>
+                    </form>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {done.length > 0 && (
+        <div className="mt-3 flex items-start gap-2 text-sm text-emerald-700 dark:text-emerald-300">
+          <FontAwesomeIcon icon={faCheck} className="mt-0.5 size-3.5 shrink-0" />
+          <span>
+            Done: {done.map((d) => d.step.name).slice(0, 4).join(", ")}
+            {done.length > 4 ? ` +${done.length - 4} more` : ""}
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function stepAction(eventId: string, helperId: string | null, builtin: string | null) {
+  if (helperId) {
+    return (
+      <Link href={`#helper-${helperId}`} className="rounded-md border border-zinc-200 px-2 py-1 text-[11px] font-semibold text-brand hover:bg-brand/5 dark:border-white/10">
+        Run helper
+      </Link>
+    );
+  }
+  if (!builtin) return null;
+  if (builtin === "copy_pay_link") {
+    return (
+      <Link href="?tab=financials" className="rounded-md border border-zinc-200 px-2 py-1 text-[11px] font-semibold text-brand hover:bg-brand/5 dark:border-white/10">
+        Pay link
+      </Link>
+    );
+  }
+  if (builtin === "generate_run_of_show") {
+    return (
+      <Link href="?tab=notes" className="rounded-md border border-zinc-200 px-2 py-1 text-[11px] font-semibold text-brand hover:bg-brand/5 dark:border-white/10">
+        Run of show
+      </Link>
+    );
+  }
+  if (builtin.startsWith("open_tab:")) {
+    const tab = builtin.slice("open_tab:".length);
+    const label =
+      tab === "staff"
+        ? "Crew"
+        : tab === "financials"
+          ? "Money"
+          : tab === "logistics"
+            ? "Logistics"
+            : tab === "notes"
+              ? "Planning"
+              : tab === "documents"
+                ? "Documents"
+                : tab;
+    return (
+      <Link
+        href={`?tab=${tab}`}
+        className="rounded-md border border-zinc-200 px-2 py-1 text-[11px] font-semibold text-brand hover:bg-brand/5 dark:border-white/10"
+      >
+        [{label}] Open
+      </Link>
+    );
+  }
+  return null;
+}
