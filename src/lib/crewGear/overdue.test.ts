@@ -53,4 +53,23 @@ describe("isGearCaseOverdue", () => {
       true,
     );
   });
+
+  it("uses the right offset on DST change days and in winter", () => {
+    // Sat 2027-03-13 event → Sun 03-14 (spring forward) noon EDT = 16:00Z
+    assert.equal(noonInZone(nextCalendarDay("2027-03-13")).toISOString(), "2027-03-14T16:00:00.000Z");
+    // Sat 2027-11-06 event → Sun 11-07 (fall back) noon EST = 17:00Z
+    assert.equal(noonInZone(nextCalendarDay("2027-11-06")).toISOString(), "2027-11-07T17:00:00.000Z");
+    // Year end rollover in winter
+    assert.equal(noonInZone(nextCalendarDay("2026-12-31")).toISOString(), "2027-01-01T17:00:00.000Z");
+    // A late-night Saturday checkout (after midnight UTC) is not overdue Sunday morning.
+    assert.equal(
+      isGearCaseOverdue({
+        eventDate: "2027-11-06",
+        checkedOutAt: "2027-11-07T03:30:00Z",
+        checkedInAt: null,
+        now: "2027-11-07T16:59:00Z",
+      }),
+      false,
+    );
+  });
 });

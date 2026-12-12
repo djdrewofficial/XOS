@@ -9,7 +9,6 @@
    auth (requireModule / requireMobileStaffModule + office-only). */
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { syncEventGearRequirements } from "@/lib/crewGear/sync";
 import { buildScheduleRows, parseSchedulePlan, type SchedulePlan } from "@/lib/paymentSchedule";
 import { loadEventBundle } from "@/lib/documentRender";
 import { buildEventName, type NamingClient } from "@/lib/eventName";
@@ -161,8 +160,6 @@ export async function applyPackageSelection(
       if (insEquipErr) throw new Error(insEquipErr.message);
     }
   }
-
-  await syncEventGearRequirements(supabase, eventId);
 }
 
 
@@ -175,10 +172,7 @@ export async function assignAddonEquipment(
     .from("addon_equipment_defaults")
     .select("item_id, system_id, quantity")
     .eq("addon_id", addonId);
-  if (!defaults?.length) {
-    await syncEventGearRequirements(supabase, eventId);
-    return;
-  }
+  if (!defaults?.length) return;
   const { data: existing } = await supabase
     .from("event_equipment")
     .select("item_id, system_id")
@@ -189,7 +183,6 @@ export async function assignAddonEquipment(
     .filter((e) => (e.item_id ? !haveItems.has(e.item_id) : !haveSystems.has(e.system_id)))
     .map((e) => ({ event_id: eventId, item_id: e.item_id, system_id: e.system_id, quantity: e.quantity }));
   if (rows.length) await supabase.from("event_equipment").insert(rows);
-  await syncEventGearRequirements(supabase, eventId);
 }
 
 

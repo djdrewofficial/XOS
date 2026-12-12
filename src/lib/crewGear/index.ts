@@ -3,6 +3,7 @@ export {
   canViewCrewWages,
   gateStaffWagesForViewer,
   stripWageFields,
+  stripEmployeePay,
   EVENT_STAFF_SELECT_NO_WAGES,
   EVENT_STAFF_SELECT_WITH_WAGES,
   type WageViewer,

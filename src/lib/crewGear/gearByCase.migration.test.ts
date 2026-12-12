@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import type { PGlite } from "@electric-sql/pglite";
 import { asServiceRole, asUser, errorOf, forwardMigrationFiles, replayMigrations } from "../pgReplay.testkit.ts";
 import { GEAR_TYPE_IDS, GEAR_TYPE_SEED } from "./ids.ts";
+import { isGearCaseOverdue } from "./overdue.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../../..");
 const migrationSql = readFileSync(join(root, "supabase/migrations/00264_gear_by_case.sql"), "utf8");
@@ -454,6 +455,25 @@ describe("gear by case SQL (00264)", { timeout: 240_000 }, () => {
       asUser(db, master, () => one(db, "select xos_sync_event_gear_requirements($1) as j", [EV_A])),
     );
     assert.match(internal ?? "", /permission denied/i);
+  });
+
+  it("gear_case_is_overdue matches the JS rule at noon-next-day New York, across DST", async () => {
+    const cases: Array<[string, string, boolean]> = [
+      ["2027-03-13", "2027-03-14T15:59:00Z", false],
+      ["2027-03-13", "2027-03-14T16:00:00Z", true],
+      ["2027-11-06", "2027-11-07T16:59:00Z", false],
+      ["2027-11-06", "2027-11-07T17:00:00Z", true],
+      ["2026-06-01", "2026-06-02T16:00:00Z", true],
+    ];
+    for (const [date, now, want] of cases) {
+      const row = await one(
+        db,
+        "select gear_case_is_overdue($1::date, '2027-01-01T00:00:00Z'::timestamptz, null, $2::timestamptz) as o",
+        [date, now],
+      );
+      assert.equal(row?.o, want, `${date} @ ${now}`);
+      assert.equal(isGearCaseOverdue({ eventDate: date, checkedOutAt: "2027-01-01T00:00:00Z", checkedInAt: null, now }), want);
+    }
   });
 
   it("resync keeps requirement links + venue_provides; add-on and package triggers drop only their auto rows", async () => {

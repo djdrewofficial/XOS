@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useMemo, useRef, useState, useTransition } from "react";
 import { assignCaseToRequirement } from "@/app/(app)/events/gearActions";
 import type { CasePickerRow } from "@/lib/crewGear/availability";
 
@@ -25,6 +25,7 @@ export default function AssignCasePicker({
   const [selected, setSelected] = useState<string | null>(null);
   const [pending, start] = useTransition();
   const [err, setErr] = useState<string | null>(null);
+  const inFlight = useRef(false);
 
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -56,19 +57,24 @@ export default function AssignCasePicker({
       setErr("That case is not available.");
       return;
     }
-    if ((!row.pickable || row.overdue) && canOverride && !overrideReason.trim()) {
+    if (row.blocked && canOverride && !overrideReason.trim()) {
       setErr("Enter a reason to override.");
       return;
     }
+    if (inFlight.current) return;
+    inFlight.current = true;
     setErr(null);
+    const needsOverride = row.blocked;
     start(async () => {
       try {
         await assignCaseToRequirement(eventId, requirementId, selected, {
-          overrideReason: overrideReason.trim() || undefined,
+          overrideReason: needsOverride ? overrideReason.trim() || undefined : undefined,
         });
         onClose();
       } catch (e) {
         setErr(e instanceof Error ? e.message : "Could not assign case.");
+      } finally {
+        inFlight.current = false;
       }
     });
   }
@@ -119,7 +125,7 @@ export default function AssignCasePicker({
 
           <ul className="divide-y divide-zinc-100 dark:divide-white/[0.06]">
             {filtered.map((c) => {
-              const blocked = !c.pickable;
+              const blocked = c.blocked;
               return (
                 <li key={c.id}>
                   <label
@@ -164,7 +170,7 @@ export default function AssignCasePicker({
             )}
           </ul>
 
-          {canOverride && selected && cases.find((c) => c.id === selected && !c.pickable) && (
+          {canOverride && selected && cases.find((c) => c.id === selected && c.blocked) && (
             <div>
               <label className="label-xs">Override reason (required)</label>
               <input

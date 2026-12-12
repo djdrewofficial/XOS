@@ -12,6 +12,7 @@ import {
 import EquipmentHistory from "@/components/EquipmentHistory";
 import PhotoGallery from "@/components/PhotoGallery";
 import SaveButton from "@/components/SaveButton";
+import { loadEventPageV2Flag } from "@/lib/eventPageV2/flag";
 
 export const dynamic = "force-dynamic";
 
@@ -23,7 +24,7 @@ export default async function SystemDetailPage({
   const { id } = await params;
   const supabase = await createClient();
 
-  const [{ data: system }, { data: items }, { data: standalone }, { data: photos }, { data: assignments }, { data: locations }, { data: gearTypes }] =
+  const [{ data: system }, { data: items }, { data: standalone }, { data: photos }, { data: assignments }, { data: locations }, gearTypesRes, eventPageV2] =
     await Promise.all([
       supabase.from("equipment_systems").select("*").eq("id", id).single(),
       supabase.from("equipment_items").select("*").eq("system_id", id).order("name"),
@@ -35,7 +36,11 @@ export default async function SystemDetailPage({
         .eq("system_id", id),
       supabase.from("equipment_storage_locations").select("id, name").eq("is_active", true).order("name"),
       supabase.from("gear_types").select("id, name").eq("is_active", true).order("sort_order"),
+      loadEventPageV2Flag(supabase),
     ]);
+  const gearTypes = gearTypesRes.data;
+  // Gear-by-case fields: v2 only, and only once 00264 has created gear_types.
+  const showGearFields = eventPageV2 && !gearTypesRes.error;
 
   if (!system) notFound();
 
@@ -75,6 +80,8 @@ export default async function SystemDetailPage({
                   ))}
                 </select>
               </div>
+              {showGearFields && (
+              <>
               <div>
                 <label className="label-xs">Gear type</label>
                 <select name="gear_type_id" defaultValue={system.gear_type_id ?? ""} className="input w-full">
@@ -104,6 +111,8 @@ export default async function SystemDetailPage({
                   </select>
                 </div>
               </div>
+              </>
+              )}
               <label className="flex items-center gap-2 text-sm text-zinc-600 dark:text-zinc-400">
                 <input type="checkbox" name="is_active" defaultChecked={system.is_active} className="size-4 accent-brand-light" />
                 Active

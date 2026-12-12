@@ -464,26 +464,20 @@ async function loadRelatedBundles(
     statusesByEventId.set(row.event_id, list);
   }
 
-  // Phase 7 gear-short attention (soft-fail before 00264). Chunk every `in`
-  // list (same ID_CHUNK as the rest of this loader).
+  // Phase 7 gear-short attention (soft-fail before 00264). Demand is summed over
+  // every event on the same dates (not just the ones in this view) that holds
+  // gear — no status yet, or a status counting toward availability — matching
+  // gear_shortages() in 00264. Every `in` list is chunked (ID_CHUNK).
   const gearShortEventIds = new Set<string>();
   try {
-    const [reqRes, sysRes, evDateRows] = await Promise.all([
-      fetchByEventIds<{ event_id: string; gear_type_id: string; quantity: number; venue_provides: boolean }>(
-        eventIds,
-        (chunk) =>
-          supabase
-            .from("event_gear_requirements")
-            .select("event_id, gear_type_id, quantity, venue_provides")
-            .in("event_id", chunk)
-            .order("event_id") as unknown as RangeQuery<{
-            event_id: string;
-            gear_type_id: string;
-            quantity: number;
-            venue_provides: boolean;
-          }>,
-        "gear requirements",
-      ).catch(() => [] as Array<{ event_id: string; gear_type_id: string; quantity: number; venue_provides: boolean }>),
+    type GearReq = {
+      event_id: string;
+      gear_type_id: string;
+      quantity: number;
+      venue_provides: boolean;
+      event: { event_date: string | null; status_id: string | null; status: unknown } | null;
+    };
+    const [sysRes, evDateRows] = await Promise.all([
       supabase
         .from("equipment_systems")
         .select("gear_type_id, contents_qty, status, is_active")
@@ -498,7 +492,7 @@ async function loadRelatedBundles(
             .in("id", chunk)
             .order("id") as unknown as RangeQuery<{ id: string; event_date: string | null }>,
         "gear event dates",
-      ).catch(() => [] as Array<{ id: string; event_date: string | null }>),
+      ),
     ]);
     if (sysRes.error) throw sysRes.error;
     const capacity = new Map<string, number>();
@@ -508,33 +502,38 @@ async function loadRelatedBundles(
       capacity.set(gt, (capacity.get(gt) ?? 0) + Math.max(1, Number(s.contents_qty ?? 1)));
     }
     const dateByEvent = new Map(evDateRows.map((e) => [e.id, e.event_date]));
+    const dates = [...new Set(evDateRows.map((e) => e.event_date).filter((d): d is string => !!d))];
+    const reqRes = await fetchByEventIds<GearReq>(
+      dates,
+      (chunk) =>
+        supabase
+          .from("event_gear_requirements")
+          .select(
+            "event_id, gear_type_id, quantity, venue_provides, event:events!inner(event_date, archived_at, status_id, status:event_statuses(counts_availability))",
+          )
+          .in("event.event_date", chunk)
+          .is("event.archived_at", null)
+          .order("id") as unknown as RangeQuery<GearReq>,
+      "gear requirements",
+    );
     const demandByDateType = new Map<string, number>();
-    const eventDemand = new Map<string, Array<{ gear_type_id: string; qty: number }>>();
     for (const r of reqRes) {
-      if (r.venue_provides) continue;
+      if (r.venue_provides || !r.event?.event_date) continue;
+      const st = unwrapOne<{ counts_availability: boolean | null }>(r.event.status);
+      if (r.event.status_id && !st?.counts_availability) continue;
+      const key = `${r.event.event_date}|${r.gear_type_id}`;
+      demandByDateType.set(key, (demandByDateType.get(key) ?? 0) + Number(r.quantity));
+    }
+    const inView = new Set(eventIds);
+    for (const r of reqRes) {
+      if (r.venue_provides || !inView.has(r.event_id) || gearShortEventIds.has(r.event_id)) continue;
       const date = dateByEvent.get(r.event_id);
       if (!date) continue;
-      const key = `${date}|${r.gear_type_id}`;
-      demandByDateType.set(key, (demandByDateType.get(key) ?? 0) + Number(r.quantity));
-      const list = eventDemand.get(r.event_id) ?? [];
-      list.push({ gear_type_id: r.gear_type_id, qty: Number(r.quantity) });
-      eventDemand.set(r.event_id, list);
-    }
-    for (const [eventId, needs] of eventDemand) {
-      const date = dateByEvent.get(eventId);
-      if (!date) continue;
-      for (const n of needs) {
-        const key = `${date}|${n.gear_type_id}`;
-        const needed = demandByDateType.get(key) ?? 0;
-        const cap = capacity.get(n.gear_type_id) ?? 0;
-        if (needed > cap) {
-          gearShortEventIds.add(eventId);
-          break;
-        }
-      }
+      const needed = demandByDateType.get(`${date}|${r.gear_type_id}`) ?? 0;
+      if (needed > (capacity.get(r.gear_type_id) ?? 0)) gearShortEventIds.add(r.event_id);
     }
   } catch {
-    // Table / RPC missing: leave gearShortEventIds empty.
+    // Table / columns missing (before 00264): leave gearShortEventIds empty.
   }
 
   return {

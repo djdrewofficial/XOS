@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { canViewCrewWages, gateStaffWagesForViewer, stripWageFields } from "./wages.ts";
+import { canViewCrewWages, gateStaffWagesForViewer, stripEmployeePay, stripWageFields } from "./wages.ts";
 
 describe("canViewCrewWages", () => {
   it("allows owner and admin only", () => {
@@ -86,5 +86,22 @@ describe("stripWageFields", () => {
     assert.equal(stripped.pay_type, null);
     assert.equal((stripped.employee as { hourly_rate: unknown; first_name: string }).hourly_rate, null);
     assert.equal((stripped.employee as { first_name: string }).first_name, "A");
+  });
+
+  it("leaves no pay value in a full prod-shaped event_staff + employee row (salesperson, v2 on)", () => {
+    // Every pay column event_staff / employees have in prod (information_schema, Dec 2026).
+    const row = {
+      id: "s1", employee_id: "e1", role: "DJ", pay_type: "hourly", flat_wage: 777, hourly_rate_override: 66,
+      timesheet_status: "approved", timesheet_hours: 5.5, timesheet_amount: 363, timesheet_rate: 66,
+      employee: { id: "e1", first_name: "Pat", hourly_rate: 55, addon_commission_pct: 12, sales_commission_pct: 9 },
+    };
+    const [out] = gateStaffWagesForViewer([row], { eventPageV2: true, me: { accountType: "staff", role: "salesperson" } });
+    const json = JSON.stringify(out);
+    for (const v of ["777", "66", "5.5", "363", "55", "12", "9"]) {
+      assert.doesNotMatch(json, new RegExp(`:${v.replace(".", "\\.")}[,}]`), `leaked ${v}`);
+    }
+    assert.equal(out!.pay_type, null);
+    assert.equal((out!.employee as { first_name: string }).first_name, "Pat");
+    assert.equal(stripEmployeePay({ hourly_rate: 1, sales_commission_pct: 2, first_name: "x" }).sales_commission_pct, null);
   });
 });

@@ -62,6 +62,21 @@ describe("buildCasePickerRows", () => {
       allowOverride: true,
     });
     assert.equal(withOverride.find((r) => r.id === "sys1")!.pickable, true);
+    // Still blocked, so the picker asks owner/admin for a reason.
+    assert.equal(withOverride.find((r) => r.id === "sys1")!.blocked, true);
+    assert.equal(withOverride.find((r) => r.id === "sys2")!.blocked, false);
+  });
+
+  it("an overdue case from another event is blocked even when not taken today", () => {
+    const rows = buildCasePickerRows({
+      systems: [{ id: "sys9", name: "Late Case", gear_type_id: GEAR_TYPE_IDS.uplights }],
+      gearTypeId: GEAR_TYPE_IDS.uplights,
+      casesOnDate: [],
+      currentEventId: "e1",
+      checkoutFlags: new Map([["sys9", { notCheckedIn: true, overdue: true }]]),
+      allowOverride: true,
+    });
+    assert.deepEqual([rows[0]!.blocked, rows[0]!.overdue, rows[0]!.takenBy], [true, true, null]);
   });
 });
 

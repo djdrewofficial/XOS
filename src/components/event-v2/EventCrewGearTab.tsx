@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, useTransition } from "react";
 import Link from "next/link";
 import AssignStaffForm from "@/components/AssignStaffForm";
 import SaveButton from "@/components/SaveButton";
@@ -97,6 +97,8 @@ export default function EventCrewGearTab({
   canOverrideCases,
   shortages,
   overdueOnEvent,
+  gearReady,
+  equipmentChecklist,
 }: {
   eventId: string;
   eventDate: string | null;
@@ -128,8 +130,14 @@ export default function EventCrewGearTab({
   canOverrideCases: boolean;
   shortages: Array<{ name: string; short_by: number; needed: number; capacity: number }>;
   overdueOnEvent: Array<{ name: string }>;
+  /** False until migration 00264 is applied: crew still works, gear UI shows a setup note. */
+  gearReady: boolean;
+  /** Classic checklist (loose items, assign any item/system, per-row notes). */
+  equipmentChecklist: React.ReactNode;
 }) {
   const [drawerStaff, setDrawerStaff] = useState<DrawerStaff | null>(null);
+  const [venuePending, startVenue] = useTransition();
+  const [gearErr, setGearErr] = useState<string | null>(null);
   const [picker, setPicker] = useState<{
     requirementId: string;
     gearTypeId: string;
@@ -323,6 +331,7 @@ export default function EventCrewGearTab({
               {box.gearNeeds.length > 0 && (
                 <div className="space-y-2 border-t border-zinc-100 pt-3 dark:border-white/[0.06]">
                   <h3 className="label-xs mb-1">Gear</h3>
+                  {gearErr && <p className="text-[11px] text-red-600">{gearErr}</p>}
                   {box.gearNeeds.map((need) => {
                     const reqs = reqByType.get(need.gear_type_id) ?? [];
                     const primary = reqs[0];
@@ -348,8 +357,17 @@ export default function EventCrewGearTab({
                               <input
                                 type="checkbox"
                                 checked={primary.venue_provides}
+                                disabled={venuePending}
                                 onChange={(e) => {
-                                  void setRequirementVenueProvides(eventId, primary.id, e.target.checked);
+                                  const next = e.target.checked;
+                                  setGearErr(null);
+                                  startVenue(async () => {
+                                    try {
+                                      await setRequirementVenueProvides(eventId, primary.id, next);
+                                    } catch (err) {
+                                      setGearErr(err instanceof Error ? err.message : "Could not update.");
+                                    }
+                                  });
                                 }}
                                 className="size-3.5 accent-brand-light"
                               />
@@ -390,6 +408,17 @@ export default function EventCrewGearTab({
             <AssignStaffForm eventId={eventId} employees={employees} inputClass={input} />
           </div>
 
+          {!gearReady && (
+            <div className="card border-amber-500/40 p-5">
+              <h2 className="card-title">One-time setup needed</h2>
+              <p className="text-sm text-zinc-500">
+                Gear by case needs migration <code>00264_gear_by_case.sql</code>. Crew works as normal; classic
+                equipment is still on the event.
+              </p>
+            </div>
+          )}
+
+          {gearReady && (
           <div className="card p-5">
             <h2 className="card-title">Add gear need</h2>
             <form action={addManualGearRequirement.bind(null, eventId)} className="flex flex-wrap items-end gap-2">
@@ -411,7 +440,9 @@ export default function EventCrewGearTab({
               <SaveButton savedLabel="Added">Add</SaveButton>
             </form>
           </div>
+          )}
 
+          {gearReady && (
           <div className="card p-5">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <h2 className="card-title mb-0">Cases on this event</h2>
@@ -488,6 +519,14 @@ export default function EventCrewGearTab({
               )}
             </ul>
           </div>
+          )}
+
+          <details className="group" open={!gearReady}>
+            <summary className="cursor-pointer select-none text-sm font-semibold text-zinc-600 dark:text-zinc-400">
+              All equipment (loose items, assign any item or case)
+            </summary>
+            <div className="mt-3">{equipmentChecklist}</div>
+          </details>
         </div>
 
         <aside className="space-y-5 min-w-0">
@@ -523,6 +562,7 @@ export default function EventCrewGearTab({
                       {v.vendor?.company_name ?? "Vendor"}
                     </Link>
                     <div className="text-[11px] text-zinc-500">{v.role}</div>
+                    {v.notes && <div className="text-[11px] text-zinc-600 dark:text-zinc-400">{v.notes}</div>}
                   </div>
                   <form action={removeEventVendor.bind(null, eventId, v.id)}>
                     <button className="text-[11px] font-semibold text-red-600 hover:underline">Remove</button>
@@ -534,6 +574,7 @@ export default function EventCrewGearTab({
             <form action={addEventVendor.bind(null, eventId)} className="space-y-2">
               <EntityPicker kind="vendor" name="vendor_id" required compact />
               <input name="role" defaultValue="Vendor" className="input w-full text-xs" placeholder="Role" />
+              <input name="notes" className="input w-full text-xs" placeholder="Note (e.g. arrives at 2 PM)" />
               <SaveButton className="btn-primary w-full px-3 py-1.5 text-xs" savedLabel="Added">
                 Add vendor
               </SaveButton>

@@ -26,8 +26,16 @@ describe("crew gear review", () => {
     assert.match(migration, /gear_shortages/);
   });
 
-  it("package selection syncs gear requirements", () => {
+  it("add-on / package writes resync in the DB (every write path), not per call site", () => {
+    assert.match(migration, /create trigger event_addons_gear_sync/);
+    assert.match(migration, /create trigger events_package_gear_sync\b/);
     const create = readFileSync(join(root, "src/lib/eventCreate.ts"), "utf8");
-    assert.match(create, /syncEventGearRequirements/);
+    assert.doesNotMatch(create, /syncEventGearRequirements/);
+  });
+
+  it("classic equipment selects / writes never name 00264 columns unless v2 or the form sent them", () => {
+    assert.match(page, /eventPageV2\s*\?\s*EVENT_EQUIPMENT_SELECT_V2/);
+    const eq = readFileSync(join(root, "src/app/(app)/equipment/actions.ts"), "utf8");
+    assert.match(eq, /formData\.has\("gear_type_id"\)/);
   });
 });

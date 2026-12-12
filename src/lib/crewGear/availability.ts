@@ -21,6 +21,8 @@ export type CasePickerRow = {
   /** Checked out elsewhere and not checked in (overdue or still out). */
   notCheckedIn: boolean;
   overdue: boolean;
+  /** Taken on this date or overdue: needs an owner/admin override reason. */
+  blocked: boolean;
   pickable: boolean;
 };
 
@@ -72,6 +74,7 @@ export function buildCasePickerRows(args: {
       takenBy: taken ? { event_id: taken.event_id, event_name: taken.event_name } : null,
       notCheckedIn,
       overdue,
+      blocked,
       pickable: !blocked || !!args.allowOverride,
     });
   }

@@ -81,10 +81,10 @@ import UrlTabs from "@/components/UrlTabs";
 import {
   canViewCrewWages,
   gateStaffWagesForViewer,
+  stripEmployeePay,
   EVENT_STAFF_SELECT_WITH_WAGES,
   staffFreeOnDate,
   isGearCaseOverdue,
-  shortageMath,
 } from "@/lib/crewGear";
 import EventModerationPanel from "@/components/EventModerationPanel";
 import SaveButton from "@/components/SaveButton";
@@ -147,6 +147,22 @@ import type { PackageItemRow, ServiceCategory } from "@/lib/serviceBoxes/types";
 import FieldStaffEventPage from "./FieldStaffEventPage";
 
 export const dynamic = "force-dynamic";
+
+// Classic columns stay exactly as before 00264; v2 adds the gear-by-case ones.
+const EVENT_EQUIPMENT_SELECT_CLASSIC =
+  "*, item:equipment_items(id, name, category, qr_code), system:equipment_systems(id, name, description, qr_code)";
+const EVENT_EQUIPMENT_SELECT_V2 =
+  "*, item:equipment_items(id, name, category, qr_code, gear_type_id), system:equipment_systems(id, name, description, qr_code, gear_type_id, contents_qty, status)";
+const EQUIPMENT_SYSTEMS_SELECT_V2 = "id, name, qr_code, gear_type_id, contents_qty, status, is_active";
+type EquipmentSystemRow = {
+  id: string;
+  name: string;
+  qr_code?: string | null;
+  gear_type_id?: string | null;
+  contents_qty?: number | null;
+  status?: string | null;
+  is_active?: boolean;
+};
 
 const EVENT_TABS = ["client", "details", "booking", "financials", "staff", "vendors", "logistics", "photobooth", "documents", "comms", "notes"] as const;
 
@@ -255,9 +271,9 @@ export default async function EventDetailPage({
     { data: eventTypes },
     { data: packagesList },
     { data: eventVendors },
-    { data: eventEquipment },
+    eventEquipmentRes,
     { data: equipmentItems },
-    { data: equipmentSystems },
+    equipmentSystemsRes,
     { data: journeySettings },
     { data: emailTemplates },
   ] = await Promise.all([
@@ -332,9 +348,7 @@ export default async function EventDetailPage({
       .order("created_at"),
     supabase
       .from("event_equipment")
-      .select(
-        "*, item:equipment_items(id, name, category, qr_code, gear_type_id), system:equipment_systems(id, name, description, qr_code, gear_type_id, contents_qty, status)",
-      )
+      .select(eventPageV2 ? EVENT_EQUIPMENT_SELECT_V2 : EVENT_EQUIPMENT_SELECT_CLASSIC)
       .eq("event_id", id)
       .order("created_at"),
     want("logistics")
@@ -343,7 +357,7 @@ export default async function EventDetailPage({
     want("logistics")
       ? supabase
           .from("equipment_systems")
-          .select("id, name, qr_code, gear_type_id, contents_qty, status, is_active")
+          .select<string, EquipmentSystemRow>(eventPageV2 ? EQUIPMENT_SYSTEMS_SELECT_V2 : "id, name")
           .eq("is_active", true)
           .order("name")
       : skip,
@@ -352,6 +366,23 @@ export default async function EventDetailPage({
   ]);
 
   if (!event) notFound();
+
+  // v2 switched on before 00264: fall back to the classic columns so the gear
+  // list still loads, and keep the gear-by-case UI behind a setup note.
+  let eventEquipment = eventEquipmentRes.data;
+  let equipmentSystems = equipmentSystemsRes.data as EquipmentSystemRow[] | null;
+  let gearColumnsReady = eventPageV2;
+  if (eventPageV2 && ("error" in eventEquipmentRes && eventEquipmentRes.error || "error" in equipmentSystemsRes && equipmentSystemsRes.error)) {
+    gearColumnsReady = false;
+    const [eqRes, sysRes] = await Promise.all([
+      supabase.from("event_equipment").select(EVENT_EQUIPMENT_SELECT_CLASSIC).eq("event_id", id).order("created_at"),
+      want("logistics")
+        ? supabase.from("equipment_systems").select<string, EquipmentSystemRow>("id, name").eq("is_active", true).order("name")
+        : skip,
+    ]);
+    eventEquipment = eqRes.data;
+    equipmentSystems = sysRes.data;
+  }
 
   // Phase 7: strip wages in the loader when v2 is on and viewer is not owner/admin.
   const staffGated = gateStaffWagesForViewer(
@@ -372,22 +403,32 @@ export default async function EventDetailPage({
   const staffRows = staffGated as unknown as NonNullable<typeof staff>;
   const employeesForUi =
     eventPageV2 && !canViewCrewWages(viewer)
-      ? ((employees ?? []) as Array<Record<string, unknown>>).map((e) => {
-          const next = { ...e };
-          if ("hourly_rate" in next) next.hourly_rate = null;
-          return next;
-        })
+      ? ((employees ?? []) as Array<Record<string, unknown>>).map((e) => stripEmployeePay(e))
       : (employees ?? []);
 
-  // Crew & Gear extras (soft-fail before 00263/00264).
+  // Crew & Gear extras (soft-fail before 00263/00264). Same-day rows only count
+  // events that hold gear/crew (no status yet, or a status that counts toward
+  // availability) — the rule the 00264 double-book guard uses.
   const loadCrewGear = eventPageV2 && want("logistics");
+  type SameDayEvent = {
+    id: string;
+    name: string;
+    event_date: string | null;
+    status_id: string | null;
+    status: { counts_availability: boolean | null } | null;
+  };
+  const holdsDate = (ev: SameDayEvent | null | undefined) =>
+    !!ev && (!ev.status_id || !!ev.status?.counts_availability);
+  const SAME_DAY_EVENT = "event:events!inner(id, name, event_date, archived_at, status_id, status:event_statuses(counts_availability))";
   const [
-    { data: gearTypesRows },
+    gearTypesRes,
     { data: gearRequirementRows },
     { data: serviceCategoryRows },
     { data: packageItemRows },
-    { data: sameDayStaffRows },
-    { data: sameDayEquipRows },
+    { data: sameDayStaffRaw },
+    { data: sameDayEquipRaw },
+    { data: openCheckoutRows },
+    { data: dateShortageRows },
   ] = loadCrewGear
     ? await Promise.all([
         supabase.from("gear_types").select("id, name, unit, service_category_id").eq("is_active", true).order("sort_order"),
@@ -409,22 +450,41 @@ export default async function EventDetailPage({
         event.event_date
           ? supabase
               .from("event_staff")
-              .select("employee_id, event_id, event:events!inner(id, name, event_date, archived_at)")
+              .select<string, { employee_id: string; event_id: string; declined_at: string | null; event: SameDayEvent | null }>(
+                `employee_id, event_id, declined_at, ${SAME_DAY_EVENT}`,
+              )
               .eq("event.event_date", event.event_date)
               .is("event.archived_at", null)
-          : Promise.resolve({ data: [] as Array<{ employee_id: string; event_id: string; event: { id: string; name: string } }> }),
-        event.event_date
+          : Promise.resolve({ data: [] as Array<{ employee_id: string; event_id: string; declined_at: string | null; event: SameDayEvent | null }> }),
+        event.event_date && gearColumnsReady
           ? supabase
               .from("event_equipment")
-              .select(
-                "id, system_id, checked_out_at, checked_in_at, event_id, event:events!inner(id, name, event_date, archived_at)",
+              .select<string, { id: string; system_id: string | null; event_id: string; event: SameDayEvent | null }>(
+                `id, system_id, event_id, ${SAME_DAY_EVENT}`,
               )
               .eq("event.event_date", event.event_date)
               .is("event.archived_at", null)
               .not("system_id", "is", null)
-          : Promise.resolve({ data: [] as Array<Record<string, unknown>> }),
+          : Promise.resolve({ data: [] as Array<{ id: string; system_id: string | null; event_id: string; event: SameDayEvent | null }> }),
+        // Cases still out from any event (a case out since last weekend is not free today).
+        gearColumnsReady
+          ? supabase
+              .from("event_equipment")
+              .select<string, { system_id: string | null; event_id: string; checked_out_at: string | null; checked_in_at: string | null; event: { event_date: string | null } | null }>(
+                "system_id, event_id, checked_out_at, checked_in_at, event:events(event_date)",
+              )
+              .not("checked_out_at", "is", null)
+              .is("checked_in_at", null)
+              .not("system_id", "is", null)
+          : Promise.resolve({ data: [] as Array<{ system_id: string | null; event_id: string; checked_out_at: string | null; checked_in_at: string | null; event: { event_date: string | null } | null }> }),
+        // Company-wide demand vs capacity for this date (same SQL as the Gear board).
+        event.event_date && gearColumnsReady
+          ? supabase.rpc("gear_shortages", { p_date: event.event_date })
+          : Promise.resolve({ data: [] as Array<{ gear_type_id: string; gear_type_name: string; needed: number; capacity: number; short_by: number }> }),
       ])
     : [
+        { data: null, error: null },
+        { data: null },
         { data: null },
         { data: null },
         { data: null },
@@ -432,6 +492,10 @@ export default async function EventDetailPage({
         { data: null },
         { data: null },
       ];
+  const gearTypesRows = gearTypesRes.data;
+  const gearReady = loadCrewGear && gearColumnsReady && !gearTypesRes.error;
+  const sameDayStaffRows = (sameDayStaffRaw ?? []).filter((r) => !r.declined_at && holdsDate(r.event));
+  const sameDayEquipRows = (sameDayEquipRaw ?? []).filter((r) => holdsDate(r.event));
 
   // Time-clock punches for the Staff tab (admin timeline / map pins).
   // Soft-fail before migration 00230 is applied.
@@ -2757,8 +2821,7 @@ export default async function EventDetailPage({
   const packedCount = equipRows.filter((r) => r.packed).length;
   const logisticsNotes = (notes ?? []).filter((n) => n.kind === "logistics");
 
-  const logisticsTab = (
-    <div className="space-y-5">
+  const equipmentChecklistCard = (
       <div className="card p-5">
         <div className="mb-3 flex items-center justify-between">
           <h2 className="card-title mb-0">Equipment Checklist</h2>
@@ -2872,6 +2935,11 @@ export default async function EventDetailPage({
           Manage your gear list in <Link href="/equipment" className="text-brand dark:text-brand-lighter hover:underline">Equipment</Link>.
         </p>
       </div>
+  );
+
+  const logisticsTab = (
+    <div className="space-y-5">
+      {equipmentChecklistCard}
 
       <div className="card max-w-3xl p-5">
         <h2 className="card-title">Logistics Notes</h2>
@@ -2934,55 +3002,47 @@ export default async function EventDetailPage({
     });
   })();
 
-  const casesOnDateList = (sameDayEquipRows ?? [])
+  const casesOnDateList = sameDayEquipRows
     .filter((r) => r.system_id && r.event_id !== id)
-    .map((r) => {
-      const ev = r.event as { id: string; name: string } | null;
-      return {
-        system_id: r.system_id as string,
-        event_id: (r.event_id as string) ?? "",
-        event_name: ev?.name ?? "Another event",
-        event_equipment_id: r.id as string,
-      };
-    });
+    .map((r) => ({
+      system_id: r.system_id as string,
+      event_id: r.event_id,
+      event_name: r.event?.name ?? "Another event",
+      event_equipment_id: r.id,
+    }));
 
   const checkoutFlagList = (() => {
-    const flags: Array<{ system_id: string; notCheckedIn: boolean; overdue: boolean }> = [];
-    const seen = new Set<string>();
-    for (const r of sameDayEquipRows ?? []) {
-      const sid = r.system_id as string | null;
-      if (!sid || seen.has(sid)) continue;
-      seen.add(sid);
-      const ev = r.event as { event_date?: string } | null;
-      const notCheckedIn = !!(r.checked_out_at && !r.checked_in_at);
+    const flags = new Map<string, { system_id: string; notCheckedIn: boolean; overdue: boolean }>();
+    for (const r of openCheckoutRows ?? []) {
+      const sid = r.system_id;
+      if (!sid || r.event_id === id) continue;
       const overdue = isGearCaseOverdue({
-        eventDate: (ev?.event_date as string | null) ?? event.event_date,
-        checkedOutAt: r.checked_out_at as string | null,
-        checkedInAt: r.checked_in_at as string | null,
+        eventDate: r.event?.event_date ?? null,
+        checkedOutAt: r.checked_out_at,
+        checkedInAt: r.checked_in_at,
       });
-      if (notCheckedIn || overdue) flags.push({ system_id: sid, notCheckedIn, overdue });
+      const prev = flags.get(sid);
+      flags.set(sid, { system_id: sid, notCheckedIn: true, overdue: overdue || !!prev?.overdue });
     }
-    return flags;
+    return [...flags.values()];
   })();
 
   const eventShortages = (() => {
-    if (!loadCrewGear || !event.event_date) return [];
-    const neededByType = new Map<string, number>();
-    for (const r of gearRequirementRows ?? []) {
-      if (r.venue_provides) continue;
-      neededByType.set(r.gear_type_id, (neededByType.get(r.gear_type_id) ?? 0) + Number(r.quantity));
-    }
-    const capacityByType = new Map<string, number>();
-    for (const s of equipmentSystems ?? []) {
-      const row = s as { gear_type_id?: string | null; contents_qty?: number | null; status?: string | null };
-      if (!row.gear_type_id || (row.status && row.status !== "active")) continue;
-      capacityByType.set(
-        row.gear_type_id,
-        (capacityByType.get(row.gear_type_id) ?? 0) + Math.max(1, Number(row.contents_qty ?? 1)),
-      );
-    }
-    const names = new Map((gearTypesRows ?? []).map((g) => [g.id as string, g.name as string]));
-    return shortageMath({ neededByType, capacityByType, namesByType: names });
+    if (!gearReady || !event.event_date) return [];
+    const mine = new Set(
+      ((gearRequirementRows ?? []) as Array<{ gear_type_id: string; venue_provides: boolean }>)
+        .filter((r) => !r.venue_provides)
+        .map((r) => r.gear_type_id),
+    );
+    return ((dateShortageRows ?? []) as Array<{ gear_type_id: string; gear_type_name: string; needed: number; capacity: number; short_by: number }>)
+      .filter((r) => mine.has(r.gear_type_id))
+      .map((r) => ({
+        gear_type_id: r.gear_type_id,
+        name: r.gear_type_name,
+        needed: Number(r.needed) || 0,
+        capacity: Number(r.capacity) || 0,
+        short_by: Number(r.short_by) || 0,
+      }));
   })();
 
   const overdueOnThisEvent = ((eventEquipment ?? []) as Array<{
@@ -3058,6 +3118,8 @@ export default async function EventDetailPage({
         canOverrideCases={!!canOverrideCases}
         shortages={eventShortages}
         overdueOnEvent={overdueOnThisEvent}
+        gearReady={gearReady}
+        equipmentChecklist={equipmentChecklistCard}
       />
     ) : null;
 

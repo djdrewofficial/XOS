@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 import { markStaff } from "@/app/(app)/events/actions";
 import { crewStatusSteps, type StaffStatusInput } from "@/lib/crewGear/crewStatus";
 
@@ -21,9 +21,12 @@ export default function CrewStatusLine({
   const [pending, start] = useTransition();
   const [confirmStep, setConfirmStep] = useState<(typeof steps)[number] | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  // Blocks a second click that lands before React re-renders with pending=true.
+  const inFlight = useRef(false);
 
   function runMark(step: (typeof steps)[number]) {
-    if (!step.markField) return;
+    if (!step.markField || inFlight.current) return;
+    inFlight.current = true;
     setErr(null);
     start(async () => {
       try {
@@ -31,6 +34,8 @@ export default function CrewStatusLine({
         setConfirmStep(null);
       } catch (e) {
         setErr(e instanceof Error ? e.message : "Could not update status.");
+      } finally {
+        inFlight.current = false;
       }
     });
   }
@@ -85,8 +90,8 @@ export default function CrewStatusLine({
             </h3>
             <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-400">
               {confirmStep.id === "notified"
-                ? "This stamps them notified. If a notify send is wired for this step, it will go out."
-                : "This stamps them confirmed on the event."}
+                ? "This records that they were told about the gig. No message is sent from here."
+                : "This marks them confirmed and sends the Staff confirmed notification to whoever is set up for it in Notifications."}
             </p>
             <div className="mt-4 flex justify-end gap-2">
               <button type="button" className="btn-ghost px-3 py-1.5 text-xs" onClick={() => setConfirmStep(null)}>

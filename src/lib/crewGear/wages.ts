@@ -27,6 +27,17 @@ const WAGE_KEYS = [
   "timesheet_hours",
 ] as const;
 
+/** Pay-related columns on employees (rate + commissions). */
+const EMPLOYEE_PAY_KEYS = ["hourly_rate", "addon_commission_pct", "sales_commission_pct"] as const;
+
+export function stripEmployeePay<T extends Record<string, unknown>>(emp: T): T {
+  const next: Record<string, unknown> = { ...emp };
+  for (const key of EMPLOYEE_PAY_KEYS) {
+    if (key in next) next[key] = null;
+  }
+  return next as T;
+}
+
 export type StaffWageRow = Record<string, unknown> & {
   employee_id?: string | null;
   employee?: Record<string, unknown> | null;
@@ -66,9 +77,7 @@ export function stripWageFields<T extends StaffWageRow>(row: T): T {
     if (key in next) next[key] = null;
   }
   if (next.employee && typeof next.employee === "object") {
-    const emp = { ...(next.employee as Record<string, unknown>) };
-    if ("hourly_rate" in emp) emp.hourly_rate = null;
-    next.employee = emp;
+    next.employee = stripEmployeePay(next.employee as Record<string, unknown>);
   }
   return next as T;
 }
