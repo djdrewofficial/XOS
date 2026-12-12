@@ -5,6 +5,7 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faPaperclip, faFile } from "@fortawesome/free-solid-svg-icons";
 import { channelIcon, channelLabel, channelColor, fmtFull } from "@/app/(app)/inbox/ui";
 import { sendInboxReply } from "@/app/(app)/inbox/actions";
+import { confirmStep } from "@/lib/sendConfirm";
 
 /* Shared pieces for anywhere a HighLevel thread renders (inbox, event Comms
    tab) — bubbles, attachments, and the SMS/MMS reply form. */
@@ -258,6 +259,8 @@ export function ReplyForm({
   const [awaitingConfirm, setAwaitingConfirm] = useState(false);
   const [pendingBody, setPendingBody] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
+  const armedAtRef = useRef(0);
+  const sendingRef = useRef(false);
 
   const channels = availableChannels(conversation, messages);
   const lastInbound = [...messages].reverse().find((m) => m.direction === "inbound");
@@ -280,6 +283,7 @@ export function ReplyForm({
     setSendError(null);
     setAwaitingConfirm(false);
     setPendingBody("");
+    sendingRef.current = true;
     startTransition(async () => {
       try {
         await sendInboxReply(conversation.id, fd);
@@ -289,6 +293,8 @@ export function ReplyForm({
       } catch (err) {
         if (optimistic) onFailed?.();
         setSendError(err instanceof Error ? err.message : "Couldn't send. Try again.");
+      } finally {
+        sendingRef.current = false;
       }
     });
   }
@@ -297,19 +303,28 @@ export function ReplyForm({
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        if (pending) return;
+        if (pending || sendingRef.current) return;
         const form = e.currentTarget;
         const ta = form.elements.namedItem("body") as HTMLTextAreaElement | null;
         const body = ta?.value?.trim() ?? "";
-        if (requireConfirm && !awaitingConfirm) {
-          if (!body && fileNames.length === 0) {
-            setSendError("Write a message first.");
+        if (requireConfirm) {
+          const step = confirmStep(
+            { awaiting: awaitingConfirm, armedAt: armedAtRef.current, reviewedBody: pendingBody },
+            body,
+            Date.now(),
+          );
+          if (step === "ignore") return;
+          if (step === "arm") {
+            if (!body && fileNames.length === 0) {
+              setSendError("Write a message first.");
+              return;
+            }
+            armedAtRef.current = Date.now();
+            setPendingBody(body);
+            setAwaitingConfirm(true);
+            setSendError(null);
             return;
           }
-          setPendingBody(body);
-          setAwaitingConfirm(true);
-          setSendError(null);
-          return;
         }
         runSend(form);
       }}
@@ -407,6 +422,7 @@ export function ReplyForm({
           {pendingBody ? (
             <p className="mt-1 whitespace-pre-wrap font-medium text-zinc-800 dark:text-zinc-100">{pendingBody}</p>
           ) : null}
+          {fileNames.length > 0 && <p className="mt-1">Attachments: {fileNames.join(", ")}</p>}
           <button
             type="button"
             className="mt-2 font-semibold text-brand underline dark:text-brand-lighter"

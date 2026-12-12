@@ -1,18 +1,20 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 import { createPortal } from "react-dom";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faPhone, faCommentSms, faEnvelope } from "@fortawesome/free-solid-svg-icons";
 import { startConversation, sendInboxReply } from "@/app/(app)/inbox/actions";
 import { displayPhone } from "@/lib/phone";
+import { CONFIRM_ARM_MS } from "@/lib/sendConfirm";
 
 type Channel = "sms" | "email";
 
 /**
  * Call / Text / Email for a client card on the v2 Client tab.
- * Call uses tel:. Text and Email open the in-app composer and never send
- * without an explicit confirm step.
+ * Call uses tel:. Text (and Email, when an XOS thread exists) open the in-app
+ * composer and never send without an explicit confirm step; Email with no
+ * thread falls back to mailto:.
  */
 export default function ClientContactActions({
   eventId,
@@ -36,6 +38,8 @@ export default function ClientContactActions({
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const armedAtRef = useRef(0);
+  const sendingRef = useRef(false);
 
   const telHref = phone ? `tel:${phone.replace(/[^\d+]/g, "")}` : null;
   const phoneLabel = phone ? displayPhone(phone) : "";
@@ -62,15 +66,18 @@ export default function ClientContactActions({
       return;
     }
     if (open === "email" && !conversationId) {
-      setError("Open the Messages tab to start an email thread with this client first.");
+      setError("There is no email thread with this client in XOS yet.");
       return;
     }
     setError(null);
+    armedAtRef.current = Date.now();
     setConfirming(true);
   }
 
   function doSend() {
-    if (!open) return;
+    if (!open || sendingRef.current) return;
+    if (Date.now() - armedAtRef.current < CONFIRM_ARM_MS) return;
+    sendingRef.current = true;
     const channel = open;
     const body = draft.trim();
     startTransition(async () => {
@@ -102,6 +109,8 @@ export default function ClientContactActions({
       } catch (err) {
         setConfirming(false);
         setError(err instanceof Error ? err.message : "Couldn't send. Try again.");
+      } finally {
+        sendingRef.current = false;
       }
     });
   }
@@ -200,7 +209,16 @@ export default function ClientContactActions({
             <FontAwesomeIcon icon={faCommentSms} className="size-3.5" /> Text
           </button>
         )}
-        {email && (
+        {email && !conversationId && (
+          <a
+            href={`mailto:${email}`}
+            className="btn-ghost inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 px-3 text-sm"
+            title="No email thread in XOS yet. Opens your mail app."
+          >
+            <FontAwesomeIcon icon={faEnvelope} className="size-3.5" /> Email
+          </a>
+        )}
+        {email && conversationId && (
           <button
             type="button"
             onClick={() => {
