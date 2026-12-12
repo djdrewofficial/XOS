@@ -276,6 +276,8 @@ type RelatedBundles = {
   rosDone: Set<string>;
   statusesByEventId: Map<string, EventStepStatusRow[]>;
   payerModelEnabled: boolean;
+  /** Phase 7: event ids whose gear demand exceeds active case capacity on their date. */
+  gearShortEventIds: Set<string>;
 };
 
 type AddonPayerLine = {
@@ -462,6 +464,78 @@ async function loadRelatedBundles(
     statusesByEventId.set(row.event_id, list);
   }
 
+  // Phase 7 gear-short attention (soft-fail before 00264). Demand is summed over
+  // every event on the same dates (not just the ones in this view) that holds
+  // gear — no status yet, or a status counting toward availability — matching
+  // gear_shortages() in 00264. Every `in` list is chunked (ID_CHUNK).
+  const gearShortEventIds = new Set<string>();
+  try {
+    type GearReq = {
+      event_id: string;
+      gear_type_id: string;
+      quantity: number;
+      venue_provides: boolean;
+      event: { event_date: string | null; status_id: string | null; status: unknown } | null;
+    };
+    const [sysRes, evDateRows] = await Promise.all([
+      supabase
+        .from("equipment_systems")
+        .select("gear_type_id, contents_qty, status, is_active")
+        .not("gear_type_id", "is", null)
+        .eq("is_active", true),
+      fetchByEventIds<{ id: string; event_date: string | null }>(
+        eventIds,
+        (chunk) =>
+          supabase
+            .from("events")
+            .select("id, event_date")
+            .in("id", chunk)
+            .order("id") as unknown as RangeQuery<{ id: string; event_date: string | null }>,
+        "gear event dates",
+      ),
+    ]);
+    if (sysRes.error) throw sysRes.error;
+    const capacity = new Map<string, number>();
+    for (const s of sysRes.data ?? []) {
+      if (s.status && s.status !== "active") continue;
+      const gt = s.gear_type_id as string;
+      capacity.set(gt, (capacity.get(gt) ?? 0) + Math.max(1, Number(s.contents_qty ?? 1)));
+    }
+    const dateByEvent = new Map(evDateRows.map((e) => [e.id, e.event_date]));
+    const dates = [...new Set(evDateRows.map((e) => e.event_date).filter((d): d is string => !!d))];
+    const reqRes = await fetchByEventIds<GearReq>(
+      dates,
+      (chunk) =>
+        supabase
+          .from("event_gear_requirements")
+          .select(
+            "event_id, gear_type_id, quantity, venue_provides, event:events!inner(event_date, archived_at, status_id, status:event_statuses(counts_availability))",
+          )
+          .in("event.event_date", chunk)
+          .is("event.archived_at", null)
+          .order("id") as unknown as RangeQuery<GearReq>,
+      "gear requirements",
+    );
+    const demandByDateType = new Map<string, number>();
+    for (const r of reqRes) {
+      if (r.venue_provides || !r.event?.event_date) continue;
+      const st = unwrapOne<{ counts_availability: boolean | null }>(r.event.status);
+      if (r.event.status_id && !st?.counts_availability) continue;
+      const key = `${r.event.event_date}|${r.gear_type_id}`;
+      demandByDateType.set(key, (demandByDateType.get(key) ?? 0) + Number(r.quantity));
+    }
+    const inView = new Set(eventIds);
+    for (const r of reqRes) {
+      if (r.venue_provides || !inView.has(r.event_id) || gearShortEventIds.has(r.event_id)) continue;
+      const date = dateByEvent.get(r.event_id);
+      if (!date) continue;
+      const needed = demandByDateType.get(`${date}|${r.gear_type_id}`) ?? 0;
+      if (needed > (capacity.get(r.gear_type_id) ?? 0)) gearShortEventIds.add(r.event_id);
+    }
+  } catch {
+    // Table / columns missing (before 00264): leave gearShortEventIds empty.
+  }
+
   return {
     staffByEvent,
     staffFactsByEvent,
@@ -473,6 +547,7 @@ async function loadRelatedBundles(
     statusesByEventId,
     payerModelEnabled,
     payerRuleBook,
+    gearShortEventIds,
   };
 }
 
@@ -652,6 +727,7 @@ function computeAttention(
       has_package: !!e.package_id,
       has_run_of_show: related.rosDone.has(e.id),
       staff: related.staffFactsByEvent.get(e.id) ?? [],
+      gear_short: related.gearShortEventIds.has(e.id),
       workflowFacts: {
         quote_sent_date: e.quote_sent_date,
         contract_sent_date: e.contract_sent_date,

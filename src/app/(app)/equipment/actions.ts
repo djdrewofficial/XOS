@@ -51,12 +51,15 @@ export async function updateEquipmentItem(id: string, formData: FormData) {
       retailer: clean(formData.get("retailer")),
       serial_number: clean(formData.get("serial_number")),
       storage_location_id: clean(formData.get("storage_location_id")),
+      // gear fields only exist on the v2 form (and only after 00264)
+      ...(formData.has("gear_type_id") ? { gear_type_id: clean(formData.get("gear_type_id")) } : {}),
       is_active: formData.get("is_active") === "on",
     })
     .eq("id", id);
   if (error) throw new Error(error.message);
   revalidatePath("/equipment");
   revalidatePath(`/equipment/item/${id}`);
+  revalidatePath("/equipment/board");
 }
 
 async function actorName(supabase: Awaited<ReturnType<typeof createClient>>): Promise<string> {
@@ -220,16 +223,29 @@ export async function addItemToSystemForm(systemId: string, formData: FormData) 
 export async function updateEquipmentSystem(id: string, formData: FormData) {
   await requireModule("equipment", "edit", { mode: "throw" });
   const supabase = await createClient();
+  // gear fields only exist on the v2 form (and only after 00264)
+  const gear: Record<string, unknown> = {};
+  if (formData.has("gear_type_id")) gear.gear_type_id = clean(formData.get("gear_type_id"));
+  if (formData.has("contents_qty")) {
+    const raw = clean(formData.get("contents_qty"));
+    gear.contents_qty = raw != null ? Math.max(1, Math.round(Number(raw) || 1)) : null;
+  }
+  if (formData.has("status")) {
+    const status = clean(formData.get("status")) ?? "active";
+    gear.status = ["active", "in_repair", "retired"].includes(status) ? status : "active";
+  }
   const { error } = await supabase
     .from("equipment_systems")
     .update({
       name: clean(formData.get("name")) ?? "Unnamed",
       description: clean(formData.get("description")),
       storage_location_id: clean(formData.get("storage_location_id")),
+      ...gear,
       is_active: formData.get("is_active") === "on",
     })
     .eq("id", id);
   if (error) throw new Error(error.message);
   revalidatePath("/equipment");
   revalidatePath(`/equipment/system/${id}`);
+  revalidatePath("/equipment/board");
 }

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
 import LiveFilter from "@/components/LiveFilter";
+import { loadEventPageV2Flag } from "@/lib/eventPageV2/flag";
 import SaveButton from "@/components/SaveButton";
 import {
   createEquipmentItem,
@@ -13,7 +14,7 @@ export const dynamic = "force-dynamic";
 
 export default async function EquipmentPage() {
   const supabase = await createClient();
-  const [{ data: systems }, { data: items }, { data: photos }, { data: usage }, { data: locations }, { data: openDamage }] =
+  const [{ data: systems }, { data: items }, { data: photos }, { data: usage }, { data: locations }, { data: openDamage }, eventPageV2] =
     await Promise.all([
       supabase.from("equipment_systems").select("*").order("name"),
       supabase.from("equipment_items").select("*").order("name"),
@@ -21,6 +22,7 @@ export default async function EquipmentPage() {
       supabase.from("event_equipment").select("item_id, system_id"),
       supabase.from("equipment_storage_locations").select("*").order("name"),
       supabase.from("equipment_damage_reports").select("item_id").eq("status", "open"),
+      loadEventPageV2Flag(supabase),
     ]);
 
   const locationName = new Map((locations ?? []).map((l) => [l.id as string, l.name as string]));
@@ -68,11 +70,28 @@ export default async function EquipmentPage() {
 
   return (
     <div className="max-w-[1700px]" id="equipment-root">
-      <h1 className="page-title mb-1">Equipment</h1>
-      <p className="mb-5 text-sm text-zinc-500">
-        Systems are racks/cases that travel as one unit; standalone items are grouped by category.
-        Click anything to see its photos, contents, and event history.
-      </p>
+      {eventPageV2 ? (
+        <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h1 className="page-title mb-1">Equipment</h1>
+            <p className="text-sm text-zinc-500">
+              Systems are racks/cases that travel as one unit; standalone items are grouped by category.
+              Click anything to see its photos, contents, and event history.
+            </p>
+          </div>
+          <Link href="/equipment/board" className="btn-ghost px-3 py-1.5 text-xs font-semibold">
+            Gear board →
+          </Link>
+        </div>
+      ) : (
+        <>
+          <h1 className="page-title mb-1">Equipment</h1>
+          <p className="mb-5 text-sm text-zinc-500">
+            Systems are racks/cases that travel as one unit; standalone items are grouped by category.
+            Click anything to see its photos, contents, and event history.
+          </p>
+        </>
+      )}
 
       <div className="mb-5">
         <LiveFilter targetSelector="#equipment-root" placeholder="Search systems and items…" />

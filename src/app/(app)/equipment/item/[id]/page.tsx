@@ -12,6 +12,7 @@ import {
 import EquipmentHistory from "@/components/EquipmentHistory";
 import PhotoGallery from "@/components/PhotoGallery";
 import SaveButton from "@/components/SaveButton";
+import { loadEventPageV2Flag } from "@/lib/eventPageV2/flag";
 
 export const dynamic = "force-dynamic";
 
@@ -23,7 +24,7 @@ export default async function ItemDetailPage({
   const { id } = await params;
   const supabase = await createClient();
 
-  const [{ data: item }, { data: systems }, { data: photos }, { data: assignments }, { data: locations }, { data: damageReports }] =
+  const [{ data: item }, { data: systems }, { data: photos }, { data: assignments }, { data: locations }, { data: damageReports }, gearTypesRes, eventPageV2] =
     await Promise.all([
       supabase.from("equipment_items").select("*, system:equipment_systems(id, name)").eq("id", id).single(),
       supabase.from("equipment_systems").select("id, name").eq("is_active", true).order("name"),
@@ -38,7 +39,11 @@ export default async function ItemDetailPage({
         .select("*")
         .eq("item_id", id)
         .order("created_at", { ascending: false }),
+      supabase.from("gear_types").select("id, name").eq("is_active", true).order("sort_order"),
+      loadEventPageV2Flag(supabase),
     ]);
+  const gearTypes = gearTypesRes.data;
+  const showGearFields = eventPageV2 && !gearTypesRes.error;
 
   if (!item) notFound();
 
@@ -121,6 +126,17 @@ export default async function ItemDetailPage({
                   ))}
                 </select>
               </div>
+              {showGearFields && (
+              <div>
+                <label className="label-xs">Gear type</label>
+                <select name="gear_type_id" defaultValue={item.gear_type_id ?? ""} className="input w-full">
+                  <option value="">—</option>
+                  {(gearTypes ?? []).map((g) => (
+                    <option key={g.id} value={g.id}>{g.name}</option>
+                  ))}
+                </select>
+              </div>
+              )}
             </div>
             <div>
               <label className="label-xs">Notes</label>

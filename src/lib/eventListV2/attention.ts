@@ -42,6 +42,8 @@ export type ListAttentionFacts = {
     end_time?: string | null;
     timesheet_status?: string | null;
   }>;
+  /** Phase 7: true when demand for a gear type on this date exceeds active case capacity. */
+  gear_short?: boolean;
   /** Optional richer facts when workflows evaluate auto steps. */
   workflowFacts?: Partial<WorkflowEventFacts> | null;
 };
@@ -51,6 +53,7 @@ export const BASIC_CHECK_WINDOWS = {
   no_crew_assigned: 30,
   crew_not_notified: 7,
   no_run_of_show: 5,
+  gear_short: 14,
 } as const;
 
 /** Basic chip key → the workflow auto-check that covers the same fact. */
@@ -76,6 +79,7 @@ const BASIC_CHIP_ORDER = [
   "no_status",
   "no_crew_assigned",
   "crew_not_notified",
+  "gear_short",
   "no_run_of_show",
   "no_package",
 ] as const;
@@ -128,6 +132,13 @@ export function basicAttentionChips(
 
   if (!facts.has_package && !covered("no_package")) {
     chips.push({ key: "no_package", label: "No package" });
+  }
+
+  if (
+    facts.gear_short &&
+    until <= BASIC_CHECK_WINDOWS.gear_short
+  ) {
+    chips.push({ key: "gear_short", label: "Gear short" });
   }
 
   return chips.sort(
