@@ -6,9 +6,12 @@ import {
   groupForHelperActions,
   groupHelpers,
   helperDisabledReason,
+  helperRunsWithoutConfirm,
   helpersForActionsMenu,
+  helperUndoable,
   isPureStatusChange,
   isStatusOnlyHelper,
+  statusAutomationNames,
   statusGroupDotClass,
   statusGroupKind,
   targetStatusId,
@@ -182,6 +185,55 @@ describe("event page v2 helper greyed reasons", () => {
     assert.equal(rows.length, 2);
     assert.equal(rows[0].disabledReason, null);
     assert.ok(rows[1].disabledReason);
+  });
+});
+
+describe("which helpers skip the send dialog", () => {
+  it("never treats a chained helper, journey, demo mode or unknown action as status-only", () => {
+    assert.equal(isStatusOnlyHelper([status("set_status"), status("run_helper")]), false);
+    assert.equal(isStatusOnlyHelper([status("set_status"), status("start_journey")]), false);
+    assert.equal(isStatusOnlyHelper([status("set_status"), status("demo_mode_on")]), false);
+    assert.equal(isStatusOnlyHelper([status("set_status"), status("something_new")]), false);
+    assert.equal(
+      isStatusOnlyHelper([status("set_status"), status("add_note"), status("set_date"), status("mark_notified")]),
+      true,
+    );
+  });
+
+  it("groups status + chained helper / journey under 'Change status and send'", () => {
+    assert.equal(groupForHelperActions([status("set_status"), status("run_helper")]), "change_status_and_send");
+    assert.equal(groupForHelperActions([status("set_status"), status("start_journey")]), "change_status_and_send");
+    assert.equal(groupForHelperActions([status("run_helper")]), "send_to_client");
+  });
+
+  it("confirms helpers with a webhook and only offers Undo for a bare status change", () => {
+    const bare = { actions: [status("set_status", { status_id: "s1" })] };
+    assert.equal(helperRunsWithoutConfirm(bare), true);
+    assert.equal(helperUndoable(bare), true);
+    assert.equal(helperRunsWithoutConfirm({ ...bare, webhook_url: "https://hooks.example/x" }), false);
+    assert.equal(helperUndoable({ ...bare, webhook_url: "https://hooks.example/x" }), false);
+    const withNote = { actions: [status("set_status"), status("add_note")] };
+    assert.equal(helperRunsWithoutConfirm(withNote), true);
+    assert.equal(helperUndoable(withNote), false);
+    assert.equal(helperRunsWithoutConfirm({ actions: [status("set_status"), status("send_sms")] }), false);
+  });
+});
+
+describe("direct status automations", () => {
+  it("lists auto-run helpers for this event type and app status notifications", () => {
+    const map = statusAutomationNames(
+      "wedding",
+      [
+        { title: "Booked email", auto_status_ids: ["booked"], event_type_ids: [] },
+        { title: "Corporate only", auto_status_ids: ["booked"], event_type_ids: ["corporate"] },
+        { title: "Wedding lost", auto_status_ids: ["lost"], event_type_ids: ["wedding"] },
+        { title: "Manual", auto_status_ids: [] },
+      ],
+      [{ name: "You're booked!", status_ids: ["booked"] }],
+    );
+    assert.deepEqual(map.booked, ["Booked email", "App: You're booked!"]);
+    assert.deepEqual(map.lost, ["Wedding lost"]);
+    assert.equal(map.lead, undefined);
   });
 });
 

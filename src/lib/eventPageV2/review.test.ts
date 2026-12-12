@@ -75,6 +75,56 @@ describe("event page v2 phase 3: Actions menu + send confirm", () => {
     assert.match(page, /commsPaused=\{commsPaused\}/);
   });
 
+  it("passes Pause as a bound server action (a plain closure can't cross to a client component)", () => {
+    assert.doesNotMatch(page, /onToggleComms=\{async/);
+    assert.equal((page.match(/onToggleComms=\{setEventCommsPaused\.bind\(null, id, !commsPaused\)\}/g) ?? []).length, 2);
+  });
+
+  it("has one send pipeline: every helper run goes through the run guard and runBookingHelper", () => {
+    const calls = bar.match(/await runBookingHelper\(/g) ?? [];
+    assert.equal(calls.length, 2);
+    assert.equal((bar.match(/guardRef\.current\.run\(/g) ?? []).length, 4);
+    assert.doesNotMatch(bar, /executeBookingHelper|run_booking_helper/);
+    // header shows only the phase-3 dialog, the classic bar only its own
+    assert.match(bar, /const classicDialog = confirm && variant === "bar"/);
+    assert.match(bar, /confirm && variant === "header" \? \(\s*<HelperSendConfirmDialog/);
+  });
+
+  it("never opens a greyed helper, whatever button reached it", () => {
+    assert.match(bar, /if \(variant === "header" && helperDisabledReason\(h, visCtx\)\) return;/);
+    const listener = bar.slice(bar.indexOf("function onRun"), bar.indexOf("RUN_HELPER_EVENT, onRun"));
+    assert.match(listener, /visible\.find/);
+  });
+
+  it("Undo restores without running status automations and is server-checked", () => {
+    const undo = bar.slice(bar.indexOf("function undoStatus"), bar.indexOf("async function copyProposal"));
+    assert.match(undo, /undoEventStatusChange\(/);
+    assert.doesNotMatch(undo, /setEventStatus\(/);
+    const action = actions.slice(
+      actions.indexOf("export async function undoEventStatusChange"),
+      actions.indexOf("export async function setEventCommsPaused"),
+    );
+    assert.ok(action.length > 0);
+    assert.doesNotMatch(action, /runAutomations/);
+    assert.match(action, /officeOnly\(\)/);
+    for (const table of ["email_log", "sms_log", "app_notification_log", "booking_helper_runs", "expenses"]) {
+      assert.match(action, new RegExp(`from\\("${table}"\\)`));
+    }
+    assert.match(action, /\.eq\("status_id", input\.toStatusId\)/);
+  });
+
+  it("asks before a direct status pick that runs automations", () => {
+    assert.match(bar, /statusAutomations\[s\.id\] \?\? \[\]\)\.length > 0\) \{\s*setStatusConfirm\(s\)/);
+    assert.match(page, /statusAutomations=\{statusAutomations\}/);
+  });
+
+  it("checks helper role rules before returning rendered previews", () => {
+    for (const fn of ["getHelperStaffRecipientPreview", "getHelperEmailPreview"]) {
+      const body = actions.slice(actions.indexOf(`export async function ${fn}`));
+      assert.match(body.slice(0, body.indexOf("\n}\n")), /requireHelperRunnable\(helperId\)/);
+    }
+  });
+
   it("leaves the classic Booking Helpers bar path intact", () => {
     assert.match(bar, /variant === "bar"/);
     assert.match(bar, /Booking Helpers/);
