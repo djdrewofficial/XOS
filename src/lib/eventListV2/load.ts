@@ -276,6 +276,8 @@ type RelatedBundles = {
   rosDone: Set<string>;
   statusesByEventId: Map<string, EventStepStatusRow[]>;
   payerModelEnabled: boolean;
+  /** Phase 7: event ids whose gear demand exceeds active case capacity on their date. */
+  gearShortEventIds: Set<string>;
 };
 
 type AddonPayerLine = {
@@ -462,6 +464,79 @@ async function loadRelatedBundles(
     statusesByEventId.set(row.event_id, list);
   }
 
+  // Phase 7 gear-short attention (soft-fail before 00264). Chunk every `in`
+  // list (same ID_CHUNK as the rest of this loader).
+  const gearShortEventIds = new Set<string>();
+  try {
+    const [reqRes, sysRes, evDateRows] = await Promise.all([
+      fetchByEventIds<{ event_id: string; gear_type_id: string; quantity: number; venue_provides: boolean }>(
+        eventIds,
+        (chunk) =>
+          supabase
+            .from("event_gear_requirements")
+            .select("event_id, gear_type_id, quantity, venue_provides")
+            .in("event_id", chunk)
+            .order("event_id") as unknown as RangeQuery<{
+            event_id: string;
+            gear_type_id: string;
+            quantity: number;
+            venue_provides: boolean;
+          }>,
+        "gear requirements",
+      ).catch(() => [] as Array<{ event_id: string; gear_type_id: string; quantity: number; venue_provides: boolean }>),
+      supabase
+        .from("equipment_systems")
+        .select("gear_type_id, contents_qty, status, is_active")
+        .not("gear_type_id", "is", null)
+        .eq("is_active", true),
+      fetchByEventIds<{ id: string; event_date: string | null }>(
+        eventIds,
+        (chunk) =>
+          supabase
+            .from("events")
+            .select("id, event_date")
+            .in("id", chunk)
+            .order("id") as unknown as RangeQuery<{ id: string; event_date: string | null }>,
+        "gear event dates",
+      ).catch(() => [] as Array<{ id: string; event_date: string | null }>),
+    ]);
+    if (sysRes.error) throw sysRes.error;
+    const capacity = new Map<string, number>();
+    for (const s of sysRes.data ?? []) {
+      if (s.status && s.status !== "active") continue;
+      const gt = s.gear_type_id as string;
+      capacity.set(gt, (capacity.get(gt) ?? 0) + Math.max(1, Number(s.contents_qty ?? 1)));
+    }
+    const dateByEvent = new Map(evDateRows.map((e) => [e.id, e.event_date]));
+    const demandByDateType = new Map<string, number>();
+    const eventDemand = new Map<string, Array<{ gear_type_id: string; qty: number }>>();
+    for (const r of reqRes) {
+      if (r.venue_provides) continue;
+      const date = dateByEvent.get(r.event_id);
+      if (!date) continue;
+      const key = `${date}|${r.gear_type_id}`;
+      demandByDateType.set(key, (demandByDateType.get(key) ?? 0) + Number(r.quantity));
+      const list = eventDemand.get(r.event_id) ?? [];
+      list.push({ gear_type_id: r.gear_type_id, qty: Number(r.quantity) });
+      eventDemand.set(r.event_id, list);
+    }
+    for (const [eventId, needs] of eventDemand) {
+      const date = dateByEvent.get(eventId);
+      if (!date) continue;
+      for (const n of needs) {
+        const key = `${date}|${n.gear_type_id}`;
+        const needed = demandByDateType.get(key) ?? 0;
+        const cap = capacity.get(n.gear_type_id) ?? 0;
+        if (needed > cap) {
+          gearShortEventIds.add(eventId);
+          break;
+        }
+      }
+    }
+  } catch {
+    // Table / RPC missing: leave gearShortEventIds empty.
+  }
+
   return {
     staffByEvent,
     staffFactsByEvent,
@@ -473,6 +548,7 @@ async function loadRelatedBundles(
     statusesByEventId,
     payerModelEnabled,
     payerRuleBook,
+    gearShortEventIds,
   };
 }
 
@@ -652,6 +728,7 @@ function computeAttention(
       has_package: !!e.package_id,
       has_run_of_show: related.rosDone.has(e.id),
       staff: related.staffFactsByEvent.get(e.id) ?? [],
+      gear_short: related.gearShortEventIds.has(e.id),
       workflowFacts: {
         quote_sent_date: e.quote_sent_date,
         contract_sent_date: e.contract_sent_date,

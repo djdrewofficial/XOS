@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
-import { money, eventTotal, type XEvent, type ScheduledPayment, type Payment } from "@/lib/types";
+import { money, eventTotal, type XEvent, type ScheduledPayment, type Payment, type Employee } from "@/lib/types";
 import InviteToXosButton from "@/components/InviteToXosButton";
 import EventAppAccess, { type AppInviteCard, type AppMemberCard } from "@/components/EventAppAccess";
 import EventDemoMode, { DemoModeBanner } from "@/components/EventDemoMode";
@@ -76,7 +76,16 @@ import ScheduleRebalance from "@/components/ScheduleRebalance";
 import { splitSchedule, type SchedRow } from "@/lib/scheduleLock";
 import { eventWithinDays } from "@/lib/paymentSchedule";
 import StaffSection from "@/components/StaffSection";
+import EventCrewGearTab from "@/components/event-v2/EventCrewGearTab";
 import UrlTabs from "@/components/UrlTabs";
+import {
+  canViewCrewWages,
+  gateStaffWagesForViewer,
+  EVENT_STAFF_SELECT_WITH_WAGES,
+  staffFreeOnDate,
+  isGearCaseOverdue,
+  shortageMath,
+} from "@/lib/crewGear";
 import EventModerationPanel from "@/components/EventModerationPanel";
 import SaveButton from "@/components/SaveButton";
 import EntityPicker from "@/components/EntityPicker";
@@ -269,7 +278,9 @@ export default async function EventDetailPage({
       .order("sort_order"),
     supabase.from("booking_helpers").select("*").eq("is_active", true).order("position"),
     supabase.from("booking_helper_runs").select("helper_id").eq("event_id", id),
-    supabase.from("event_staff").select("*, employee:employees!event_staff_employee_id_fkey(*)").eq("event_id", id),
+    // Always select full staff/employee rows; gateStaffWagesForViewer strips pay
+    // fields in this loader when event_page_v2 is on and the viewer is not owner/admin.
+    supabase.from("event_staff").select(EVENT_STAFF_SELECT_WITH_WAGES).eq("event_id", id),
     supabase.from("employees").select("*").eq("is_active", true).order("first_name"),
     supabase
       .from("event_clients")
@@ -321,18 +332,106 @@ export default async function EventDetailPage({
       .order("created_at"),
     supabase
       .from("event_equipment")
-      .select("*, item:equipment_items(id, name, category, qr_code), system:equipment_systems(id, name, description, qr_code)")
+      .select(
+        "*, item:equipment_items(id, name, category, qr_code, gear_type_id), system:equipment_systems(id, name, description, qr_code, gear_type_id, contents_qty, status)",
+      )
       .eq("event_id", id)
       .order("created_at"),
     want("logistics")
       ? supabase.from("equipment_items").select("id, name, category").eq("is_active", true).order("name")
       : skip,
-    want("logistics") ? supabase.from("equipment_systems").select("id, name").eq("is_active", true).order("name") : skip,
+    want("logistics")
+      ? supabase
+          .from("equipment_systems")
+          .select("id, name, qr_code, gear_type_id, contents_qty, status, is_active")
+          .eq("is_active", true)
+          .order("name")
+      : skip,
     supabase.from("journey_settings").select("required_signing_fields").eq("id", true).maybeSingle(),
     supabase.from("email_templates").select("id, name").eq("is_active", true),
   ]);
 
   if (!event) notFound();
+
+  // Phase 7: strip wages in the loader when v2 is on and viewer is not owner/admin.
+  const staffGated = gateStaffWagesForViewer(
+    ((staff ?? []) as unknown as Array<Record<string, unknown>>),
+    {
+      eventPageV2,
+      me: viewer
+        ? {
+            accountType: viewer.accountType,
+            role: viewer.role,
+            fieldStaff: viewer.fieldStaff,
+            employeeId: viewer.employeeId,
+          }
+        : null,
+    },
+  );
+  // Reuse gated rows everywhere the page previously used `staff`.
+  const staffRows = staffGated as unknown as NonNullable<typeof staff>;
+  const employeesForUi =
+    eventPageV2 && !canViewCrewWages(viewer)
+      ? ((employees ?? []) as Array<Record<string, unknown>>).map((e) => {
+          const next = { ...e };
+          if ("hourly_rate" in next) next.hourly_rate = null;
+          return next;
+        })
+      : (employees ?? []);
+
+  // Crew & Gear extras (soft-fail before 00263/00264).
+  const loadCrewGear = eventPageV2 && want("logistics");
+  const [
+    { data: gearTypesRows },
+    { data: gearRequirementRows },
+    { data: serviceCategoryRows },
+    { data: packageItemRows },
+    { data: sameDayStaffRows },
+    { data: sameDayEquipRows },
+  ] = loadCrewGear
+    ? await Promise.all([
+        supabase.from("gear_types").select("id, name, unit, service_category_id").eq("is_active", true).order("sort_order"),
+        supabase
+          .from("event_gear_requirements")
+          .select("id, gear_type_id, quantity, service_category_id, source, venue_provides")
+          .eq("event_id", id),
+        supabase
+          .from("service_categories")
+          .select("id, name, slug, sort_order, is_active")
+          .eq("is_active", true)
+          .order("sort_order"),
+        event.package_id
+          ? supabase
+              .from("package_items")
+              .select("id, name, needed_role, service_category_id")
+              .eq("package_id", event.package_id)
+          : Promise.resolve({ data: [] as Array<{ id: string; name: string; needed_role: string | null; service_category_id: string }> }),
+        event.event_date
+          ? supabase
+              .from("event_staff")
+              .select("employee_id, event_id, event:events!inner(id, name, event_date, archived_at)")
+              .eq("event.event_date", event.event_date)
+              .is("event.archived_at", null)
+          : Promise.resolve({ data: [] as Array<{ employee_id: string; event_id: string; event: { id: string; name: string } }> }),
+        event.event_date
+          ? supabase
+              .from("event_equipment")
+              .select(
+                "id, system_id, checked_out_at, checked_in_at, event_id, event:events!inner(id, name, event_date, archived_at)",
+              )
+              .eq("event.event_date", event.event_date)
+              .is("event.archived_at", null)
+              .not("system_id", "is", null)
+          : Promise.resolve({ data: [] as Array<Record<string, unknown>> }),
+      ])
+    : [
+        { data: null },
+        { data: null },
+        { data: null },
+        { data: null },
+        { data: null },
+        { data: null },
+      ];
 
   // Time-clock punches for the Staff tab (admin timeline / map pins).
   // Soft-fail before migration 00230 is applied.
@@ -2799,12 +2898,168 @@ export default async function EventDetailPage({
   const staffTab = (
     <StaffSection
       eventId={id}
-      staff={staff ?? []}
-      employees={employees ?? []}
+      staff={(staffRows ?? []) as unknown as Parameters<typeof StaffSection>[0]["staff"]}
+      employees={employeesForUi as unknown as Employee[]}
       punchesByStaff={punchesByStaff}
       canEditPunches={viewer?.can?.payroll === "edit" || viewer?.role === "master_admin" || viewer?.role === "admin"}
     />
   );
+
+  const canSeeCrewWages = canViewCrewWages(viewer);
+  const canOverrideCases = canViewEventProfit(viewer);
+
+  const freeStaffList = (() => {
+    if (!loadCrewGear || !event.event_date) return [];
+    const assignedByEmployee = new Map<string, Array<{ event_id: string; event_name?: string }>>();
+    for (const row of sameDayStaffRows ?? []) {
+      const empId = row.employee_id as string;
+      const ev = row.event as { id: string; name: string } | null;
+      if (!assignedByEmployee.has(empId)) assignedByEmployee.set(empId, []);
+      assignedByEmployee.get(empId)!.push({ event_id: row.event_id as string, event_name: ev?.name });
+    }
+    const onThis = new Set(
+      ((staffRows ?? []) as Array<{ employee_id?: string | null }>).map((s) => s.employee_id).filter(Boolean) as string[],
+    );
+    return staffFreeOnDate({
+      employees: employeesForUi as Array<{
+        id: string;
+        first_name: string;
+        last_name: string;
+        stage_name?: string | null;
+        is_active?: boolean | null;
+      }>,
+      assignedByEmployee,
+      currentEventId: id,
+      onThisEvent: onThis,
+    });
+  })();
+
+  const casesOnDateList = (sameDayEquipRows ?? [])
+    .filter((r) => r.system_id && r.event_id !== id)
+    .map((r) => {
+      const ev = r.event as { id: string; name: string } | null;
+      return {
+        system_id: r.system_id as string,
+        event_id: (r.event_id as string) ?? "",
+        event_name: ev?.name ?? "Another event",
+        event_equipment_id: r.id as string,
+      };
+    });
+
+  const checkoutFlagList = (() => {
+    const flags: Array<{ system_id: string; notCheckedIn: boolean; overdue: boolean }> = [];
+    const seen = new Set<string>();
+    for (const r of sameDayEquipRows ?? []) {
+      const sid = r.system_id as string | null;
+      if (!sid || seen.has(sid)) continue;
+      seen.add(sid);
+      const ev = r.event as { event_date?: string } | null;
+      const notCheckedIn = !!(r.checked_out_at && !r.checked_in_at);
+      const overdue = isGearCaseOverdue({
+        eventDate: (ev?.event_date as string | null) ?? event.event_date,
+        checkedOutAt: r.checked_out_at as string | null,
+        checkedInAt: r.checked_in_at as string | null,
+      });
+      if (notCheckedIn || overdue) flags.push({ system_id: sid, notCheckedIn, overdue });
+    }
+    return flags;
+  })();
+
+  const eventShortages = (() => {
+    if (!loadCrewGear || !event.event_date) return [];
+    const neededByType = new Map<string, number>();
+    for (const r of gearRequirementRows ?? []) {
+      if (r.venue_provides) continue;
+      neededByType.set(r.gear_type_id, (neededByType.get(r.gear_type_id) ?? 0) + Number(r.quantity));
+    }
+    const capacityByType = new Map<string, number>();
+    for (const s of equipmentSystems ?? []) {
+      const row = s as { gear_type_id?: string | null; contents_qty?: number | null; status?: string | null };
+      if (!row.gear_type_id || (row.status && row.status !== "active")) continue;
+      capacityByType.set(
+        row.gear_type_id,
+        (capacityByType.get(row.gear_type_id) ?? 0) + Math.max(1, Number(row.contents_qty ?? 1)),
+      );
+    }
+    const names = new Map((gearTypesRows ?? []).map((g) => [g.id as string, g.name as string]));
+    return shortageMath({ neededByType, capacityByType, namesByType: names });
+  })();
+
+  const overdueOnThisEvent = ((eventEquipment ?? []) as Array<{
+    checked_out_at: string | null;
+    checked_in_at: string | null;
+    system: { name?: string } | null;
+  }>)
+    .filter((r) =>
+      isGearCaseOverdue({
+        eventDate: event.event_date,
+        checkedOutAt: r.checked_out_at,
+        checkedInAt: r.checked_in_at,
+      }),
+    )
+    .map((r) => ({ name: r.system?.name ?? "Case" }));
+
+  const crewGearTab =
+    eventPageV2 && loadCrewGear ? (
+      <EventCrewGearTab
+        eventId={id}
+        eventDate={event.event_date}
+        categories={(serviceCategoryRows ?? []) as Array<{
+          id: string;
+          name: string;
+          slug: string;
+          sort_order: number;
+          is_active?: boolean;
+        }>}
+        staff={(staffRows ?? []) as unknown as Parameters<typeof EventCrewGearTab>[0]["staff"]}
+        employees={employeesForUi as unknown as Employee[]}
+        freeStaff={freeStaffList}
+        packageItems={(packageItemRows ?? []) as Array<{
+          id: string;
+          name: string;
+          needed_role: string | null;
+          service_category_id: string;
+        }>}
+        gearTypes={(gearTypesRows ?? []) as Array<{
+          id: string;
+          name: string;
+          unit: string;
+          service_category_id: string | null;
+        }>}
+        requirements={(gearRequirementRows ?? []) as Array<{
+          id: string;
+          gear_type_id: string;
+          quantity: number;
+          service_category_id: string | null;
+          source: string;
+          venue_provides: boolean;
+        }>}
+        equipment={
+          (eventEquipment ?? []) as unknown as Parameters<typeof EventCrewGearTab>[0]["equipment"]
+        }
+        systemsForPicker={(equipmentSystems ?? []) as Parameters<typeof EventCrewGearTab>[0]["systemsForPicker"]}
+        casesOnDate={casesOnDateList}
+        checkoutFlags={checkoutFlagList}
+        vendors={vendorRows.map((v) => ({
+          id: v.id,
+          role: v.role,
+          notes: v.notes,
+          vendor: v.vendor
+            ? { id: v.vendor.id, company_name: v.vendor.company_name, category: v.vendor.category }
+            : null,
+        }))}
+        logisticsNotes={((notes ?? []) as Array<{ id: string; body: string; created_at: string; author_name?: string | null; kind: string }>)
+          .filter((n) => n.kind === "logistics")
+          .map((n) => ({ id: n.id, body: n.body, created_at: n.created_at, author_name: n.author_name }))}
+        venueBlock={venueCard}
+        punchesByStaff={punchesByStaff}
+        canEditPunches={viewer?.can?.payroll === "edit" || viewer?.role === "master_admin" || viewer?.role === "admin"}
+        canViewWages={canSeeCrewWages}
+        canOverrideCases={!!canOverrideCases}
+        shortages={eventShortages}
+        overdueOnEvent={overdueOnThisEvent}
+      />
+    ) : null;
 
   /* ---------- TAB: Notes ---------- */
   // ---- Planning / Notes hub data ----
@@ -3593,7 +3848,7 @@ export default async function EventDetailPage({
       {
         id: "crew",
         badge: badgeFor("crew"),
-        content: (
+        content: crewGearTab ?? (
           <div className="space-y-5">
             {staffTab}
             <div className="grid gap-5 lg:grid-cols-2">{venueCard}</div>

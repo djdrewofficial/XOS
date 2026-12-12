@@ -23,7 +23,7 @@ export default async function SystemDetailPage({
   const { id } = await params;
   const supabase = await createClient();
 
-  const [{ data: system }, { data: items }, { data: standalone }, { data: photos }, { data: assignments }, { data: locations }] =
+  const [{ data: system }, { data: items }, { data: standalone }, { data: photos }, { data: assignments }, { data: locations }, { data: gearTypes }] =
     await Promise.all([
       supabase.from("equipment_systems").select("*").eq("id", id).single(),
       supabase.from("equipment_items").select("*").eq("system_id", id).order("name"),
@@ -34,6 +34,7 @@ export default async function SystemDetailPage({
         .select("*, event:events(id, name, event_date, venue:venues(name), status:event_statuses(name, color, text_color))")
         .eq("system_id", id),
       supabase.from("equipment_storage_locations").select("id, name").eq("is_active", true).order("name"),
+      supabase.from("gear_types").select("id, name").eq("is_active", true).order("sort_order"),
     ]);
 
   if (!system) notFound();
@@ -73,6 +74,35 @@ export default async function SystemDetailPage({
                     <option key={l.id} value={l.id}>{l.name}</option>
                   ))}
                 </select>
+              </div>
+              <div>
+                <label className="label-xs">Gear type</label>
+                <select name="gear_type_id" defaultValue={system.gear_type_id ?? ""} className="input w-full">
+                  <option value="">—</option>
+                  {(gearTypes ?? []).map((g) => (
+                    <option key={g.id} value={g.id}>{g.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="label-xs">Contents count</label>
+                  <input
+                    type="number"
+                    name="contents_qty"
+                    min={1}
+                    defaultValue={system.contents_qty ?? 1}
+                    className="input w-full"
+                  />
+                </div>
+                <div>
+                  <label className="label-xs">Status</label>
+                  <select name="status" defaultValue={system.status ?? "active"} className="input w-full">
+                    <option value="active">Active</option>
+                    <option value="in_repair">In repair</option>
+                    <option value="retired">Retired</option>
+                  </select>
+                </div>
               </div>
               <label className="flex items-center gap-2 text-sm text-zinc-600 dark:text-zinc-400">
                 <input type="checkbox" name="is_active" defaultChecked={system.is_active} className="size-4 accent-brand-light" />

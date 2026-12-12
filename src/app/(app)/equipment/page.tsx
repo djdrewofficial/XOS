@@ -68,11 +68,18 @@ export default async function EquipmentPage() {
 
   return (
     <div className="max-w-[1700px]" id="equipment-root">
-      <h1 className="page-title mb-1">Equipment</h1>
-      <p className="mb-5 text-sm text-zinc-500">
-        Systems are racks/cases that travel as one unit; standalone items are grouped by category.
-        Click anything to see its photos, contents, and event history.
-      </p>
+      <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="page-title mb-1">Equipment</h1>
+          <p className="text-sm text-zinc-500">
+            Systems are racks/cases that travel as one unit; standalone items are grouped by category.
+            Click anything to see its photos, contents, and event history.
+          </p>
+        </div>
+        <Link href="/equipment/board" className="btn-ghost px-3 py-1.5 text-xs font-semibold">
+          Gear board →
+        </Link>
+      </div>
 
       <div className="mb-5">
         <LiveFilter targetSelector="#equipment-root" placeholder="Search systems and items…" />

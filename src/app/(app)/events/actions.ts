@@ -1217,6 +1217,8 @@ export async function removeEventAddon(eventId: string, eventAddonId: string) {
   const supabase = await createClient();
   const { error } = await supabase.from("event_addons").delete().eq("id", eventAddonId);
   if (error) throw new Error(error.message);
+  const { syncEventGearRequirements } = await import("@/lib/crewGear/sync");
+  await syncEventGearRequirements(supabase, eventId);
   revalidatePath(`/events/${eventId}`);
 }
 
@@ -1524,6 +1526,8 @@ export async function changeEventPackageAction(
       removeEventEquipmentIds: input.removeEventEquipmentIds,
       actor: await actorName(supabase),
     });
+    const { syncEventGearRequirements } = await import("@/lib/crewGear/sync");
+    await syncEventGearRequirements(supabase, eventId);
     revalidateMoney(eventId);
     const message = result.hasSignedOrSentAgreement
       ? `Package changed to ${result.newPackageName}. A new Booking Agreement or addendum must be generated and sent — signed documents were not changed.`

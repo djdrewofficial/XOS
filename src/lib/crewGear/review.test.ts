@@ -1,0 +1,33 @@
+/* Source-review: Crew & Gear v2 wiring and wage gating live in the loader. */
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "../../..");
+const page = readFileSync(join(root, "src/app/(app)/events/[id]/page.tsx"), "utf8");
+const migration = readFileSync(join(root, "supabase/migrations/00264_gear_by_case.sql"), "utf8");
+
+describe("crew gear review", () => {
+  it("event page loads EventCrewGearTab behind event_page_v2", () => {
+    assert.match(page, /EventCrewGearTab/);
+    assert.match(page, /gateStaffWagesForViewer/);
+    assert.match(page, /canViewCrewWages/);
+    assert.match(page, /crewGearTab/);
+  });
+
+  it("00264 is additive and seeds fixed gear type ids", () => {
+    assert.doesNotMatch(migration, /\bdrop\s+(table|column)\b/i);
+    assert.match(migration, /a1640001-0000-4000-8000-000000000001/);
+    assert.match(migration, /sync_event_gear_requirements/);
+    assert.match(migration, /gear_availability/);
+    assert.match(migration, /gear_shortages/);
+  });
+
+  it("package selection syncs gear requirements", () => {
+    const create = readFileSync(join(root, "src/lib/eventCreate.ts"), "utf8");
+    assert.match(create, /syncEventGearRequirements/);
+  });
+});

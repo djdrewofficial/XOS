@@ -23,7 +23,7 @@ export default async function ItemDetailPage({
   const { id } = await params;
   const supabase = await createClient();
 
-  const [{ data: item }, { data: systems }, { data: photos }, { data: assignments }, { data: locations }, { data: damageReports }] =
+  const [{ data: item }, { data: systems }, { data: photos }, { data: assignments }, { data: locations }, { data: damageReports }, { data: gearTypes }] =
     await Promise.all([
       supabase.from("equipment_items").select("*, system:equipment_systems(id, name)").eq("id", id).single(),
       supabase.from("equipment_systems").select("id, name").eq("is_active", true).order("name"),
@@ -38,6 +38,7 @@ export default async function ItemDetailPage({
         .select("*")
         .eq("item_id", id)
         .order("created_at", { ascending: false }),
+      supabase.from("gear_types").select("id, name").eq("is_active", true).order("sort_order"),
     ]);
 
   if (!item) notFound();
@@ -118,6 +119,15 @@ export default async function ItemDetailPage({
                   <option value="">—</option>
                   {(locations ?? []).map((l) => (
                     <option key={l.id} value={l.id}>{l.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="label-xs">Gear type</label>
+                <select name="gear_type_id" defaultValue={item.gear_type_id ?? ""} className="input w-full">
+                  <option value="">—</option>
+                  {(gearTypes ?? []).map((g) => (
+                    <option key={g.id} value={g.id}>{g.name}</option>
                   ))}
                 </select>
               </div>

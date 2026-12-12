@@ -73,6 +73,11 @@ describe("basicAttentionChips", () => {
     assert.equal(basicAttentionChips(facts(), TODAY).length, 0);
   });
 
+  it("flags gear short within the window", () => {
+    const chips = basicAttentionChips(facts({ gear_short: true }), TODAY);
+    assert.ok(chips.some((c) => c.key === "gear_short"));
+  });
+
   it("waits for each check's window before flagging", () => {
     const bare = { has_run_of_show: false, staff: [] as ListAttentionFacts["staff"] };
     // 200 days out: nothing is due yet (only No package would be).
