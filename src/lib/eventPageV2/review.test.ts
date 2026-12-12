@@ -42,7 +42,7 @@ describe("event page v2: Overview stays light", () => {
 
 describe("event page v2: phone footer", () => {
   it("has no backdrop-filter, so fixed confirm dialogs are not trapped in the bar", () => {
-    const footer = page.slice(page.indexOf("Phone sticky footer"), page.indexOf('<div className="h-20 md:hidden"'));
+    const footer = page.slice(page.indexOf("Phone sticky footer"), page.indexOf("safe-area-inset-bottom))] md:hidden\" aria-hidden"));
     assert.ok(footer.length > 0);
     assert.doesNotMatch(footer, /backdrop-blur/);
     assert.match(footer, /menuPlacement="up"/);
