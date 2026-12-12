@@ -72,6 +72,7 @@ export default function EventOverviewTab({
     packageName: string;
     addons: string[];
     clientName: string;
+    clientOrg?: string | null;
     clientPhone: string | null;
     clientEmail: string | null;
     clientId: string | null;
@@ -81,6 +82,7 @@ export default function EventOverviewTab({
   editDrawer: {
     saveDetails: (formData: FormData) => Promise<void>;
     saveDates: (formData: FormData) => Promise<void>;
+    addDateField?: (formData: FormData) => Promise<void>;
     fields: {
       name: string;
       event_type_id: string | null;
@@ -129,6 +131,7 @@ export default function EventOverviewTab({
             headline={nextStep.headline}
             subhead={nextStep.subhead}
             primaryHelper={nextStep.primaryHelper}
+            tabMode="v2"
           />
         )}
         {showLegacyChecklist && legacyChecklist}
@@ -174,6 +177,7 @@ export default function EventOverviewTab({
                   keyFacts.clientName
                 )}
               </dd>
+              {keyFacts.clientOrg && <dd className="text-xs text-zinc-500">{keyFacts.clientOrg}</dd>}
               {keyFacts.clientPhone && (
                 <dd className="text-xs text-zinc-500">{displayPhone(keyFacts.clientPhone)}</dd>
               )}

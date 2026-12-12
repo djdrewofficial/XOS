@@ -1238,7 +1238,18 @@ export async function updateEventDetails(eventId: string, formData: FormData) {
   };
   // Overview "Edit details" drawer also sets venue; classic Details form omits venue_id.
   if (formData.has("venue_id")) {
-    patch.venue_id = clean(formData.get("venue_id"));
+    const venueId = clean(formData.get("venue_id"));
+    const { data: current, error: curErr } = await supabase
+      .from("events")
+      .select("venue_id")
+      .eq("id", eventId)
+      .maybeSingle();
+    if (curErr) throw new Error(curErr.message);
+    if ((current?.venue_id ?? null) !== venueId) {
+      patch.venue_id = venueId;
+      // A room belongs to its venue (same reset as updateEventVenue).
+      patch.venue_room_id = null;
+    }
   }
   const { error } = await supabase.from("events").update(patch).eq("id", eventId);
   if (error) throw new Error(error.message);

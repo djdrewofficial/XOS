@@ -13,6 +13,7 @@ type DateField = {
 export default function EditEventDetailsDrawer({
   saveDetails,
   saveDates,
+  addDateField,
   fields,
   bookingDates,
   venue,
@@ -20,6 +21,7 @@ export default function EditEventDetailsDrawer({
 }: {
   saveDetails: (formData: FormData) => Promise<void>;
   saveDates: (formData: FormData) => Promise<void>;
+  addDateField?: (formData: FormData) => Promise<void>;
   fields: {
     name: string;
     event_type_id: string | null;
@@ -139,6 +141,14 @@ export default function EditEventDetailsDrawer({
                   ))}
                   <SaveButton className="btn-secondary mt-2 w-full">Save booking dates</SaveButton>
                 </form>
+                {addDateField && (
+                  <form action={addDateField} className="mt-4 flex gap-2 border-t border-zinc-200 pt-3 dark:border-white/[0.06]">
+                    <input name="name" placeholder="New custom date field (global)…" className="input w-full py-1.5 text-xs" />
+                    <SaveButton className="btn-ghost px-3 py-1 text-xs" savedLabel="Added">
+                      Add Field
+                    </SaveButton>
+                  </form>
+                )}
               </div>
             </div>
           </div>

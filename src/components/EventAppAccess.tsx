@@ -4,6 +4,7 @@ import { useState, useTransition } from "react";
 import { emailAppJoinCode, removeAppMember, resendAppInvite, resetAppJoinLink, revokeAppInvite } from "@/app/(app)/events/appAccessActions";
 import type { JoinLinkCard } from "@/lib/eventAccessServer";
 import { displayPhone } from "@/lib/phone";
+import { maskJoinLink } from "@/lib/eventPageV2/joinLinks";
 
 export type AppMemberCard = {
   clientId: string;
@@ -34,6 +35,7 @@ export default function EventAppAccess({
   links = [],
   linksNeedSetup = false,
   linksError = null,
+  maskLinks = false,
 }: {
   eventId: string;
   needsSetup: boolean;
@@ -43,6 +45,8 @@ export default function EventAppAccess({
   links?: JoinLinkCard[];
   linksNeedSetup?: boolean;
   linksError?: string | null;
+  /** Event page v2: show only host + last characters; Copy still copies the full link. */
+  maskLinks?: boolean;
 }) {
   if (needsSetup) {
     return (
@@ -83,7 +87,7 @@ export default function EventAppAccess({
         ))}
       </ul>
 
-      <JoinLinks links={links} eventId={eventId} needsSetup={linksNeedSetup} error={linksError} />
+      <JoinLinks links={links} eventId={eventId} needsSetup={linksNeedSetup} error={linksError} mask={maskLinks} />
       <JoinCodeActions eventId={eventId} />
       <p className="mt-3 text-xs text-zinc-500">
         Removing someone takes them off the event. The join code still works until you reset it. The contract holder stays on the event.
@@ -186,11 +190,13 @@ function JoinLinks({
   links,
   needsSetup,
   error,
+  mask,
 }: {
   eventId: string;
   links: JoinLinkCard[];
   needsSetup: boolean;
   error: string | null;
+  mask: boolean;
 }) {
   if (needsSetup) {
     return (
@@ -205,7 +211,7 @@ function JoinLinks({
       <h3 className="label-xs">Join links</h3>
       {error && <p className="text-sm text-red-600">{error}</p>}
       {links.map((link) => (
-        <LinkRow key={link.role} eventId={eventId} link={link} />
+        <LinkRow key={link.role} eventId={eventId} link={link} mask={mask} />
       ))}
       <p className="text-xs text-zinc-500">
         Put these in an email as <code>&lt;app_host_link&gt;</code> and <code>&lt;app_guest_link&gt;</code>. Reset makes the old link stop working.
@@ -214,7 +220,7 @@ function JoinLinks({
   );
 }
 
-function LinkRow({ eventId, link }: { eventId: string; link: JoinLinkCard }) {
+function LinkRow({ eventId, link, mask }: { eventId: string; link: JoinLinkCard; mask: boolean }) {
   const [pending, start] = useTransition();
   const [url, setUrl] = useState(link.url);
   const [copied, setCopied] = useState(false);
@@ -232,7 +238,13 @@ function LinkRow({ eventId, link }: { eventId: string; link: JoinLinkCard }) {
         <p className="text-xs text-zinc-400">Expires {when}</p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <input readOnly value={url} className="input min-w-0 flex-1 py-1.5 text-xs" onFocus={(e) => e.currentTarget.select()} />
+        {mask ? (
+          <code className="min-w-0 flex-1 truncate rounded bg-black/5 px-2 py-1.5 text-xs text-zinc-600 dark:bg-white/10 dark:text-zinc-300">
+            {maskJoinLink(url)}
+          </code>
+        ) : (
+          <input readOnly value={url} className="input min-w-0 flex-1 py-1.5 text-xs" onFocus={(e) => e.currentTarget.select()} />
+        )}
         <button
           type="button"
           className="btn-ghost px-3 py-1 text-xs"
@@ -243,7 +255,7 @@ function LinkRow({ eventId, link }: { eventId: string; link: JoinLinkCard }) {
             });
           }}
         >
-          {copied ? "Copied" : "Copy"}
+          {copied ? "Copied" : mask ? `Copy ${label.toLowerCase()}` : "Copy"}
         </button>
         <button
           type="button"

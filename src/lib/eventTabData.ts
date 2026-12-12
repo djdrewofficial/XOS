@@ -25,7 +25,7 @@ export const EVENT_DATASET_TABS_V2: Record<EventDataset, readonly string[]> = {
   packages: ["money"],
   trips: ["money"],
   vehicles: ["money"],
-  planningTemplates: ["planning", "overview"],
+  planningTemplates: ["planning"],
   spotify: ["planning"],
   plannerTimeline: ["planning"],
 };

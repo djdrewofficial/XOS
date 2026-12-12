@@ -117,7 +117,7 @@ import { summarizeHelperActions, type HelperAction } from "@/lib/helperSummary";
 import { resolveUserNames } from "@/lib/planning";
 import { loadsOnTab } from "@/lib/eventTabData";
 import { resolveEventV2Tab, type EventV2Tab } from "@/lib/eventPageV2/tabs";
-import { readEventPageV2Flag } from "@/lib/eventPageV2/flag";
+import { isEventPageV2ColumnMissing, readEventPageV2Flag } from "@/lib/eventPageV2/flag";
 import { badgeCountsForOpenSteps } from "@/lib/eventPageV2/badges";
 import EventTabsV2, { type EventV2TabSpec } from "@/components/event-v2/EventTabsV2";
 import EventOverviewTab from "@/components/event-v2/EventOverviewTab";
@@ -151,7 +151,7 @@ export default async function EventDetailPage({
       .select("workflows_enabled, timezone, event_page_v2")
       .eq("id", true)
       .maybeSingle();
-    if (full.error && (full.error.message?.includes("event_page_v2") || full.error.code === "42703")) {
+    if (isEventPageV2ColumnMissing(full.error)) {
       // Migration 00259 not applied yet: keep workflows working without the column.
       const legacy = await supabase.from("company_settings").select("workflows_enabled, timezone").eq("id", true).maybeSingle();
       return { data: legacy.data as CompanyFlags | null, error: full.error };
@@ -193,10 +193,12 @@ export default async function EventDetailPage({
     logistics: ["crew"],
     documents: ["files"],
     comms: ["messages"],
-    notes: ["planning", "overview"],
+    notes: ["planning"],
     photobooth: ["photobooth"],
   };
   const want = (t: string) => (eventPageV2 ? (V2_WANT[t] ?? []).includes(activeTab) : activeTab === t);
+  // App Access sits on Client (classic) or Planning (v2).
+  const wantAppAccess = eventPageV2 ? activeTab === "planning" : want("client");
   const tabLoads = (dataset: Parameters<typeof loadsOnTab>[1]) => loadsOnTab(activeTab, dataset, { eventPageV2 });
   const skip = Promise.resolve({ data: null });
 
@@ -474,7 +476,7 @@ export default async function EventDetailPage({
           )
       : skip,
     want("comms") ? supabase.from("payments").select("amount").eq("event_id", id) : skip,
-    want("client")
+    wantAppAccess
       ? supabase
           .from("event_app_invites")
           .select("id, email, phone, name, role, status, invited_by_name, expires_at")
@@ -1117,7 +1119,7 @@ export default async function EventDetailPage({
       canRemove: !protectedMember,
     }];
   });
-  const joinLinkState = want("client") ? await loadJoinLinks(id) : { links: [], setup: false, error: null };
+  const joinLinkState = wantAppAccess ? await loadJoinLinks(id) : { links: [], setup: false, error: null };
   const appInvites: AppInviteCard[] = appNeedsSetup
     ? []
     : (((appInvitesResult as { data?: { id: string; email: string | null; phone: string | null; name: string | null; role: string | null; status: string; invited_by_name: string | null; expires_at: string }[] | null }).data ?? [])
@@ -1147,6 +1149,7 @@ export default async function EventDetailPage({
       links={joinLinkState.links}
       linksNeedSetup={joinLinkState.setup}
       linksError={joinLinkState.error}
+      maskLinks={eventPageV2}
     />
   );
   const demoModeBlock = <EventDemoMode eventId={id} demoMode={demoMode} />;
@@ -1364,6 +1367,42 @@ export default async function EventDetailPage({
       </div>
   );
 
+  const venueCard = (
+      <div className="card p-5">
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="card-title mb-0">Venue</h2>
+          {venue && event.venue_id && (
+            <Link href={`/venues/${event.venue_id}`} className="text-xs font-semibold text-brand dark:text-brand-lighter hover:underline">
+              Open Venue Page →
+            </Link>
+          )}
+        </div>
+        <EventVenueEditor action={updateEventVenue.bind(null, id)} hasVenue={!!venue}>
+          {venue ? (
+            <dl className="space-y-2 text-sm">
+              <div className="flex justify-between"><dt className="text-zinc-500">Venue</dt><dd className="font-semibold">{venue.name}</dd></div>
+              <div className="flex justify-between"><dt className="text-zinc-500">Address</dt><dd className="text-right">{[venue.address, venue.city, venue.state].filter(Boolean).join(", ") || "—"}</dd></div>
+              <div className="flex justify-between"><dt className="text-zinc-500">Travel Fee</dt><dd>{money(venue.travel_fee)}</dd></div>
+              {venue.setup_fee != null && venue.setup_fee > 0 && (
+                <div className="flex justify-between"><dt className="text-zinc-500">Setup Fee</dt><dd>{money(venue.setup_fee)}</dd></div>
+              )}
+              {venue.load_in_details && (
+                <div><dt className="text-zinc-500">Load-In</dt><dd className="mt-1 text-zinc-700 dark:text-zinc-300">{venue.load_in_details}</dd></div>
+              )}
+              {venue.driving_notes && (
+                <div><dt className="text-zinc-500">Driving Notes</dt><dd className="mt-1 text-zinc-700 dark:text-zinc-300">{venue.driving_notes}</dd></div>
+              )}
+              {venue.notes && (
+                <div><dt className="text-zinc-500">Venue Notes</dt><dd className="mt-1 text-zinc-700 dark:text-zinc-300">{venue.notes}</dd></div>
+              )}
+            </dl>
+          ) : (
+            <p className="text-sm text-zinc-500">No venue selected.</p>
+          )}
+        </EventVenueEditor>
+      </div>
+  );
+
   const detailsTab = (
     <div className="grid gap-5 lg:grid-cols-2">
       <div className="card p-5">
@@ -1398,39 +1437,7 @@ export default async function EventDetailPage({
         </InlineEditCard>
       </div>
 
-      <div className="card p-5">
-        <div className="mb-3 flex items-center justify-between">
-          <h2 className="card-title mb-0">Venue</h2>
-          {venue && event.venue_id && (
-            <Link href={`/venues/${event.venue_id}`} className="text-xs font-semibold text-brand dark:text-brand-lighter hover:underline">
-              Open Venue Page →
-            </Link>
-          )}
-        </div>
-        <EventVenueEditor action={updateEventVenue.bind(null, id)} hasVenue={!!venue}>
-          {venue ? (
-            <dl className="space-y-2 text-sm">
-              <div className="flex justify-between"><dt className="text-zinc-500">Venue</dt><dd className="font-semibold">{venue.name}</dd></div>
-              <div className="flex justify-between"><dt className="text-zinc-500">Address</dt><dd className="text-right">{[venue.address, venue.city, venue.state].filter(Boolean).join(", ") || "—"}</dd></div>
-              <div className="flex justify-between"><dt className="text-zinc-500">Travel Fee</dt><dd>{money(venue.travel_fee)}</dd></div>
-              {venue.setup_fee != null && venue.setup_fee > 0 && (
-                <div className="flex justify-between"><dt className="text-zinc-500">Setup Fee</dt><dd>{money(venue.setup_fee)}</dd></div>
-              )}
-              {venue.load_in_details && (
-                <div><dt className="text-zinc-500">Load-In</dt><dd className="mt-1 text-zinc-700 dark:text-zinc-300">{venue.load_in_details}</dd></div>
-              )}
-              {venue.driving_notes && (
-                <div><dt className="text-zinc-500">Driving Notes</dt><dd className="mt-1 text-zinc-700 dark:text-zinc-300">{venue.driving_notes}</dd></div>
-              )}
-              {venue.notes && (
-                <div><dt className="text-zinc-500">Venue Notes</dt><dd className="mt-1 text-zinc-700 dark:text-zinc-300">{venue.notes}</dd></div>
-              )}
-            </dl>
-          ) : (
-            <p className="text-sm text-zinc-500">No venue selected.</p>
-          )}
-        </EventVenueEditor>
-      </div>
+      {venueCard}
 
       {plannerCard}
 
@@ -3092,6 +3099,7 @@ export default async function EventDetailPage({
             packageName: event.package?.name ?? "No package",
             addons: addonRows.map((ea) => `${ea.addon?.name ?? "Add-on"}${ea.quantity > 1 ? ` ×${ea.quantity}` : ""}`),
             clientName: primaryClientName ?? "—",
+            clientOrg: primaryOrg,
             clientPhone: clientForFacts?.cell_phone ?? null,
             clientEmail: clientForFacts?.email ?? null,
             clientId: clientForFacts?.id ?? event.client_id ?? null,
@@ -3103,6 +3111,7 @@ export default async function EventDetailPage({
           editDrawer={{
             saveDetails: updateEventDetails.bind(null, id),
             saveDates: updateBookingDates.bind(null, id),
+            addDateField: addCustomDateField.bind(null, id),
             fields: {
               name: event.name ?? "",
               event_type_id: event.event_type_id,
@@ -3204,6 +3213,7 @@ export default async function EventDetailPage({
         content: (
           <div className="space-y-5">
             {staffTab}
+            <div className="grid gap-5 lg:grid-cols-2">{venueCard}</div>
             {vendorsTab}
             {logisticsTab}
           </div>
@@ -3333,8 +3343,10 @@ export default async function EventDetailPage({
 
         <EventTabsV2 tabs={tabSpecs} active={activeTab} basePath={`/events/${id}`} />
 
-        {/* Phone sticky footer (mockup 08): primary + Actions; desktop keeps them in the header. */}
-        <div className="fixed inset-x-0 bottom-0 z-40 border-t border-zinc-200 bg-white/95 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-8px_24px_rgba(0,0,0,0.08)] backdrop-blur md:hidden dark:border-white/10 dark:bg-[#0b0913]/95">
+        {/* Phone sticky footer (mockup 08): primary + Actions; desktop keeps them in the header.
+            Solid background for the same reason as the header: backdrop-filter would trap the
+            fixed confirm dialogs inside this bar. */}
+        <div className="fixed inset-x-0 bottom-0 z-40 border-t border-zinc-200 bg-white p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-8px_24px_rgba(0,0,0,0.08)] md:hidden dark:border-white/10 dark:bg-[#0b0913]">
           <BookingHelperBar
             variant="header"
             eventId={id}
@@ -3345,6 +3357,7 @@ export default async function EventDetailPage({
             primaryHelperId={workflowBundle.enabled ? workflowView?.primaryHelperId ?? null : null}
             eventMenu={eventMenu}
             assignHelperAnchors={false}
+            menuPlacement="up"
           />
         </div>
         <div className="h-20 md:hidden" aria-hidden />
