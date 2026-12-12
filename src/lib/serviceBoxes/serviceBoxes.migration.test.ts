@@ -24,6 +24,8 @@ const XPERIENCE = "006a8d46-9e3d-4b6f-9252-581ebb7eba1d";
 const PLUS = "98991e22-9cb1-4c4f-b88a-577a12b49d0f";
 const ADDON_SPARKS = "0a000000-0000-4000-8000-0000000000aa";
 const ADDON_LIGHT = "0a000000-0000-4000-8000-0000000000bb";
+const EV_KEEP = "e6000000-0000-4000-8000-000000000001";
+const EV_ARCHIVE = "e6000000-0000-4000-8000-000000000002";
 
 const sales = "33333333-3333-4333-8333-333333333333";
 const master = "44444444-4444-4444-8444-444444444444";
@@ -73,25 +75,12 @@ describe("service boxes SQL (00263 / backfills)", { timeout: 240_000 }, () => {
         is_active = true,
         name = excluded.name;
 
-      insert into addon_categories (id, name, sort_order, is_active) values
-        ('ac000001-0000-4000-8000-000000000001', 'Effects (phase6)', 0, true),
-        ('ac000001-0000-4000-8000-000000000002', 'Lighting Add-ons (phase6)', 0, true),
-        ('ac000001-0000-4000-8000-000000000003', 'Photo Booth (phase6)', 0, true),
-        ('ac000001-0000-4000-8000-000000000004', 'Ceremony Addons (phase6)', 0, true),
-        ('ac000001-0000-4000-8000-000000000005', 'Rentals (phase6)', 0, true)
-      on conflict (id) do update set name = excluded.name;
-
-      -- Map by the unambiguous production names if they already exist from seeds,
-      -- and by our phase6 fixture names.
-      update addon_categories set service_category_id = '${SERVICE_CATEGORY_IDS.specialEffects}'
-        where name in ('Effects', 'Special FX Add-ons', 'Effects (phase6)') and service_category_id is null;
-      update addon_categories set service_category_id = '${SERVICE_CATEGORY_IDS.lighting}'
-        where name in ('Lighting', 'Lighting Add-ons', 'Lighting Add-ons (phase6)') and service_category_id is null;
-      update addon_categories set service_category_id = '${SERVICE_CATEGORY_IDS.photoBooth}'
-        where name in ('Photo Booth', 'Photo-Booth''s', 'Photo Booth (phase6)') and service_category_id is null;
-      update addon_categories set service_category_id = '${SERVICE_CATEGORY_IDS.djMc}'
-        where name in ('Ceremony Addons', 'Karaoke', 'Live Music Xperience', 'Ceremony Addons (phase6)')
-          and service_category_id is null;
+      -- Production category names; 00263 is re-applied below to map them.
+      insert into addon_categories (name, sort_order, is_active) values
+        ('Effects', 0, true), ('Special FX Add-ons', 0, true), ('Lighting Add-ons', 0, true),
+        ('Photo-Booth''s', 0, true), ('Karaoke', 0, true), ('Rentals', 0, true),
+        ('Discontinued', 0, true), ('Event Customization Add-ons', 0, true)
+      on conflict (name) do update set service_category_id = null;
 
       insert into addons (id, name, default_price) values
         ('${ADDON_SPARKS}', 'Cold Sparks', 0),
@@ -118,17 +107,46 @@ describe("service boxes SQL (00263 / backfills)", { timeout: 240_000 }, () => {
     assert.equal(n(rows[0]?.n), 5);
   });
 
-  it("maps unambiguous addon_categories and leaves Rentals null", async () => {
-    const effects = await one(
-      db,
-      "select service_category_id from addon_categories where name in ('Effects', 'Effects (phase6)') order by name limit 1",
-    );
-    const rentals = await one(
-      db,
-      "select service_category_id from addon_categories where name in ('Rentals', 'Rentals (phase6)') order by name limit 1",
-    );
-    assert.equal(effects?.service_category_id, SERVICE_CATEGORY_IDS.specialEffects);
-    assert.equal(rentals?.service_category_id, null);
+  it("maps unambiguous addon_categories by name and leaves the rest null", async () => {
+    await db.exec(migrationSql);
+    const rows = await q(db, "select name, service_category_id from addon_categories");
+    const cat = (name: string) => rows.find((r) => r.name === name)?.service_category_id ?? null;
+    assert.equal(cat("Effects"), SERVICE_CATEGORY_IDS.specialEffects);
+    assert.equal(cat("Special FX Add-ons"), SERVICE_CATEGORY_IDS.specialEffects);
+    assert.equal(cat("Lighting Add-ons"), SERVICE_CATEGORY_IDS.lighting);
+    assert.equal(cat("Photo-Booth's"), SERVICE_CATEGORY_IDS.photoBooth);
+    assert.equal(cat("Karaoke"), SERVICE_CATEGORY_IDS.djMc);
+    assert.equal(cat("Rentals"), null);
+    assert.equal(cat("Discontinued"), null);
+    assert.equal(cat("Event Customization Add-ons"), null);
+  });
+
+  it("re-applying 00263 keeps an owner's mapping and box edits", async () => {
+    await db.exec(`
+      update addon_categories set service_category_id = '${SERVICE_CATEGORY_IDS.fees}' where name = 'Rentals';
+      update addon_categories set service_category_id = '${SERVICE_CATEGORY_IDS.djMc}' where name = 'Effects';
+      update service_categories set name = 'DJ, MC & Ceremony', sort_order = 5 where id = '${SERVICE_CATEGORY_IDS.djMc}';
+    `);
+    await db.exec(migrationSql);
+    const rentals = await one(db, "select service_category_id from addon_categories where name = 'Rentals'");
+    const effects = await one(db, "select service_category_id from addon_categories where name = 'Effects'");
+    const dj = await one(db, "select name, sort_order from service_categories where id = $1", [SERVICE_CATEGORY_IDS.djMc]);
+    assert.equal(rentals?.service_category_id, SERVICE_CATEGORY_IDS.fees);
+    assert.equal(effects?.service_category_id, SERVICE_CATEGORY_IDS.djMc);
+    assert.equal(dj?.name, "DJ, MC & Ceremony");
+    assert.equal(n(dj?.sort_order), 5);
+    await db.exec(`
+      update addon_categories set service_category_id = null where name = 'Rentals';
+      update addon_categories set service_category_id = '${SERVICE_CATEGORY_IDS.specialEffects}' where name = 'Effects';
+      update service_categories set name = 'DJ & MC', sort_order = 10 where id = '${SERVICE_CATEGORY_IDS.djMc}';
+    `);
+  });
+
+  it("anon has no access to service boxes tables or dry-runs", async () => {
+    const anonRead = await errorOf(() => asUser(db, null, async () => q(db, "select id from package_items limit 1")));
+    assert.match(anonRead ?? "", /permission|denied/i);
+    const anonDry = await errorOf(() => asUser(db, null, async () => q(db, "select package_items_villa_dry_run()")));
+    assert.match(anonDry ?? "", /permission|denied/i);
   });
 
   it("RLS: office staff can read package_items; only owner/admin can write", async () => {
@@ -180,6 +198,11 @@ describe("service boxes SQL (00263 / backfills)", { timeout: 240_000 }, () => {
     });
     assert.equal((dup.keep as { id: string }).id, UNCAT_PKG);
     assert.equal((dup.archive as { id: string }).id, ARCHIVE_PKG);
+
+    const viaServiceRole = await asServiceRole(db, async () => one(db, "select package_items_villa_dry_run() as j"));
+    assert.ok(Array.isArray((viaServiceRole?.j as { packages?: unknown }).packages));
+    const viaSqlEditor = await one(db, "select duplicate_toscana_xpress_dry_run() as j");
+    assert.equal(((viaSqlEditor?.j as { keep: { id: string } }).keep).id, UNCAT_PKG);
   });
 
   it("package_items backfill only fills empty packages and is idempotent", async () => {
@@ -203,6 +226,23 @@ describe("service boxes SQL (00263 / backfills)", { timeout: 240_000 }, () => {
   });
 
   it("duplicate package cleanup categorizes keep, moves defaults, deactivates archive", async () => {
+    // Seed the Phase 5 Villa rules against the fixture rows (00262 skips when they are missing).
+    await db.exec(readFileSync(join(root, "supabase/migrations/00262_payer_model_seed.sql"), "utf8"));
+    await db.exec(`insert into events (id, event_date, venue_id, package_id) values
+      ('${EV_KEEP}', '2027-03-06', '${VENUE}', '${UNCAT_PKG}') on conflict (id) do nothing`);
+    const resolveKeep = () =>
+      asServiceRole(db, () =>
+        one(
+          db,
+          "select payer, rule_notes from resolve_line_payer_for($1, null, '2027-03-06', $2, 'auto', 'package')",
+          [VENUE, UNCAT_PKG],
+        ),
+      );
+    const before = await resolveKeep();
+    assert.equal(before?.payer, "venue");
+    assert.equal(before?.rule_notes, "seed:villa-uncategorized-toscana-xpress");
+    const eventsBefore = await one(db, "select count(*)::int as n from events where package_id = $1", [UNCAT_PKG]);
+
     await asServiceRole(db, async () => {
       await db.exec(dupBackfill);
       await db.exec(dupBackfill);
@@ -225,5 +265,29 @@ describe("service boxes SQL (00263 / backfills)", { timeout: 240_000 }, () => {
       [ARCHIVE_PKG],
     );
     assert.equal(n(leftOnArchive?.n), 0);
+
+    // Phase 5 payer still resolves to the venue — now through the category rule.
+    const after = await resolveKeep();
+    assert.equal(after?.payer, "venue");
+    assert.equal(after?.rule_notes, "seed:villa-category-packages");
+    // Events are never repointed.
+    const eventsAfter = await one(db, "select count(*)::int as n from events where package_id = $1", [UNCAT_PKG]);
+    assert.equal(n(eventsAfter?.n), n(eventsBefore?.n));
+    const onArchive = await one(db, "select count(*)::int as n from events where package_id = $1", [ARCHIVE_PKG]);
+    assert.equal(n(onArchive?.n), 0);
+  });
+
+  it("duplicate cleanup aborts without changes when the archive package has events", async () => {
+    await db.exec(`
+      update packages set is_active = true where id = '${ARCHIVE_PKG}';
+      insert into events (id, event_date, venue_id, package_id) values
+        ('${EV_ARCHIVE}', '2027-04-10', '${VENUE}', '${ARCHIVE_PKG}');
+    `);
+    const err = await errorOf(() => db.exec(dupBackfill));
+    await db.exec("rollback");
+    assert.match(err ?? "", /still has 1 events/);
+    const arch = await one(db, "select is_active from packages where id = $1", [ARCHIVE_PKG]);
+    assert.equal(arch?.is_active, true);
+    await db.exec(`delete from events where id = '${EV_ARCHIVE}'; update packages set is_active = false where id = '${ARCHIVE_PKG}';`);
   });
 });

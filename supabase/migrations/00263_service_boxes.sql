@@ -43,7 +43,7 @@ comment on table public.service_categories is
   'Money-tab service boxes (DJ & MC, Photo Booth, Effects, Lighting, Fees).';
 
 -- ---------------------------------------------------------------------------
--- Seed the five boxes by fixed id (idempotent)
+-- Seed the five boxes by fixed id (idempotent; a re-run keeps owner edits)
 -- ---------------------------------------------------------------------------
 insert into public.service_categories (id, name, slug, sort_order, is_active)
 values
@@ -52,12 +52,7 @@ values
   ('a1630001-0000-4000-8000-000000000003', 'Special Effects', 'special_effects', 30, true),
   ('a1630001-0000-4000-8000-000000000004', 'Lighting', 'lighting', 40, true),
   ('a1630001-0000-4000-8000-000000000005', 'Fees & adjustments', 'fees', 50, true)
-on conflict (id) do update set
-  name = excluded.name,
-  slug = excluded.slug,
-  sort_order = excluded.sort_order,
-  is_active = excluded.is_active,
-  updated_at = now();
+on conflict do nothing;
 
 -- ---------------------------------------------------------------------------
 -- addon_categories.service_category_id + name mapping (unambiguous only)
@@ -212,6 +207,10 @@ begin
 end
 $pol$;
 
+-- Supabase default privileges hand anon ALL on new public tables; take it back.
+revoke all on public.service_categories from anon;
+revoke all on public.package_items from anon;
+
 grant select on public.service_categories to authenticated;
 grant select, insert, update, delete on public.service_categories to service_role;
 grant select on public.package_items to authenticated;
@@ -222,8 +221,24 @@ grant insert, update, delete on public.service_categories to authenticated;
 grant insert, update, delete on public.package_items to authenticated;
 
 -- ---------------------------------------------------------------------------
--- Dry-run helpers for the Phase 6 backfills (read-only). Gated by billing edit.
+-- Dry-run helpers for the Phase 6 backfills (read-only). Owner/admin, the
+-- service role, or a direct DB session (SQL editor / psql: no SET ROLE).
+-- current_setting('role') is the caller's role even inside SECURITY DEFINER.
 -- ---------------------------------------------------------------------------
+create or replace function public.xos_can_run_backfill_dry_run()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select public.xos_can_edit_billing()
+      or coalesce(auth.role(), '') = 'service_role'
+      or coalesce(current_setting('role', true), 'none') in ('service_role', 'none');
+$$;
+revoke all on function public.xos_can_run_backfill_dry_run() from public, anon;
+grant execute on function public.xos_can_run_backfill_dry_run() to authenticated, service_role;
+
 create or replace function public.package_items_villa_dry_run()
 returns jsonb
 language plpgsql
@@ -234,7 +249,7 @@ as $$
 declare
   v_result jsonb;
 begin
-  if not public.xos_can_edit_billing() then
+  if not public.xos_can_run_backfill_dry_run() then
     raise exception 'package_items_villa_dry_run: owner/admin only';
   end if;
 
@@ -277,7 +292,7 @@ declare
   v_cat  uuid := 'f70e6042-f9e0-4146-a0be-2bb882cd8f49';
   v_result jsonb;
 begin
-  if not public.xos_can_edit_billing() then
+  if not public.xos_can_run_backfill_dry_run() then
     raise exception 'duplicate_toscana_xpress_dry_run: owner/admin only';
   end if;
 
