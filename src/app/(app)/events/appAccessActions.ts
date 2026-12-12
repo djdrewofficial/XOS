@@ -2,13 +2,17 @@
 
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
-import { requireModule } from "@/lib/auth";
+import { getMe, requireModule } from "@/lib/auth";
+import { requireOffice } from "@/lib/fieldStaff";
 import { AccessError, emailJoinCodeToHolder, removeCoupleMember, resendEventInvite, resetJoinLink, revokeEventInvite } from "@/lib/eventAccessServer";
 import type { LinkRole } from "@/lib/eventAccess";
 
 async function staffUserId(): Promise<string> {
   const supabase = await createClient();
   await requireModule("events", "edit", { mode: "throw", supabase });
+  // Join links, invites and resets are office-only even when a field-staff
+  // tier has been granted events=edit.
+  requireOffice(await getMe(supabase));
   const {
     data: { user },
   } = await supabase.auth.getUser();

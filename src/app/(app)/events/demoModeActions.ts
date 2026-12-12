@@ -45,14 +45,21 @@ export async function disableEventDemoModeAction(
   return result;
 }
 
-/** Enable Demo Mode (if needed) and email/text the host join + App Store links. */
-export async function sendAppDemoAction(eventId: string, force = false): Promise<SendAppDemoResult> {
+/** Enable Demo Mode (if needed) and email/text the host join + App Store links.
+    The full join URL stays on the server; the browser only learns what was queued. */
+export async function sendAppDemoAction(
+  eventId: string,
+  force = false,
+): Promise<DistributiveOmit<SendAppDemoResult, "host_join_url">> {
   await requireModule("events", "edit", { mode: "throw" });
   await officeOnly();
   const result = await sendAppDemo(eventId, { force, drain: true });
-  if (result.ok) {
-    revalidatePath(`/events/${eventId}`);
-    revalidatePath(`/portal/plan/${eventId}`);
-  }
-  return result;
+  if (!result.ok) return result;
+  revalidatePath(`/events/${eventId}`);
+  revalidatePath(`/portal/plan/${eventId}`);
+  const { host_join_url: _omit, ...rest } = result;
+  void _omit;
+  return rest;
 }
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
