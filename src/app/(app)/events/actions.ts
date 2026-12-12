@@ -385,6 +385,9 @@ export async function addPayment(eventId: string, formData: FormData) {
   await requireModule("events", "edit", { mode: "throw" });
   await officeOnly();
   const supabase = await createClient();
+  const payerRaw = clean(formData.get("payer"));
+  const payer = payerRaw === "client" || payerRaw === "venue" ? payerRaw : null;
+  const billingPartnerId = clean(formData.get("billing_partner_id"));
   await recordPayment(supabase, {
     eventId,
     amount: num(formData.get("amount")),
@@ -392,6 +395,8 @@ export async function addPayment(eventId: string, formData: FormData) {
     reason: clean(formData.get("reason")),
     paidAt: clean(formData.get("paid_at")),
     notes: clean(formData.get("notes")),
+    payer,
+    billingPartnerId: payer === "venue" ? billingPartnerId : null,
   });
   revalidateMoney(eventId);
 }

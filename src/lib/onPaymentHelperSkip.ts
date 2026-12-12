@@ -2,6 +2,9 @@
     Manual Send Payment Receipt / helper button runs do NOT use these — only
     runAutomations(…, "payment_received"). */
 
+import { shouldSkipPaymentReceipt } from "@/lib/payer/visibility";
+import type { Payer } from "@/lib/payer/types";
+
 export const PAYPAL_THANK_YOU_SUBJECT_RE = /^Payment received — thank you/i;
 
 export type OnPaymentSkipFlags = {
@@ -11,10 +14,13 @@ export type OnPaymentSkipFlags = {
 
 export type OnPaymentSkipContext = {
   financialsHidden: boolean;
+  /** company_settings.payer_model_enabled (missing column → false). */
+  payerModelEnabled?: boolean;
   payment: {
     id: string;
     method: string | null;
     paypal_capture_id?: string | null;
+    payer?: Payer | null;
   } | null;
   /** True when email_log has a PayPal thank-you linked to this payment (or a
       reliable same-event fallback match for this payment). */
@@ -41,11 +47,22 @@ export function evaluateOnPaymentSkip(
   helper: OnPaymentSkipFlags,
   ctx: OnPaymentSkipContext,
 ): OnPaymentSkipResult {
-  if (helper.on_payment_skip_hidden_financials && ctx.financialsHidden) {
-    return {
-      skip: true,
-      reason: "Skipped on-payment run: event has hidden financials",
-    };
+  if (helper.on_payment_skip_hidden_financials) {
+    // Flag off: classic hide_financials gate. Flag on: skip venue-tagged receipts
+    // so couples still get client-payment thank-yous on partner venues.
+    const skip = shouldSkipPaymentReceipt({
+      payerModelEnabled: !!ctx.payerModelEnabled,
+      legacyHidden: ctx.financialsHidden,
+      paymentPayer: ctx.payment?.payer ?? null,
+    });
+    if (skip) {
+      return {
+        skip: true,
+        reason: ctx.payerModelEnabled
+          ? "Skipped on-payment run: venue payment (payer model)"
+          : "Skipped on-payment run: event has hidden financials",
+      };
+    }
   }
   if (helper.on_payment_skip_paypal_thanked && isPaypalPayment(ctx.payment) && ctx.paypalThankYouLogged) {
     return {

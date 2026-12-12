@@ -71,6 +71,33 @@ describe("evaluateOnPaymentSkip", () => {
     );
     assert.match(r.reason!, /hidden financials/i);
   });
+
+  it("skips venue payments when payer model is on (even if not legacy-hidden)", () => {
+    const r = evaluateOnPaymentSkip(
+      { on_payment_skip_hidden_financials: true, on_payment_skip_paypal_thanked: false },
+      {
+        financialsHidden: false,
+        payerModelEnabled: true,
+        payment: { ...zellePayment, payer: "venue" },
+        paypalThankYouLogged: false,
+      },
+    );
+    assert.equal(r.skip, true);
+    assert.match(r.reason!, /venue payment/i);
+  });
+
+  it("does not skip client payments when payer model is on and legacy-hidden", () => {
+    const r = evaluateOnPaymentSkip(
+      { on_payment_skip_hidden_financials: true, on_payment_skip_paypal_thanked: false },
+      {
+        financialsHidden: true,
+        payerModelEnabled: true,
+        payment: { ...zellePayment, payer: "client" },
+        paypalThankYouLogged: false,
+      },
+    );
+    assert.equal(r.skip, false);
+  });
 });
 
 describe("PayPal helpers", () => {

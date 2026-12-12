@@ -1,6 +1,9 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { splitSchedule } from "@/lib/scheduleLock";
 import { eventTotal, type XEvent } from "@/lib/types";
+import { loadPayerModelFlag } from "@/lib/payer/loadContext";
+import { loadEventPayerMoney } from "@/lib/payer/eventMoneyServer";
+import { clientMayPayOnline } from "@/lib/payer/visibility";
 
 /* What a public pay page (and the create-order endpoint) needs: the event
    behind a pay_token and what's owed. Total math mirrors the event page:
@@ -61,7 +64,9 @@ export async function payTokenFinancialsHidden(supabase: SupabaseClient, token: 
 }
 
 /** Null for an unknown token AND for a venue-paid event — so the pay/welcome pages
-    and every pay API (PayPal create/capture, Zelle claim) refuse those events. */
+    and every pay API (PayPal create/capture, Zelle claim) refuse those events.
+    With payer_model_enabled a venue-paid event stays open while the couple owes
+    their own lines, and every number is the couple's side only. */
 export async function loadPayInfo(supabase: SupabaseClient, token: string): Promise<PayInfo | null> {
   const { data: event } = await supabase
     .from("events")
@@ -71,8 +76,15 @@ export async function loadPayInfo(supabase: SupabaseClient, token: string): Prom
     .eq("pay_token", token)
     .maybeSingle();
   if (!event) return null;
-  const { data: hidden } = await supabase.rpc("event_financials_hidden", { p_event_id: event.id });
-  if (hidden === true) return null;
+  const [{ data: hidden }, payerModelEnabled] = await Promise.all([
+    supabase.rpc("event_financials_hidden", { p_event_id: event.id }),
+    loadPayerModelFlag(supabase),
+  ]);
+  const legacyHidden = hidden === true;
+  if (legacyHidden && !payerModelEnabled) return null;
+  const byPayer = payerModelEnabled ? await loadEventPayerMoney(supabase, event.id) : null;
+  if (legacyHidden && !byPayer) return null;
+  if (byPayer && !clientMayPayOnline({ payerModelEnabled: true, legacyHidden, clientBalance: byPayer.split.clientBalance })) return null;
 
   const [{ data: addons }, { data: payments }, { data: scheduled }, { data: pset }, { data: jset }] =
     await Promise.all([
@@ -94,18 +106,30 @@ export async function loadPayInfo(supabase: SupabaseClient, token: string): Prom
   }, 0);
   const venueSetup = Number((event.venue as { setup_fee?: number } | null)?.setup_fee ?? 0);
 
-  const total = eventTotal(event as unknown as XEvent) + addonsTotal + venueSetup;
-  const paid = (payments ?? []).reduce((s, p) => s + Number(p.amount), 0);
+  const total = byPayer ? byPayer.split.clientCharges : eventTotal(event as unknown as XEvent) + addonsTotal + venueSetup;
+  const paid = byPayer ? byPayer.split.clientPaid : (payments ?? []).reduce((s, p) => s + Number(p.amount), 0);
   const balance = Math.max(0, total - paid);
 
-  const schedRows = (scheduled ?? []).map((s) => ({
+  // Payer model: only the couple's schedule rows and payments. Untagged rows on a
+  // venue-paid event are the venue's until someone tags them.
+  let schedSource = scheduled ?? [];
+  if (byPayer) {
+    const { data: tagged } = await supabase.from("scheduled_payments").select("id, payer").eq("event_id", event.id);
+    const payerOf = new Map((tagged ?? []).map((t) => [t.id as string, (t.payer as string | null) ?? null]));
+    schedSource = schedSource.filter((s) => (payerOf.get(s.id as string) ?? (legacyHidden ? "venue" : "client")) === "client");
+  }
+  const refSource = byPayer
+    ? byPayer.payments.filter((p) => p.payer === "client" && p.status === "approved")
+    : (payments ?? []);
+
+  const schedRows = schedSource.map((s) => ({
     id: s.id as string,
     seq: Number(s.seq ?? 0),
     amount: Number(s.amount ?? 0),
     due_date: (s.due_date as string) ?? null,
     label: (s.label as string) ?? null,
   }));
-  const approvedRefs = (payments ?? []).map((p) => ({
+  const approvedRefs = refSource.map((p) => ({
     amount: Number(p.amount ?? 0),
     scheduled_payment_id: (p.scheduled_payment_id as string | null) ?? null,
   }));

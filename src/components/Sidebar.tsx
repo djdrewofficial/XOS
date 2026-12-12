@@ -102,6 +102,7 @@ const SECTIONS: { heading: string; items: Entry[] }[] = [
           { href: "/payments/summary", label: "Income & Expense", icon: faMoneyCheckDollar, module: "payments" },
           { href: "/payments/monthly", label: "Monthly Breakdown", icon: faTableColumns, module: "payments" },
           { href: "/payments/outstanding", label: "Outstanding Balances", icon: faFileInvoiceDollar, module: "payments" },
+          { href: "/payments/receivables", label: "Venue receivables", icon: faFileInvoiceDollar, module: "payments" },
         ],
       },
       { href: "/commissions", label: "Sales & Commissions", icon: faPercent, module: "commissions" },
@@ -130,6 +131,7 @@ const SECTIONS: { heading: string; items: Entry[] }[] = [
           { href: "/settings/work-types", label: "Work Types", icon: faSliders, module: "settings" },
           { href: "/settings/custom-fields", label: "Custom Fields", icon: faPenToSquare, module: "settings" },
           { href: "/settings/dashboard", label: "Dashboard Layout", icon: faTableColumns, module: "settings" },
+          { href: "/settings/billing-partners", label: "Billing partners", icon: faHandshake, module: "settings" },
         ],
       },
       {

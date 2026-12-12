@@ -10,6 +10,8 @@ import {
   isPaypalThankYouSubject,
   onPaymentSkipLogAction,
 } from "@/lib/onPaymentHelperSkip";
+import { readPayerModelFlag } from "@/lib/payer/flag";
+import type { Payer } from "@/lib/payer/types";
 
 /* Automation dispatcher — the keystone of the trigger→action engine. Lifecycle
    moments (event created, proposal confirmed, document signed, payment received,
@@ -129,7 +131,8 @@ export async function runAutomations(
   // paths only — there is no payment backfill that calls this trigger).
   let paymentCtx: {
     financialsHidden: boolean;
-    payment: { id: string; method: string | null; paypal_capture_id?: string | null } | null;
+    payerModelEnabled: boolean;
+    payment: { id: string; method: string | null; paypal_capture_id?: string | null; payer?: Payer | null } | null;
     paypalThankYouLogged: boolean;
   } | null = null;
   if (trigger === "payment_received") {
@@ -304,34 +307,71 @@ async function loadOnPaymentSkipContext(
   paymentId?: string,
 ): Promise<{
   financialsHidden: boolean;
-  payment: { id: string; method: string | null; paypal_capture_id?: string | null } | null;
+  payerModelEnabled: boolean;
+  payment: { id: string; method: string | null; paypal_capture_id?: string | null; payer?: Payer | null } | null;
   paypalThankYouLogged: boolean;
 }> {
-  const { data: hidden } = await supabase.rpc("event_financials_hidden", { p_event_id: eventId });
+  const [{ data: hidden }, flagRes] = await Promise.all([
+    supabase.rpc("event_financials_hidden", { p_event_id: eventId }),
+    supabase.from("company_settings").select("payer_model_enabled").eq("id", true).maybeSingle(),
+  ]);
   const financialsHidden = hidden === true;
+  const payerModelEnabled = readPayerModelFlag(flagRes.data, flagRes.error);
 
-  type PayRow = { id: string; method: string | null; paypal_capture_id?: string | null; created_at?: string | null };
+  type PayRow = {
+    id: string;
+    method: string | null;
+    paypal_capture_id?: string | null;
+    created_at?: string | null;
+    payer?: Payer | null;
+  };
   let payment: PayRow | null = null;
+  const paySelect = payerModelEnabled
+    ? "id, method, paypal_capture_id, created_at, payer"
+    : "id, method, paypal_capture_id, created_at";
   if (paymentId) {
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from("payments")
-      .select("id, method, paypal_capture_id, created_at")
+      .select(paySelect)
       .eq("id", paymentId)
       .eq("event_id", eventId)
       .maybeSingle();
-    payment = data;
+    if (error && /payer/i.test(error.message ?? "")) {
+      const legacy = await supabase
+        .from("payments")
+        .select("id, method, paypal_capture_id, created_at")
+        .eq("id", paymentId)
+        .eq("event_id", eventId)
+        .maybeSingle();
+      payment = legacy.data;
+    } else {
+      payment = data as PayRow | null;
+    }
   }
   if (!payment) {
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from("payments")
-      .select("id, method, paypal_capture_id, created_at")
+      .select(paySelect)
       .eq("event_id", eventId)
       .eq("status", "approved")
       .is("deleted_at", null)
       .order("created_at", { ascending: false })
       .limit(1)
       .maybeSingle();
-    payment = data;
+    if (error && /payer/i.test(error.message ?? "")) {
+      const legacy = await supabase
+        .from("payments")
+        .select("id, method, paypal_capture_id, created_at")
+        .eq("event_id", eventId)
+        .eq("status", "approved")
+        .is("deleted_at", null)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      payment = legacy.data;
+    } else {
+      payment = data as PayRow | null;
+    }
   }
 
   let paypalThankYouLogged = false;
@@ -359,7 +399,7 @@ async function loadOnPaymentSkipContext(
     }
   }
 
-  return { financialsHidden, payment, paypalThankYouLogged };
+  return { financialsHidden, payerModelEnabled, payment, paypalThankYouLogged };
 }
 
 /** POST a useful event snapshot to a Zapier hook (powers Vibo, Drive, etc.). */

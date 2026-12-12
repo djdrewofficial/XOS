@@ -25,6 +25,10 @@ import type {
   WorkflowRow,
 } from "@/lib/workflows/types";
 import { attentionChipsForEvents, eventNeedsAttention, type AttentionChip, type ListAttentionFacts } from "./attention";
+import { readPayerModelFlag } from "@/lib/payer/flag";
+import { splitEventMoney } from "@/lib/payer/eventMoney";
+import { buildResolveContext, loadPayerRuleBook, type PayerRuleBook } from "@/lib/payer/loadContext";
+import type { Payer, PayerSource } from "@/lib/payer/types";
 import { listMoneyColumn, type ListMoneyInput } from "./money";
 import {
   eventListQueryString,
@@ -118,6 +122,13 @@ type LightEvent = {
   workflow_id: string | null;
   workflow_override: boolean | null;
   hide_financials: boolean | null;
+  package_payer: Payer | null;
+  package_payer_source: PayerSource | null;
+  package_billing_partner_id: string | null;
+  fees_payer: Payer | null;
+  fees_payer_source: PayerSource | null;
+  fees_billing_partner_id: string | null;
+  payer_mode: string | null;
   package_price_override: number | null;
   package_price_locked: number | null;
   overtime_fee: number | null;
@@ -139,7 +150,7 @@ type LightEvent = {
   event_type: { name: string; hide_financials: boolean | null } | null;
 };
 
-const EVENT_SELECT = [
+const EVENT_SELECT_BASE = [
   "id, event_number, name, event_date, booked_date, quote_sent_date, contract_sent_date, contract_signed_date,",
   "status_id, venue_id, event_type_id, package_id, inquiry_source_id, journey_type_id, workflow_id, workflow_override,",
   "hide_financials, client_id,",
@@ -150,6 +161,14 @@ const EVENT_SELECT = [
   "venue:venues(name, setup_fee),",
   "event_type:event_types(name, hide_financials)",
 ].join(" ");
+
+/** Includes payer columns from migration 00261 — only when payer_model_enabled. */
+const EVENT_SELECT_PAYER = EVENT_SELECT_BASE.replace(
+  "hide_financials, client_id,",
+  "hide_financials, package_payer, package_payer_source, package_billing_partner_id, fees_payer, fees_payer_source, fees_billing_partner_id, payer_mode, client_id,",
+);
+
+const EVENT_SELECT = EVENT_SELECT_BASE;
 
 function normalizeEvent(raw: Record<string, unknown>): LightEvent {
   const s = (k: string) => (raw[k] as string | null | undefined) ?? null;
@@ -172,6 +191,13 @@ function normalizeEvent(raw: Record<string, unknown>): LightEvent {
     workflow_id: s("workflow_id"),
     workflow_override: (raw.workflow_override as boolean | null | undefined) ?? null,
     hide_financials: (raw.hide_financials as boolean | null | undefined) ?? null,
+    package_payer: (raw.package_payer as Payer | null | undefined) ?? null,
+    package_payer_source: (raw.package_payer_source as PayerSource | null | undefined) ?? null,
+    package_billing_partner_id: s("package_billing_partner_id"),
+    fees_payer: (raw.fees_payer as Payer | null | undefined) ?? null,
+    fees_payer_source: (raw.fees_payer_source as PayerSource | null | undefined) ?? null,
+    fees_billing_partner_id: s("fees_billing_partner_id"),
+    payer_mode: s("payer_mode"),
     package_price_override: n("package_price_override"),
     package_price_locked: n("package_price_locked"),
     overtime_fee: n("overtime_fee"),
@@ -241,11 +267,34 @@ type RelatedBundles = {
   staffFactsByEvent: Map<string, StaffFact[]>;
   paidByEvent: Map<string, number>;
   addonTotalByEvent: Map<string, number>;
+  /** Per-event add-on lines with stored payer + catalog category (Phase 5). */
+  addonLinesByEvent: Map<string, AddonPayerLine[]>;
+  /** Approved payments with method + stored payer (Phase 5). */
+  paymentLinesByEvent: Map<string, PaymentPayerLine[]>;
+  /** Payer rules + partners; null when payer_model_enabled is off. */
+  payerRuleBook: PayerRuleBook | null;
   rosDone: Set<string>;
   statusesByEventId: Map<string, EventStepStatusRow[]>;
+  payerModelEnabled: boolean;
 };
 
-async function loadRelatedBundles(supabase: Sb, eventIds: string[], workflowsEnabled: boolean): Promise<RelatedBundles> {
+type AddonPayerLine = {
+  id: string;
+  addonId: string | null;
+  categoryId: string | null;
+  amount: number;
+  payer: Payer | null;
+  payerSource: PayerSource | null;
+  billingPartnerId: string | null;
+};
+type PaymentPayerLine = { id: string; amount: number; method: string | null; payer: Payer | null; billingPartnerId: string | null };
+
+async function loadRelatedBundles(
+  supabase: Sb,
+  eventIds: string[],
+  workflowsEnabled: boolean,
+  payerModelEnabled = false,
+): Promise<RelatedBundles> {
   type StaffRow = {
     event_id: string;
     employee_id: string | null;
@@ -256,9 +305,28 @@ async function loadRelatedBundles(supabase: Sb, eventIds: string[], workflowsEna
     timesheet_status: string | null;
     employee: unknown;
   };
-  type AddonRow = { event_id: string; quantity: number | null; price_override: number | null; price_locked: number | null; addon: unknown };
+  type AddonRow = {
+    id: string;
+    event_id: string;
+    addon_id?: string | null;
+    quantity: number | null;
+    price_override: number | null;
+    price_locked: number | null;
+    payer?: Payer | null;
+    payer_source?: PayerSource | null;
+    billing_partner_id?: string | null;
+    addon: unknown;
+  };
+  type PayRow = {
+    id: string;
+    event_id: string | null;
+    amount: number;
+    method?: string | null;
+    payer?: Payer | null;
+    billing_partner_id?: string | null;
+  };
 
-  const [staffRows, payRows, addonRows, rosRows, stepRows] = await Promise.all([
+  const [staffRows, payRows, addonRows, rosRows, stepRows, payerRuleBook] = await Promise.all([
     fetchByEventIds<StaffRow>(
       eventIds,
       (chunk) =>
@@ -271,16 +339,16 @@ async function loadRelatedBundles(supabase: Sb, eventIds: string[], workflowsEna
           .order("id") as unknown as RangeQuery<StaffRow>,
       "crew",
     ),
-    fetchByEventIds<{ event_id: string | null; amount: number }>(
+    fetchByEventIds<PayRow>(
       eventIds,
       (chunk) =>
         supabase
           .from("payments")
-          .select("id, event_id, amount")
+          .select(payerModelEnabled ? "id, event_id, amount, method, payer, billing_partner_id" : "id, event_id, amount, method")
           .eq("status", "approved")
           .is("deleted_at", null)
           .in("event_id", chunk)
-          .order("id") as unknown as RangeQuery<{ event_id: string | null; amount: number }>,
+          .order("id") as unknown as RangeQuery<PayRow>,
       "payments",
     ),
     fetchByEventIds<AddonRow>(
@@ -288,7 +356,11 @@ async function loadRelatedBundles(supabase: Sb, eventIds: string[], workflowsEna
       (chunk) =>
         supabase
           .from("event_addons")
-          .select("id, event_id, quantity, price_override, price_locked, addon:addons(default_price)")
+          .select(
+            payerModelEnabled
+              ? "id, event_id, addon_id, quantity, price_override, price_locked, payer, payer_source, billing_partner_id, addon:addons(default_price, category_id)"
+              : "id, event_id, quantity, price_override, price_locked, addon:addons(default_price)",
+          )
           .in("event_id", chunk)
           .order("id") as unknown as RangeQuery<AddonRow>,
       "add-ons",
@@ -317,6 +389,7 @@ async function loadRelatedBundles(supabase: Sb, eventIds: string[], workflowsEna
           "workflow steps",
         ).catch(() => [] as EventStepStatusRow[])
       : Promise.resolve([] as EventStepStatusRow[]),
+    payerModelEnabled ? loadPayerRuleBook(supabase) : Promise.resolve(null),
   ]);
 
   const staffByEvent = new Map<string, EventListCrewMember[]>();
@@ -348,16 +421,38 @@ async function loadRelatedBundles(supabase: Sb, eventIds: string[], workflowsEna
   }
 
   const paidByEvent = new Map<string, number>();
+  const paymentLinesByEvent = new Map<string, PaymentPayerLine[]>();
   for (const p of payRows) {
     if (!p.event_id) continue;
     paidByEvent.set(p.event_id, (paidByEvent.get(p.event_id) ?? 0) + Number(p.amount));
+    const list = paymentLinesByEvent.get(p.event_id) ?? [];
+    list.push({
+      id: p.id,
+      amount: Number(p.amount),
+      method: p.method ?? null,
+      payer: p.payer ?? null,
+      billingPartnerId: p.billing_partner_id ?? null,
+    });
+    paymentLinesByEvent.set(p.event_id, list);
   }
 
   const addonTotalByEvent = new Map<string, number>();
+  const addonLinesByEvent = new Map<string, AddonPayerLine[]>();
   for (const a of addonRows) {
-    const ad = unwrapOne<{ default_price?: number }>(a.addon);
+    const ad = unwrapOne<{ default_price?: number; category_id?: string | null }>(a.addon);
     const line = (a.quantity ?? 1) * Number(a.price_override ?? a.price_locked ?? ad?.default_price ?? 0);
     addonTotalByEvent.set(a.event_id, (addonTotalByEvent.get(a.event_id) ?? 0) + line);
+    const list = addonLinesByEvent.get(a.event_id) ?? [];
+    list.push({
+      id: a.id,
+      addonId: a.addon_id ?? null,
+      categoryId: ad?.category_id ?? null,
+      amount: line,
+      payer: a.payer ?? null,
+      payerSource: a.payer_source ?? null,
+      billingPartnerId: a.billing_partner_id ?? null,
+    });
+    addonLinesByEvent.set(a.event_id, list);
   }
 
   const statusesByEventId = new Map<string, EventStepStatusRow[]>();
@@ -372,8 +467,12 @@ async function loadRelatedBundles(supabase: Sb, eventIds: string[], workflowsEna
     staffFactsByEvent,
     paidByEvent,
     addonTotalByEvent,
+    addonLinesByEvent,
+    paymentLinesByEvent,
     rosDone: new Set(rosRows.map((r) => r.event_id)),
     statusesByEventId,
+    payerModelEnabled,
+    payerRuleBook,
   };
 }
 
@@ -457,13 +556,72 @@ function eventTotal(event: LightEvent, addonTotal: number): number {
 }
 
 function moneyInputFor(event: LightEvent, related: RelatedBundles): ListMoneyInput {
-  return {
-    paid: related.paidByEvent.get(event.id) ?? 0,
-    total: eventTotal(event, related.addonTotalByEvent.get(event.id) ?? 0),
+  const paid = related.paidByEvent.get(event.id) ?? 0;
+  const total = eventTotal(event, related.addonTotalByEvent.get(event.id) ?? 0);
+  const base: ListMoneyInput = {
+    paid,
+    total,
     hide_financials: event.hide_financials,
     package: event.package,
     status: event.status,
     event_type: event.event_type,
+  };
+  if (!related.payerModelEnabled || !related.payerRuleBook) return base;
+
+  const addonLines = related.addonLinesByEvent.get(event.id) ?? [];
+  const addonCategories: Record<string, string | null> = {};
+  for (const a of addonLines) if (a.addonId) addonCategories[a.addonId] = a.categoryId;
+  const ctx = buildResolveContext(event, related.payerRuleBook, {
+    packageCategoryId: event.package?.category_id ?? null,
+    addonCategories,
+  });
+  const split = splitEventMoney({
+    ctx,
+    lines: [
+      {
+        key: "package",
+        kind: "package",
+        itemId: event.package_id,
+        amount: Number(event.package_price_override ?? event.package_price_locked ?? event.package?.default_price ?? 0),
+        storedPayer: event.package_payer,
+        payerSource: event.package_payer_source,
+        billingPartnerId: event.package_billing_partner_id,
+      },
+      {
+        key: "fees",
+        kind: "fees",
+        itemId: null,
+        amount: Number(event.overtime_fee ?? 0) + Number(event.travel_fee ?? 0) + Number(event.venue?.setup_fee ?? 0),
+        storedPayer: event.fees_payer,
+        payerSource: event.fees_payer_source,
+        billingPartnerId: event.fees_billing_partner_id,
+      },
+      ...addonLines.map((a) => ({
+        key: `addon:${a.id}`,
+        kind: "addon" as const,
+        itemId: a.addonId,
+        amount: a.amount,
+        storedPayer: a.payer,
+        payerSource: a.payerSource,
+        billingPartnerId: a.billingPartnerId,
+      })),
+    ],
+    discountAmount: Number(event.discount1_amount ?? 0) + Number(event.discount2_amount ?? 0),
+    payments: (related.paymentLinesByEvent.get(event.id) ?? []).map((p) => ({
+      key: p.id,
+      amount: p.amount,
+      status: "approved",
+      storedPayer: p.payer,
+      method: p.method,
+      billingPartnerId: p.billingPartnerId,
+    })),
+  });
+  return {
+    ...base,
+    payerModelEnabled: true,
+    clientPaid: split.clientPaid,
+    clientTotal: split.clientCharges,
+    clientBalance: split.clientBalance,
   };
 }
 
@@ -661,17 +819,27 @@ export async function loadEventListV2(args: {
 }): Promise<EventListPageData> {
   const { supabase } = args;
 
-  const settingsRes = await supabase
+  let settingsRes = await supabase
     .from("company_settings")
-    .select("timezone, workflows_enabled")
+    .select("timezone, workflows_enabled, payer_model_enabled")
     .eq("id", true)
     .maybeSingle();
+  if (settingsRes.error && /payer_model_enabled/i.test(settingsRes.error.message ?? "")) {
+    settingsRes = await supabase
+      .from("company_settings")
+      .select("timezone, workflows_enabled")
+      .eq("id", true)
+      .maybeSingle();
+  }
   const settings = (settingsRes.error ? null : settingsRes.data) as {
     timezone?: string | null;
     workflows_enabled?: boolean | null;
+    payer_model_enabled?: boolean | null;
   } | null;
   const timeZone = settings?.timezone || DEFAULT_COMPANY_TZ;
   const todayYmd = todayYmdInTz(timeZone);
+  const payerModelEnabled = readPayerModelFlag(settings, settingsRes.error);
+  const eventSelect = payerModelEnabled ? EVENT_SELECT_PAYER : EVENT_SELECT;
 
   let query = parseEventListSearchParams(args.searchParams);
 
@@ -700,7 +868,7 @@ export async function loadEventListV2(args: {
 
   // --- Upcoming set: every upcoming event, unfiltered, so all chip counts come from one load.
   const upcomingRaw = await fetchAllPages<Record<string, unknown>>(() => {
-    const b = eventsBuilder(supabase, EVENT_SELECT).gte("event_date", todayYmd);
+    const b = eventsBuilder(supabase, eventSelect).gte("event_date", todayYmd);
     return (query.showArchived ? b.not("archived_at", "is", null) : b.is("archived_at", null))
       .order("event_date")
       .order("id") as unknown as RangeQuery<Record<string, unknown>>;
@@ -710,6 +878,7 @@ export async function loadEventListV2(args: {
     supabase,
     upcoming.map((e) => e.id),
     !!catalog,
+    payerModelEnabled,
   );
   const upcomingChips = computeAttention(upcoming, upcomingRelated, catalog, todayYmd);
 
@@ -797,7 +966,7 @@ export async function loadEventListV2(args: {
     const start = (query.page - 1) * query.pageSize;
     const searchIds = await searchIdsFor(query.q);
     let b = applySqlFilters(
-      eventsBuilder(supabase, selectWithCrew(EVENT_SELECT, query)),
+      eventsBuilder(supabase, selectWithCrew(eventSelect, query)),
       view,
       query,
       { todayYmd, leadStatusIds: filterOptions.leadStatusIds, searchIds },
@@ -812,6 +981,7 @@ export async function loadEventListV2(args: {
       supabase,
       pageEvents.map((e) => e.id),
       !!catalog,
+      payerModelEnabled,
     );
     const chips = computeAttention(pageEvents, related, catalog, todayYmd);
     rows = pageEvents.map((e) => toListRow(e, related, chips.get(e.id) ?? [], todayYmd));

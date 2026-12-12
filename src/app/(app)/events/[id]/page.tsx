@@ -127,6 +127,9 @@ import { visibleInviteStatus } from "@/lib/eventAccess";
 import { isMissingRelation, loadJoinLinks } from "@/lib/eventAccessServer";
 import { loadWorkflowBundleForEvent } from "@/lib/workflows/loadForEvent";
 import { stageTrackerStates, todayYmdInTz } from "@/lib/workflows";
+import { loadEventPayerMoney } from "@/lib/payer/eventMoneyServer";
+import { partnerForVenue } from "@/lib/payer/resolve";
+import PayerBalanceStrip, { PayerTag } from "@/components/payer/PayerBalanceStrip";
 import FieldStaffEventPage from "./FieldStaffEventPage";
 
 export const dynamic = "force-dynamic";
@@ -1648,6 +1651,16 @@ export default async function EventDetailPage({
   const pkgPrice = event.package_price_override ?? event.package_price_locked ?? event.package?.default_price ?? 0;
   const pkgLiveOvertimeHourly = Number(event.package?.overtime_hourly ?? 0);
   const eventOvertimeHourly = (event as { overtime_hourly?: number | null }).overtime_hourly ?? null;
+
+  // Who pays (Phase 5). Null when payer_model_enabled is off — one settings read, nothing else.
+  const payerMoney = await loadEventPayerMoney(supabase, id).catch((e) => {
+    console.error("payer model money split failed", e);
+    return null;
+  });
+  const payerModelEnabled = payerMoney !== null;
+  const billingPartnerForForm = payerMoney ? partnerForVenue(payerMoney.ctx.partners, event.venue_id ?? null) : null;
+  const addonPayerById = new Map((payerMoney?.addons ?? []).map((a) => [a.id, a.payer]));
+
   // description + overtime pinned to the version the event was sold with (falls back to live package)
   let pkgDescription = (event.package as unknown as { description?: string | null } | null)?.description;
   let pkgVersionOvertimeHourly: number | null = null;
@@ -1837,7 +1850,10 @@ export default async function EventDetailPage({
           <div className="divide-y divide-white/[0.05]">
             {event.package && (
               <div className={feeRow}>
-                <span className="text-zinc-600 dark:text-zinc-400">{event.package.name}</span>
+                <span className="text-zinc-600 dark:text-zinc-400">
+                  {event.package.name}
+                  {payerMoney && <PayerTag payer={payerMoney.packagePayer} />}
+                </span>
                 <span>{money(pkgPrice)}</span>
               </div>
             )}
@@ -1845,6 +1861,7 @@ export default async function EventDetailPage({
               <div key={ea.id} className={feeRow}>
                 <span className="text-zinc-600 dark:text-zinc-400">
                   {ea.addon?.name} ({ea.quantity} @ {money(ea.price_override ?? ea.price_locked ?? ea.addon?.default_price ?? 0)})
+                  {payerMoney && <PayerTag payer={addonPayerById.get(ea.id) ?? "client"} />}
                 </span>
                 <span>{money(addonLine(ea))}</span>
               </div>
@@ -1910,6 +1927,13 @@ export default async function EventDetailPage({
             <span className="font-bold text-amber-800 dark:text-amber-200">BALANCE DUE</span>
             <span className="font-black text-amber-900 dark:text-amber-100">{money(balance)}</span>
           </div>
+          {payerMoney && (
+            <PayerBalanceStrip
+              clientBalance={payerMoney.split.clientBalance}
+              venueBalance={payerMoney.split.venueBalance}
+              venueLabel={billingPartnerForForm?.name ?? "Venue"}
+            />
+          )}
           </InlineEditCard>
         </div>
       </div>
@@ -2059,6 +2083,17 @@ export default async function EventDetailPage({
                 <option key={r} value={r}>{r}</option>
               ))}
             </select>
+            {payerModelEnabled && billingPartnerForForm && (
+              <div>
+                <label className="label-xs">Received from</label>
+                <select name="payer" defaultValue="" className="input w-44">
+                  <option value="">Auto (by method)</option>
+                  <option value="client">Client</option>
+                  <option value="venue">{billingPartnerForForm.name}</option>
+                </select>
+                <input type="hidden" name="billing_partner_id" value={billingPartnerForForm.id} />
+              </div>
+            )}
             <input type="date" name="paid_at" className="input w-40" />
             <SaveButton className="btn-ghost px-4 py-2 text-xs" savedLabel="Added">Add Payment</SaveButton>
           </form>

@@ -1,10 +1,9 @@
 /**
- * Events list Money column (Phase 4).
+ * Events list Money column.
  *
- * Isolated so Phase 5 (Who pays) can replace the venue-vs-client decision
- * without rewriting the list UI. Today we mirror event_financials_hidden:
- * venue-paid rows show "$X of $Y" neutrally and are never flagged overdue;
- * client-paid rows show "Paid in full" or an amber balance.
+ * Phase 5 (Who pays): when payer_model_enabled is on, the cell uses the
+ * client balance only — venue receivables never show as overdue. When the
+ * flag is off, behavior matches today's event_financials_hidden.
  */
 import { eventFinancialsHidden } from "@/lib/signingRequirements";
 
@@ -14,7 +13,7 @@ export type ListMoneyDisplay = {
   kind: ListMoneyKind;
   /** Human label for the cell. */
   label: string;
-  /** Amber emphasis for client balance due. Always false for venue-paid. */
+  /** Amber emphasis for client balance due. Always false for venue-side money. */
   emphasize: boolean;
   paid: number;
   total: number;
@@ -42,17 +41,48 @@ export type ListMoneyInput = {
   package?: { hide_financials?: boolean | null } | null;
   status?: { hide_financials?: boolean | null } | null;
   event_type?: { hide_financials?: boolean | null } | null;
+  /**
+   * When company_settings.payer_model_enabled is on, pass the couple's
+   * charges / paid / balance. Venue amounts must not be included.
+   */
+  payerModelEnabled?: boolean;
+  clientPaid?: number;
+  clientTotal?: number;
+  clientBalance?: number;
 };
 
-/** Pure formatter for the list Money column. Phase 5 can swap this body. */
+/** Pure formatter for the list Money column. */
 export function listMoneyColumn(input: ListMoneyInput): ListMoneyDisplay {
-  const paid = round2(Number(input.paid) || 0);
-  const total = round2(Number(input.total) || 0);
-  const balance = round2(total - paid);
-
   if (input.moneyFree) {
     return { kind: "hidden", label: "", emphasize: false, paid: 0, total: 0, balance: 0 };
   }
+
+  if (input.payerModelEnabled) {
+    const paid = round2(Number(input.clientPaid ?? input.paid) || 0);
+    const total = round2(Number(input.clientTotal ?? input.total) || 0);
+    const balance = round2(
+      input.clientBalance != null ? Number(input.clientBalance) : total - paid,
+    );
+
+    if (total <= 0.009 && paid <= 0.009) {
+      return { kind: "empty", label: "$0", emphasize: false, paid, total, balance };
+    }
+    if (balance <= 0.009) {
+      return { kind: "client_paid", label: "Paid in full", emphasize: false, paid, total, balance: 0 };
+    }
+    return {
+      kind: "client_paid",
+      label: moneyShort(balance),
+      emphasize: true,
+      paid,
+      total,
+      balance,
+    };
+  }
+
+  const paid = round2(Number(input.paid) || 0);
+  const total = round2(Number(input.total) || 0);
+  const balance = round2(total - paid);
 
   const venuePaid = eventFinancialsHidden({
     hide_financials: input.hide_financials,
@@ -97,7 +127,7 @@ export function listMoneyColumn(input: ListMoneyInput): ListMoneyDisplay {
   };
 }
 
-/** True when a client-paid event still owes money (Balance due view). Venue-paid never. */
+/** True when a client-paid event still owes money (Balance due view). Venue never. */
 export function hasClientBalanceDue(input: ListMoneyInput): boolean {
   if (input.moneyFree) return false;
   const display = listMoneyColumn(input);

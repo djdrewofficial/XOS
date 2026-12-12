@@ -11,7 +11,7 @@ import { archiveEventRecord, assertEventDeletable, unarchiveEventRecord } from "
 import { syncStaffToHighLevel, processSmsOutbox } from "@/lib/highlevel";
 import { processOutbox } from "@/lib/mailgun";
 import { applyPackageSelection, assignAddonEquipment } from "@/lib/packageSelection";
-import { parseSchedulePlan, recordPayment, confirmPaymentRecord, restorePaymentRecord, saveRemainingScheduleRows, softRemovePayment, updatePaymentRecord, addScheduledPaymentPlan } from "@/lib/paymentOps";
+import { decidePaymentPayer, parseSchedulePlan, recordPayment, confirmPaymentRecord, restorePaymentRecord, saveRemainingScheduleRows, softRemovePayment, updatePaymentRecord, addScheduledPaymentPlan } from "@/lib/paymentOps";
 import { AccessError, peekJoinLinks } from "@/lib/eventAccessServer";
 import { loadEventPlanning } from "@/lib/planning";
 import { assignAddonSections } from "@/lib/planning";
@@ -25,6 +25,7 @@ import { SCHEDULE_TEMPLATE_COLUMNS, mapTemplate, targetDateFor, templateMatchesE
 import { previewDocumentSend, sendDocumentForSignature, type DocumentSendRecipientInput } from "@/lib/sendForSignature";
 import type { HelperRecipientConfig, RecipientMode } from "@/lib/helperRecipients";
 import { isPhoneOptedOut } from "@/lib/smsOptOut";
+import { parsePayerArg } from "@/lib/payer/mcpPayer";
 import { assertSmsBody } from "../smsPolicy";
 import { buildOutstanding } from "@/lib/reports/build";
 import { canonicalJson, sha256 } from "../crypto";
@@ -35,6 +36,7 @@ import { createVendor, listVendors } from "../vendorOps";
 import { McpScopeError, type ToolContext } from "../types";
 import type { LiveTool } from "../protocol";
 import type { JsonSchema } from "../validate";
+import { payerTools } from "./payerTools";
 
 const UUID: JsonSchema = { type: "string", format: "uuid" };
 
@@ -738,7 +740,7 @@ export const officeTools: LiveTool[] = [
   },
   {
     name: "events_add_addon",
-    description: "Add a catalog add-on to an event and pull its default equipment and planner sections, the same way the event page does.",
+    description: "Add a catalog add-on to an event and pull its default equipment and planner sections, the same way the event page does. When Who pays is on, the line is tagged by the payer rules; use events_set_line_payer to bill it differently.",
     scopes: ["write.events"],
     confirm: false,
     inputSchema: obj({ event_id: UUID, addon_id: UUID, quantity: { type: "integer", minimum: 1 }, price_override: { type: "number", minimum: 0 } }, ["event_id", "addon_id"]),
@@ -772,7 +774,7 @@ export const officeTools: LiveTool[] = [
   },
   {
     name: "events_update_financials",
-    description: "Update package, deposit, fees, discounts, and overtime_hourly. Pass overtime_hourly as a number to set a per-event override, or null to clear it (fall back to the pinned package version, then live package). Discounts are clamped so the investment cannot go negative. Changing the package applies its date price and defaults. Returns effective_overtime_hourly.",
+    description: "Update package, deposit, fees, discounts, and overtime_hourly. Pass overtime_hourly as a number to set a per-event override, or null to clear it (fall back to the pinned package version, then live package). Discounts are clamped so the investment cannot go negative. Changing the package applies its date price and defaults. Returns effective_overtime_hourly. To change who pays the package or fees, use events_set_line_payer.",
     scopes: ["write.events", "money"],
     confirm: true,
     inputSchema: obj({
@@ -1430,7 +1432,7 @@ export const officeTools: LiveTool[] = [
   },
   {
     name: "payments_add",
-    description: "Record a received payment and run payment-received automations (the Financials tab path). Card captures are not created here.",
+    description: "Record a received payment and run payment-received automations (the Financials tab path). Card captures are not created here. When Who pays is on, optional payer (client|venue) says who paid; when omitted a Check on an event with venue-paid charges is the venue's, anything else the client's. The preview shows the decision.",
     scopes: ["money"],
     confirm: true,
     inputSchema: obj({
@@ -1440,6 +1442,7 @@ export const officeTools: LiveTool[] = [
       reason: { type: "string" },
       paid_at: { type: "string" },
       notes: { type: "string" },
+      payer: { type: "string", enum: ["client", "venue"] },
     }, ["event_id", "amount"]),
     async authorize(args, ctx) {
       assertEffectScopes(ctx.token.scopes, await collectAutomationEffects(adminOf(ctx), s(args, "event_id")!, "payment_received"));
@@ -1449,7 +1452,17 @@ export const officeTools: LiveTool[] = [
     },
     async preview(args, ctx) {
       const effects = await collectAutomationEffects(adminOf(ctx), s(args, "event_id")!, "payment_received");
-      return { will_record: args.amount, method: s(args, "method") ?? "other", effects };
+      const payerDecision = await decidePaymentPayer(adminOf(ctx), {
+        eventId: s(args, "event_id")!,
+        method: s(args, "method") ?? "other",
+        payer: parsePayerArg(args.payer),
+      });
+      return {
+        will_record: args.amount,
+        method: s(args, "method") ?? "other",
+        ...(payerDecision ? { payer: payerDecision.payer, payer_override: payerDecision.payer_source === "override" } : {}),
+        effects,
+      };
     },
     async execute(args, ctx) {
       await recordPayment(adminOf(ctx), {
@@ -1459,6 +1472,7 @@ export const officeTools: LiveTool[] = [
         reason: s(args, "reason"),
         paidAt: s(args, "paid_at"),
         notes: s(args, "notes"),
+        payer: parsePayerArg(args.payer),
       }, { drain: "event" });
       return { ok: true };
     },
@@ -2446,6 +2460,7 @@ export const officeTools: LiveTool[] = [
       return { company: row };
     },
   },
+  ...payerTools,
 ];
 
 const READ_ONLY_TOOLS = new Set([
@@ -2480,6 +2495,8 @@ const READ_ONLY_TOOLS = new Set([
   "inbox_list",
   "inbox_get",
   "settings_overview",
+  "billing_partners_list",
+  "venue_receivables_list",
 ]);
 
 for (const tool of officeTools) {
