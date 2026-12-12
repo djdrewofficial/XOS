@@ -21,8 +21,9 @@ export default function EventsListFilters({
   const router = useRouter();
   const [pending, startTransition] = useTransition();
 
+  // Editing filters on a saved view starts an ad-hoc view from its filters.
   function navigate(patch: Partial<EventListQuery>) {
-    const next = { ...query, ...patch, page: 1 };
+    const next = { ...query, ...patch, savedViewId: null, page: 1 };
     startTransition(() => {
       router.push(`/events${eventListQueryString(next)}`);
     });

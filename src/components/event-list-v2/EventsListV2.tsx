@@ -5,6 +5,7 @@ import { eventListQueryString } from "@/lib/eventListV2/params";
 import EventsListFilters from "./EventsListFilters";
 import EventsListTable from "./EventsListTable";
 import SaveViewButton from "./SaveViewButton";
+import { deleteEventListView } from "@/app/(app)/events/listActions";
 
 export default function EventsListV2({ data }: { data: EventListPageData }) {
   const { query, rows, totalMatched, viewCounts, moneyFree } = data;
@@ -36,34 +37,53 @@ export default function EventsListV2({ data }: { data: EventListPageData }) {
         </div>
       </div>
 
-      {/* View chips */}
-      <div className="flex flex-wrap items-center gap-2">
+      {/* View chips: one scrolling strip on phones, wrapping on md+ */}
+      <div className="-mx-4 flex items-center gap-2 overflow-x-auto px-4 pb-1 md:mx-0 md:flex-wrap md:overflow-visible md:px-0 md:pb-0">
         {viewCounts.map((v) => {
           const active = v.active;
           return (
-            <Link
-              key={v.id}
-              href={v.href}
-              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition ${
-                active
-                  ? "bg-brand text-white shadow-sm"
-                  : "bg-zinc-100 text-zinc-700 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
-              }`}
-            >
-              {v.id === "needs_attention" && (
-                <span aria-hidden className={active ? "text-amber-200" : "text-amber-600"}>
-                  ▲
-                </span>
+            <span key={v.id} className="inline-flex shrink-0 items-center">
+              <Link
+                href={v.href}
+                title={v.isShared ? "Shared view" : undefined}
+                className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-semibold transition ${
+                  active
+                    ? "bg-brand text-white shadow-sm"
+                    : "bg-zinc-100 text-zinc-700 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                } ${v.isOwn ? "rounded-r-none pr-2" : ""}`}
+              >
+                {v.id === "needs_attention" && (
+                  <span aria-hidden className={active ? "text-amber-200" : "text-amber-600"}>
+                    ▲
+                  </span>
+                )}
+                {v.label}
+                {v.count != null && (
+                  <span className={active ? "text-white/80" : "text-zinc-500"}>({v.count})</span>
+                )}
+              </Link>
+              {v.isOwn && (
+                <form action={deleteEventListView}>
+                  <input type="hidden" name="id" value={v.id.replace(/^saved:/, "")} />
+                  <button
+                    type="submit"
+                    aria-label={`Delete view ${v.label}`}
+                    title="Delete this view"
+                    className={`rounded-r-full py-1.5 pl-1 pr-2.5 text-xs font-semibold ${
+                      active
+                        ? "bg-brand text-white/80 hover:text-white"
+                        : "bg-zinc-100 text-zinc-400 hover:bg-zinc-200 hover:text-red-600 dark:bg-zinc-800 dark:hover:bg-zinc-700"
+                    }`}
+                  >
+                    ×
+                  </button>
+                </form>
               )}
-              {v.label}
-              {v.count != null && (
-                <span className={active ? "text-white/80" : "text-zinc-500"}>({v.count})</span>
-              )}
-            </Link>
+            </span>
           );
         })}
-        {!moneyFree && <SaveViewButton query={query} canShare={data.canShareViews} />}
       </div>
+      {!moneyFree && <SaveViewButton query={query} canShare={data.canShareViews} />}
 
       <EventsListFilters
         query={query}
@@ -74,7 +94,14 @@ export default function EventsListV2({ data }: { data: EventListPageData }) {
       />
 
       <div className="flex items-center justify-between text-xs text-zinc-500">
-        <span>Sorted by {query.sort === "name" ? "name" : "date"}</span>
+        <span>
+          Sorted by{" "}
+          {query.sort === "name"
+            ? "name"
+            : query.sort === "date_desc" || query.view === "past"
+              ? "date, newest first"
+              : "date"}
+        </span>
         <span>
           Showing {showingFrom}–{showingTo} of {totalMatched}
         </span>

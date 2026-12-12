@@ -7,7 +7,7 @@ import type { BuiltinViewId } from "@/lib/eventListV2/views";
 function StatusPill({ row }: { row: EventListRow }) {
   if (!row.statusName) {
     return (
-      <span className="inline-flex rounded-full bg-red-50 px-2 py-0.5 text-xs font-semibold text-red-700 dark:bg-red-950/40 dark:text-red-300">
+      <span className="inline-flex shrink-0 whitespace-nowrap rounded-full bg-red-50 px-2 py-0.5 text-xs font-semibold text-red-700 dark:bg-red-950/40 dark:text-red-300">
         No status
       </span>
     );

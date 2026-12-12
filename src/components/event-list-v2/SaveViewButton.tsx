@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import SaveButton from "@/components/SaveButton";
 import { saveEventListView } from "@/app/(app)/events/listActions";
 import { eventListQueryString, type EventListQuery } from "@/lib/eventListV2/params";
 
@@ -39,7 +40,7 @@ export default function SaveViewButton({
         }
       }}
     >
-      <input type="hidden" name="query" value={eventListQueryString(query)} />
+      <input type="hidden" name="query" value={eventListQueryString({ ...query, savedViewId: null })} />
       <input
         name="name"
         required
@@ -54,9 +55,7 @@ export default function SaveViewButton({
           Share with everyone
         </label>
       )}
-      <button type="submit" className="btn-primary px-3 py-1.5 text-xs">
-        Save
-      </button>
+      <SaveButton className="btn-primary px-3 py-1.5 text-xs">Save</SaveButton>
       <button type="button" className="text-xs text-zinc-500 hover:underline" onClick={() => setOpen(false)}>
         Cancel
       </button>
