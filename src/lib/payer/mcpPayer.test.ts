@@ -1,197 +1,105 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
-import {
-  addonLinePayload,
-  buildPurchaseOrderPayload,
-  gateMcpPayerOverride,
-  ignorePayerArgsWhenFlagOff,
-  parsePayerArg,
-} from "./mcpPayer";
-import type { BalanceByPayer } from "./types";
+import { fileURLToPath } from "node:url";
+import { overrideLogAction, parsePayerArg, resolvePurchaseOrderLines } from "./mcpPayer.ts";
+import type { ResolveContext } from "./types.ts";
 
-describe("gateMcpPayerOverride", () => {
-  it("flag-off ignores payer (no apply, no error)", () => {
-    const g = gateMcpPayerOverride({
-      enabled: false,
-      requested: "client",
-      rulePayer: "venue",
-      reason: null,
-      confirm: false,
-    });
-    assert.equal(g.apply, false);
-    assert.equal(g.error, null);
-    assert.equal(g.isOverride, false);
-  });
+const root = join(dirname(fileURLToPath(import.meta.url)), "../../..");
+const office = readFileSync(join(root, "src/lib/mcp/tools/office.ts"), "utf8");
+const payerTools = readFileSync(join(root, "src/lib/mcp/tools/payerTools.ts"), "utf8");
 
-  it("no requested payer is a no-op", () => {
-    const g = gateMcpPayerOverride({
-      enabled: true,
-      requested: null,
-      rulePayer: "venue",
-      reason: null,
-      confirm: false,
-    });
-    assert.equal(g.apply, false);
-    assert.equal(g.error, null);
-  });
+const VENUE = "ed69948b-54d6-4371-a36a-f20e5f496a0a";
+const PARTNER = "aaaaaaaa-0000-0000-0000-000000000001";
+const ctx: ResolveContext = {
+  eventId: "e1",
+  venueId: VENUE,
+  inquirySourceId: null,
+  eventDate: "2026-12-13",
+  packageId: null,
+  packageCategoryId: null,
+  partners: [{ id: PARTNER, kind: "venue", name: "Villa Toscana Miami", venue_id: VENUE, terms_days: 0, due_basis: "after_event", is_active: true }],
+  rules: [
+    {
+      id: "r-addons",
+      billing_partner_id: PARTNER,
+      venue_id: VENUE,
+      inquiry_source_id: null,
+      line_kind: "addon",
+      package_id: null,
+      package_category_id: null,
+      addon_id: null,
+      addon_category_id: null,
+      payer: "client",
+      priority: 50,
+      effective_from: null,
+      effective_to: null,
+      is_active: true,
+      notes: "seed:villa-addons-client",
+    },
+  ],
+};
 
-  it("matching rule applies without confirm", () => {
-    const g = gateMcpPayerOverride({
-      enabled: true,
-      requested: "venue",
-      rulePayer: "venue",
-      reason: null,
-      confirm: false,
-    });
-    assert.equal(g.apply, true);
-    assert.equal(g.isOverride, false);
-    assert.equal(g.source, "rule");
-    assert.equal(g.error, null);
-  });
-
-  it("override conflicts require confirm", () => {
-    const blocked = gateMcpPayerOverride({
-      enabled: true,
-      requested: "client",
-      rulePayer: "venue",
-      reason: "client asked to pay",
-      confirm: false,
-    });
-    assert.equal(blocked.apply, false);
-    assert.equal(blocked.isOverride, true);
-    assert.match(String(blocked.error), /confirm:true/);
-
-    const noReason = gateMcpPayerOverride({
-      enabled: true,
-      requested: "client",
-      rulePayer: "venue",
-      reason: "",
-      confirm: true,
-    });
-    assert.equal(noReason.apply, false);
-    assert.match(String(noReason.error), /payer_reason/);
-
-    const ok = gateMcpPayerOverride({
-      enabled: true,
-      requested: "client",
-      rulePayer: "venue",
-      reason: "client asked to pay",
-      confirm: true,
-    });
-    assert.equal(ok.apply, true);
-    assert.equal(ok.isOverride, true);
-    assert.equal(ok.source, "override");
-    assert.equal(ok.payer, "client");
-    assert.equal(ok.error, null);
-  });
-});
-
-describe("ignorePayerArgsWhenFlagOff", () => {
-  it("flag-off strips payer fields", () => {
-    const cleaned = ignorePayerArgsWhenFlagOff(false, {
-      event_id: "e1",
-      addon_id: "a1",
-      payer: "venue",
-      payer_reason: "x",
-      billing_partner_id: "bp",
-      confirm: true,
-      quantity: 2,
-    });
-    assert.equal(cleaned.event_id, "e1");
-    assert.equal(cleaned.quantity, 2);
-    assert.equal("payer" in cleaned, false);
-    assert.equal("payer_reason" in cleaned, false);
-    assert.equal("billing_partner_id" in cleaned, false);
-    assert.equal("confirm" in cleaned, false);
-  });
-
-  it("flag-on leaves args alone", () => {
-    const args = { payer: "venue", payer_reason: "x" };
-    assert.deepEqual(ignorePayerArgsWhenFlagOff(true, args), args);
-  });
-});
-
-describe("buildPurchaseOrderPayload", () => {
-  it("builds PO tool return shape with balances", () => {
-    const balances: BalanceByPayer[] = [
-      { payer: "client", billingPartnerId: null, charges: 100, paid: 25, balance: 75 },
-      { payer: "venue", billingPartnerId: "bp1", charges: 2450, paid: 0, balance: 2450 },
-    ];
-    const payload = buildPurchaseOrderPayload({
-      billingOrderId: "bo1",
-      poNumber: "PO-100",
-      eventId: "e1",
-      lines: [
-        {
-          kind: "package",
-          package_id: "pkg1",
-          price: 2450,
-          payer: "venue",
-          payer_source: "rule",
-          rule: "seed:villa-category-packages",
-          billing_partner_id: "bp1",
-        },
-        {
-          kind: "addon",
-          event_addon_id: "ea1",
-          addon_id: "ad1",
-          quantity: 1,
-          price: 100,
-          payer: "client",
-          payer_source: "rule",
-          rule: "seed:villa-addons-client",
-          billing_partner_id: null,
-        },
-      ],
-      balances,
-    });
-
-    assert.equal(payload.ok, true);
-    assert.equal(payload.billing_order_id, "bo1");
-    assert.equal(payload.po_number, "PO-100");
-    assert.equal(payload.event_id, "e1");
-    assert.equal(payload.lines.length, 2);
-    assert.equal(payload.lines[0]!.payer, "venue");
-    assert.equal(payload.lines[0]!.rule, "seed:villa-category-packages");
-    assert.equal(payload.lines[1]!.payer, "client");
-    assert.equal(payload.balances.client, 75);
-    assert.equal(payload.balances.venue, 2450);
-    assert.equal(payload.balances.by_payer.length, 2);
-  });
-});
-
-describe("addonLinePayload + parsePayerArg", () => {
-  it("shapes add-on tool return", () => {
-    const row = addonLinePayload({
-      eventAddonId: "ea1",
-      addonId: "ad1",
-      quantity: 2,
-      price: 50,
-      resolved: {
-        payer: "venue",
-        billingPartnerId: "bp1",
-        ruleId: "r1",
-        ruleNotes: "matched rule",
-        source: "override",
-      },
-    });
-    assert.deepEqual(row, {
-      ok: true,
-      event_addon_id: "ea1",
-      addon_id: "ad1",
-      quantity: 2,
-      price: 50,
-      payer: "venue",
-      payer_source: "override",
-      rule: "matched rule",
-      billing_partner_id: "bp1",
-    });
-  });
-
+describe("MCP payer helpers", () => {
   it("parses payer args", () => {
     assert.equal(parsePayerArg("client"), "client");
     assert.equal(parsePayerArg("venue"), "venue");
     assert.equal(parsePayerArg("other"), null);
     assert.equal(parsePayerArg(null), null);
+  });
+
+  it("marks PO lines that go against the rule", () => {
+    const lines = resolvePurchaseOrderLines(ctx, [
+      { kind: "addon", itemId: "clouds", name: "Clouds", quantity: 1, price: 450 },
+      { kind: "addon", itemId: "led", name: "LED floor", quantity: 1, price: 2100, requestedPayer: "venue", reason: "Villa BEO" },
+      { kind: "addon", itemId: "uplights", name: "Uplights", quantity: 1, price: 300, requestedPayer: "client" },
+    ]);
+    assert.deepEqual(
+      lines.map((l) => [l.payer, l.payer_source, l.needsConfirm]),
+      [
+        ["client", "rule", false],
+        ["venue", "override", true],
+        ["client", "rule", false],
+      ],
+    );
+  });
+
+  it("override log text names the line, both payers and the reason", () => {
+    assert.equal(overrideLogAction({ lineLabel: "package", from: "venue", to: "client", reason: "Couple pays" }), "Payer on package: venue → client (Couple pays)");
+  });
+});
+
+describe("MCP payer tool wiring (flag-off safety, no agent self-approval)", () => {
+  it("events_add_addon / events_update_financials take no payer args (overrides go through events_set_line_payer)", () => {
+    const addAddon = office.slice(office.indexOf('name: "events_add_addon"'), office.indexOf('name: "events_add_addon"') + 1500);
+    assert.doesNotMatch(addAddon.slice(addAddon.indexOf("inputSchema")), /payer|confirm: \{/);
+    assert.match(addAddon, /return \{ ok: true \};/);
+    const fin = office.slice(office.indexOf('name: "events_update_financials"'), office.indexOf('name: "events_assign_staff"'));
+    assert.doesNotMatch(fin, /package_payer|fees_payer|confirm: \{/);
+  });
+
+  it("payments_add returns the classic shape and lets the server decide the payer", () => {
+    const pay = office.slice(office.indexOf('name: "payments_add"'), office.indexOf('name: "payments_add"') + 2500);
+    assert.match(pay, /return \{ ok: true \};/);
+    assert.match(pay, /decidePaymentPayer/);
+    assert.doesNotMatch(pay, /billing_partner_id/);
+  });
+
+  it("every payer write tool is human-confirmed and none trusts an agent-supplied confirm flag", () => {
+    for (const name of ["events_set_line_payer", "events_add_purchase_order"]) {
+      const at = payerTools.indexOf(`name: "${name}"`);
+      assert.ok(at > 0, name);
+      assert.match(payerTools.slice(at, at + 600), /confirm: true/);
+    }
+    assert.doesNotMatch(payerTools, /args\.confirm|confirm: \{ type/);
+  });
+
+  it("the PO tool replays an existing PO number instead of inserting again, and inserts lines in one batch with rollback", () => {
+    const exec = payerTools.slice(payerTools.indexOf('name: "events_add_purchase_order"'));
+    assert.match(exec, /const existing = await existingOrder\(admin, eventId, poNumber\);\s+if \(existing\) return orderResult\(admin, eventId, existing, true\);/);
+    assert.match(exec, /orderErr\.code === "23505"/);
+    assert.match(exec, /from\("event_addons"\)\.insert\(rows\)/);
+    assert.match(exec, /from\("billing_orders"\)\.delete\(\)\.eq\("id", order\.id\)/);
   });
 });

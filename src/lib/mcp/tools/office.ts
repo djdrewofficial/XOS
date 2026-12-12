@@ -11,7 +11,7 @@ import { archiveEventRecord, assertEventDeletable, unarchiveEventRecord } from "
 import { syncStaffToHighLevel, processSmsOutbox } from "@/lib/highlevel";
 import { processOutbox } from "@/lib/mailgun";
 import { applyPackageSelection, assignAddonEquipment } from "@/lib/packageSelection";
-import { parseSchedulePlan, recordPayment, confirmPaymentRecord, restorePaymentRecord, saveRemainingScheduleRows, softRemovePayment, updatePaymentRecord, addScheduledPaymentPlan } from "@/lib/paymentOps";
+import { decidePaymentPayer, parseSchedulePlan, recordPayment, confirmPaymentRecord, restorePaymentRecord, saveRemainingScheduleRows, softRemovePayment, updatePaymentRecord, addScheduledPaymentPlan } from "@/lib/paymentOps";
 import { AccessError, peekJoinLinks } from "@/lib/eventAccessServer";
 import { loadEventPlanning } from "@/lib/planning";
 import { assignAddonSections } from "@/lib/planning";
@@ -25,22 +25,7 @@ import { SCHEDULE_TEMPLATE_COLUMNS, mapTemplate, targetDateFor, templateMatchesE
 import { previewDocumentSend, sendDocumentForSignature, type DocumentSendRecipientInput } from "@/lib/sendForSignature";
 import type { HelperRecipientConfig, RecipientMode } from "@/lib/helperRecipients";
 import { isPhoneOptedOut } from "@/lib/smsOptOut";
-import { readPayerModelFlag } from "@/lib/payer/flag";
-import {
-  addonLinePayload,
-  gateMcpPayerOverride,
-  ignorePayerArgsWhenFlagOff,
-  overrideLogAction,
-  parsePayerArg,
-} from "@/lib/payer/mcpPayer";
-import { resolveLinePayer } from "@/lib/payer/resolve";
-import type {
-  BillingPartner,
-  BillingPayerRule,
-  Payer,
-  ResolveContext,
-  ResolveResult,
-} from "@/lib/payer/types";
+import { parsePayerArg } from "@/lib/payer/mcpPayer";
 import { assertSmsBody } from "../smsPolicy";
 import { buildOutstanding } from "@/lib/reports/build";
 import { canonicalJson, sha256 } from "../crypto";
@@ -283,85 +268,6 @@ async function requireHelperScopes(ctx: ToolContext, helperId: string) {
   return report;
 }
 
-async function payerModelEnabled(admin: SupabaseClient): Promise<boolean> {
-  const { data, error } = await admin.from("company_settings").select("payer_model_enabled").eq("id", true).maybeSingle();
-  return readPayerModelFlag(data as { payer_model_enabled?: boolean | null } | null, error);
-}
-
-async function loadPayerResolveContext(
-  admin: SupabaseClient,
-  eventId: string,
-  opts: { addonId?: string | null } = {},
-): Promise<ResolveContext> {
-  const { data: event, error } = await admin
-    .from("events")
-    .select("id, venue_id, inquiry_source_id, event_date, package_id, payer_mode")
-    .eq("id", eventId)
-    .maybeSingle();
-  if (error) throw new Error(error.message);
-  if (!event) throw new Error("Event not found.");
-
-  let packageCategoryId: string | null = null;
-  if (event.package_id) {
-    const { data: pkg } = await admin.from("packages").select("category_id").eq("id", event.package_id as string).maybeSingle();
-    packageCategoryId = (pkg?.category_id as string | null | undefined) ?? null;
-  }
-
-  let addonCategoryId: string | null = null;
-  if (opts.addonId) {
-    const { data: addon } = await admin.from("addons").select("category_id").eq("id", opts.addonId).maybeSingle();
-    addonCategoryId = (addon?.category_id as string | null | undefined) ?? null;
-  }
-
-  const [{ data: rules, error: rulesErr }, { data: partners, error: partnersErr }] = await Promise.all([
-    admin.from("billing_payer_rules").select("*").eq("is_active", true),
-    admin.from("billing_partners").select("*").eq("is_active", true),
-  ]);
-  if (rulesErr) throw new Error(rulesErr.message);
-  if (partnersErr) throw new Error(partnersErr.message);
-
-  return {
-    eventId,
-    venueId: (event.venue_id as string | null) ?? null,
-    inquirySourceId: (event.inquiry_source_id as string | null) ?? null,
-    eventDate: event.event_date ? String(event.event_date) : null,
-    packageId: (event.package_id as string | null) ?? null,
-    packageCategoryId,
-    payerMode: ((event.payer_mode as string | null) ?? "auto") as ResolveContext["payerMode"],
-    addonCategoryId,
-    rules: (rules ?? []) as BillingPayerRule[],
-    partners: (partners ?? []) as BillingPartner[],
-  };
-}
-
-async function logPayerOverride(admin: SupabaseClient, eventId: string, actorName: string, action: string) {
-  const { error } = await admin.from("event_logs").insert({
-    event_id: eventId,
-    actor: actorName.slice(0, 80),
-    action: action.slice(0, 500),
-  });
-  if (error) throw new Error(error.message);
-}
-
-function resolvedFromStored(row: {
-  payer?: string | null;
-  payer_source?: string | null;
-  billing_partner_id?: string | null;
-  payer_rule_id?: string | null;
-}, fallback: ResolveResult): ResolveResult {
-  if (row.payer === "client" || row.payer === "venue") {
-    return {
-      payer: row.payer,
-      billingPartnerId: row.billing_partner_id ?? null,
-      ruleId: row.payer_rule_id ?? null,
-      ruleNotes: row.payer_source === "override" ? "manual override" : fallback.ruleNotes,
-      source: (row.payer_source as ResolveResult["source"]) || fallback.source,
-    };
-  }
-  return fallback;
-}
-
-const PAYER_ENUM: JsonSchema = { type: "string", enum: ["client", "venue"] };
 const limitProp: JsonSchema = { type: "integer", minimum: 1, maximum: 100 };
 
 export const officeTools: LiveTool[] = [
@@ -834,139 +740,24 @@ export const officeTools: LiveTool[] = [
   },
   {
     name: "events_add_addon",
-    description:
-      "Add a catalog add-on to an event and pull its default equipment and planner sections, the same way the event page does. When the payer model is on, optional payer may be set; conflicts with the rule require confirm:true and payer_reason.",
+    description: "Add a catalog add-on to an event and pull its default equipment and planner sections, the same way the event page does. When Who pays is on, the line is tagged by the payer rules; use events_set_line_payer to bill it differently.",
     scopes: ["write.events"],
     confirm: false,
-    inputSchema: obj(
-      {
-        event_id: UUID,
-        addon_id: UUID,
-        quantity: { type: "integer", minimum: 1 },
-        price_override: { type: "number", minimum: 0 },
-        payer: PAYER_ENUM,
-        payer_reason: { type: "string", maxLength: 500 },
-        confirm: { type: "boolean" },
-      },
-      ["event_id", "addon_id"],
-    ),
-    async authorize(args, ctx) {
-      const admin = adminOf(ctx);
-      const enabled = await payerModelEnabled(admin);
-      const cleaned = ignorePayerArgsWhenFlagOff(enabled, args);
-      const requested = parsePayerArg(cleaned.payer);
-      if (!enabled || !requested) return;
-      const ctxResolve = await loadPayerResolveContext(admin, s(args, "event_id")!, { addonId: s(args, "addon_id") });
-      const rule = resolveLinePayer(ctxResolve, "addon", s(args, "addon_id"));
-      const gate = gateMcpPayerOverride({
-        enabled,
-        requested,
-        rulePayer: rule.payer,
-        reason: s(cleaned, "payer_reason"),
-        confirm: cleaned.confirm === true,
-      });
-      if (gate.isOverride && !ctx.token.scopes.includes("money")) {
-        throw new McpScopeError("Overriding a payer rule needs the money scope.");
-      }
-      if (gate.error) throw new Error(gate.error);
-    },
+    inputSchema: obj({ event_id: UUID, addon_id: UUID, quantity: { type: "integer", minimum: 1 }, price_override: { type: "number", minimum: 0 } }, ["event_id", "addon_id"]),
     async execute(args, ctx) {
       const admin = adminOf(ctx);
       const eventId = s(args, "event_id")!;
       const addonId = s(args, "addon_id")!;
-      const qty = Math.max(1, Math.round(n(args, "quantity") || 1));
-      const enabled = await payerModelEnabled(admin);
-      const cleaned = ignorePayerArgsWhenFlagOff(enabled, args);
-      const requested = parsePayerArg(cleaned.payer);
-
-      const insertRow: Record<string, unknown> = {
+      const { error } = await admin.from("event_addons").insert({
         event_id: eventId,
         addon_id: addonId,
-        quantity: qty,
+        quantity: Math.max(1, Math.round(n(args, "quantity") || 1)),
         price_override: args.price_override ?? null,
-      };
-
-      let ruleResolved: ResolveResult | null = null;
-      let gate: ReturnType<typeof gateMcpPayerOverride> | null = null;
-      if (enabled) {
-        const resolveCtx = await loadPayerResolveContext(admin, eventId, { addonId });
-        ruleResolved = resolveLinePayer(resolveCtx, "addon", addonId);
-        if (requested) {
-          gate = gateMcpPayerOverride({
-            enabled,
-            requested,
-            rulePayer: ruleResolved.payer,
-            reason: s(cleaned, "payer_reason"),
-            confirm: cleaned.confirm === true,
-          });
-          if (gate.error) throw new Error(gate.error);
-          if (gate.apply && gate.payer) {
-            insertRow.payer = gate.payer;
-            insertRow.payer_source = gate.source;
-            insertRow.billing_partner_id =
-              gate.payer === "venue" ? ruleResolved.billingPartnerId : null;
-            if (gate.isOverride) {
-              insertRow.overridden_by = actor(ctx);
-              insertRow.override_reason = s(cleaned, "payer_reason");
-              insertRow.overridden_at = new Date().toISOString();
-              insertRow.payer_rule_id = ruleResolved.ruleId;
-            } else {
-              insertRow.payer_rule_id = ruleResolved.ruleId;
-              insertRow.billing_partner_id = ruleResolved.billingPartnerId;
-            }
-          }
-        }
-      }
-
-      const { data: inserted, error } = await admin.from("event_addons").insert(insertRow).select("id").single();
+      });
       if (error) throw new Error(error.message);
       await assignAddonEquipment(admin, eventId, addonId);
       await assignAddonSections(eventId, addonId);
-
-      if (gate?.isOverride && gate.payer && ruleResolved) {
-        await logPayerOverride(
-          admin,
-          eventId,
-          actor(ctx),
-          overrideLogAction({
-            lineLabel: `add-on ${addonId}`,
-            from: ruleResolved.payer,
-            to: gate.payer,
-            reason: s(cleaned, "payer_reason") ?? "",
-          }),
-        );
-      }
-
-      const { data: line, error: readErr } = await admin
-        .from("event_addons")
-        .select(
-          "id, addon_id, quantity, price_override, price_locked, payer, payer_source, billing_partner_id, payer_rule_id, addon:addons(default_price)",
-        )
-        .eq("id", inserted.id)
-        .maybeSingle();
-      if (readErr) throw new Error(readErr.message);
-      if (!line) return { ok: true, event_addon_id: inserted.id as string, addon_id: addonId, quantity: qty };
-
-      const unit = Number(
-        line.price_override ?? line.price_locked ?? (line.addon as { default_price?: number } | null)?.default_price ?? 0,
-      );
-      const fallback =
-        ruleResolved ??
-        ({
-          payer: "client",
-          billingPartnerId: null,
-          ruleId: null,
-          ruleNotes: enabled ? "default client" : null,
-          source: "rule",
-        } satisfies ResolveResult);
-      const resolved = resolvedFromStored(line, fallback);
-      return addonLinePayload({
-        eventAddonId: line.id as string,
-        addonId: line.addon_id as string,
-        quantity: Number(line.quantity) || qty,
-        price: unit,
-        resolved,
-      });
+      return { ok: true };
     },
   },
   {
@@ -983,8 +774,7 @@ export const officeTools: LiveTool[] = [
   },
   {
     name: "events_update_financials",
-    description:
-      "Update package, deposit, fees, discounts, and overtime_hourly. Pass overtime_hourly as a number to set a per-event override, or null to clear it (fall back to the pinned package version, then live package). Discounts are clamped so the investment cannot go negative. Changing the package applies its date price and defaults. Returns effective_overtime_hourly. When payer_model_enabled, optional package_payer / fees_payer may override rules (require package_payer_reason / fees_payer_reason + confirm).",
+    description: "Update package, deposit, fees, discounts, and overtime_hourly. Pass overtime_hourly as a number to set a per-event override, or null to clear it (fall back to the pinned package version, then live package). Discounts are clamped so the investment cannot go negative. Changing the package applies its date price and defaults. Returns effective_overtime_hourly. To change who pays the package or fees, use events_set_line_payer.",
     scopes: ["write.events", "money"],
     confirm: true,
     inputSchema: obj({
@@ -997,11 +787,6 @@ export const officeTools: LiveTool[] = [
       travel_fee: { type: "number", minimum: 0 },
       discount1_amount: { type: "number", minimum: 0 },
       discount2_amount: { type: "number", minimum: 0 },
-      package_payer: PAYER_ENUM,
-      package_payer_reason: { type: "string", maxLength: 500 },
-      fees_payer: PAYER_ENUM,
-      fees_payer_reason: { type: "string", maxLength: 500 },
-      confirm: { type: "boolean" },
     }, ["event_id"]),
     async preview(args) {
       return { event_id: s(args, "event_id"), fields: args, note: "Confirm to change the event investment." };
@@ -1009,8 +794,6 @@ export const officeTools: LiveTool[] = [
     async execute(args, ctx) {
       const admin = adminOf(ctx);
       const id = s(args, "event_id")!;
-      const enabled = await payerModelEnabled(admin);
-      const cleaned = ignorePayerArgsWhenFlagOff(enabled, args);
       const { data: current, error } = await admin
         .from("events")
         .select("package_id, package_price_override, deposit_value, overtime_hourly, overtime_fee, travel_fee, discount1_amount, discount2_amount")
@@ -1045,91 +828,9 @@ export const officeTools: LiveTool[] = [
             : n(args, "overtime_hourly")
           : undefined,
       });
-
-      if (enabled) {
-        const resolveCtx = await loadPayerResolveContext(admin, id, {
-          addonId: null,
-        });
-        const pkgRequested = parsePayerArg(cleaned.package_payer);
-        const feesRequested = parsePayerArg(cleaned.fees_payer);
-        const updates: Record<string, unknown> = {};
-        if (pkgRequested) {
-          const rule = resolveLinePayer(resolveCtx, "package", nextPackageId);
-          const gate = gateMcpPayerOverride({
-            enabled,
-            requested: pkgRequested,
-            rulePayer: rule.payer,
-            reason: s(cleaned, "package_payer_reason"),
-            confirm: true, // tool already confirm:true
-          });
-          if (gate.error) throw new Error(gate.error);
-          if (gate.apply && gate.payer) {
-            updates.package_payer = gate.payer;
-            updates.package_payer_source = gate.source;
-            updates.package_billing_partner_id =
-              gate.payer === "venue" ? rule.billingPartnerId : null;
-            updates.package_payer_rule_id = rule.ruleId;
-            if (gate.isOverride) {
-              updates.package_overridden_by = actor(ctx);
-              updates.package_override_reason = s(cleaned, "package_payer_reason");
-              updates.package_overridden_at = new Date().toISOString();
-              await logPayerOverride(
-                admin,
-                id,
-                actor(ctx),
-                overrideLogAction({
-                  lineLabel: "package",
-                  from: rule.payer,
-                  to: gate.payer,
-                  reason: s(cleaned, "package_payer_reason") ?? "",
-                }),
-              );
-            }
-          }
-        }
-        if (feesRequested) {
-          const rule = resolveLinePayer(resolveCtx, "fees", null);
-          const gate = gateMcpPayerOverride({
-            enabled,
-            requested: feesRequested,
-            rulePayer: rule.payer,
-            reason: s(cleaned, "fees_payer_reason"),
-            confirm: true,
-          });
-          if (gate.error) throw new Error(gate.error);
-          if (gate.apply && gate.payer) {
-            updates.fees_payer = gate.payer;
-            updates.fees_payer_source = gate.source;
-            updates.fees_billing_partner_id =
-              gate.payer === "venue" ? rule.billingPartnerId : null;
-            updates.fees_payer_rule_id = rule.ruleId;
-            if (gate.isOverride) {
-              updates.fees_overridden_by = actor(ctx);
-              updates.fees_override_reason = s(cleaned, "fees_payer_reason");
-              updates.fees_overridden_at = new Date().toISOString();
-              await logPayerOverride(
-                admin,
-                id,
-                actor(ctx),
-                overrideLogAction({
-                  lineLabel: "fees",
-                  from: rule.payer,
-                  to: gate.payer,
-                  reason: s(cleaned, "fees_payer_reason") ?? "",
-                }),
-              );
-            }
-          }
-        }
-        if (Object.keys(updates).length) {
-          const { error: payErr } = await admin.from("events").update(updates).eq("id", id);
-          if (payErr) throw new Error(payErr.message);
-        }
-      }
-
       const { data: after } = await admin
         .from("events")
-        .select("overtime_hourly, package_id, package_version_no, package_payer, fees_payer")
+        .select("overtime_hourly, package_id, package_version_no")
         .eq("id", id)
         .maybeSingle();
       const override = after?.overtime_hourly as number | null | undefined;
@@ -1142,8 +843,6 @@ export const officeTools: LiveTool[] = [
         ok: true,
         overtime_hourly: override ?? null,
         effective_overtime_hourly: effectiveOvertimeHourly(override, catalogOt),
-        package_payer: after?.package_payer ?? null,
-        fees_payer: after?.fees_payer ?? null,
       };
     },
   },
@@ -1733,8 +1432,7 @@ export const officeTools: LiveTool[] = [
   },
   {
     name: "payments_add",
-    description:
-      "Record a received payment and run payment-received automations (the Financials tab path). Card captures are not created here. Optional payer (client|venue) and billing_partner_id when payer_model_enabled.",
+    description: "Record a received payment and run payment-received automations (the Financials tab path). Card captures are not created here. When Who pays is on, optional payer (client|venue) says who paid; when omitted a Check on an event with venue-paid charges is the venue's, anything else the client's. The preview shows the decision.",
     scopes: ["money"],
     confirm: true,
     inputSchema: obj({
@@ -1744,8 +1442,7 @@ export const officeTools: LiveTool[] = [
       reason: { type: "string" },
       paid_at: { type: "string" },
       notes: { type: "string" },
-      payer: PAYER_ENUM,
-      billing_partner_id: UUID,
+      payer: { type: "string", enum: ["client", "venue"] },
     }, ["event_id", "amount"]),
     async authorize(args, ctx) {
       assertEffectScopes(ctx.token.scopes, await collectAutomationEffects(adminOf(ctx), s(args, "event_id")!, "payment_received"));
@@ -1755,29 +1452,29 @@ export const officeTools: LiveTool[] = [
     },
     async preview(args, ctx) {
       const effects = await collectAutomationEffects(adminOf(ctx), s(args, "event_id")!, "payment_received");
+      const payerDecision = await decidePaymentPayer(adminOf(ctx), {
+        eventId: s(args, "event_id")!,
+        method: s(args, "method") ?? "other",
+        payer: parsePayerArg(args.payer),
+      });
       return {
         will_record: args.amount,
         method: s(args, "method") ?? "other",
-        payer: s(args, "payer"),
+        ...(payerDecision ? { payer: payerDecision.payer, payer_override: payerDecision.payer_source === "override" } : {}),
         effects,
       };
     },
     async execute(args, ctx) {
-      const admin = adminOf(ctx);
-      const enabled = await payerModelEnabled(admin);
-      const cleaned = ignorePayerArgsWhenFlagOff(enabled, args);
-      const payer = parsePayerArg(cleaned.payer);
-      await recordPayment(admin, {
+      await recordPayment(adminOf(ctx), {
         eventId: s(args, "event_id")!,
         amount: n(args, "amount"),
         method: s(args, "method") ?? "other",
         reason: s(args, "reason"),
         paidAt: s(args, "paid_at"),
         notes: s(args, "notes"),
-        payer: payer ?? undefined,
-        billingPartnerId: payer === "venue" ? s(cleaned, "billing_partner_id") : null,
+        payer: parsePayerArg(args.payer),
       }, { drain: "event" });
-      return { ok: true, payer: payer ?? null };
+      return { ok: true };
     },
   },
   {

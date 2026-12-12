@@ -4,7 +4,7 @@ import { requireModule } from "@/lib/auth";
 import { money } from "@/lib/types";
 import SaveButton from "@/components/SaveButton";
 import { readPayerModelFlag } from "@/lib/payer/flag";
-import { buildReceivableRow, summarizeAging } from "@/lib/payer/aging";
+import { summarizeAging } from "@/lib/payer/aging";
 import type { AgeBucket, ReceivableRow } from "@/lib/payer/types";
 import { recordVenueCheck } from "./actions";
 
@@ -42,60 +42,6 @@ function fmtDate(d: string | null) {
   });
 }
 
-async function loadReceivablesFallback(
-  supabase: Awaited<ReturnType<typeof createClient>>,
-): Promise<ReceivableRow[]> {
-  const { data: partners } = await supabase
-    .from("billing_partners")
-    .select("id, name, venue_id, terms_days")
-    .eq("is_active", true)
-    .eq("kind", "venue");
-  const active = (partners ?? []).filter((p) => p.venue_id);
-  if (!active.length) return [];
-
-  const venueIds = active.map((p) => p.venue_id as string);
-  const { data: events } = await supabase
-    .from("events")
-    .select("id, name, event_date, venue_id")
-    .in("venue_id", venueIds)
-    .is("archived_at", null)
-    .limit(2000);
-
-  const rows: ReceivableRow[] = [];
-  for (const p of active) {
-    const partnerEvents = (events ?? []).filter((e) => e.venue_id === p.venue_id);
-    for (const e of partnerEvents) {
-      const { data: bals } = await supabase.rpc("event_balances_by_payer", { p_event_id: e.id });
-      const venueBal = ((bals ?? []) as Array<{
-        payer: string;
-        billing_partner_id: string | null;
-        charges: number;
-        paid: number;
-        balance: number;
-      }>).find(
-        (b) =>
-          b.payer === "venue" &&
-          (b.billing_partner_id == null || b.billing_partner_id === p.id) &&
-          Number(b.balance) > 0.009,
-      );
-      if (!venueBal) continue;
-      rows.push(
-        buildReceivableRow({
-          billingPartnerId: p.id,
-          partnerName: p.name,
-          eventId: e.id,
-          eventName: e.name || "(unnamed)",
-          eventDate: e.event_date,
-          termsDays: p.terms_days ?? 0,
-          amount: Number(venueBal.charges),
-          paid: Number(venueBal.paid),
-        }),
-      );
-    }
-  }
-  return rows;
-}
-
 export default async function VenueReceivablesPage() {
   await requireModule("payments", "view", { mode: "redirect" });
   const supabase = await createClient();
@@ -123,30 +69,25 @@ export default async function VenueReceivablesPage() {
     );
   }
 
-  let rows: ReceivableRow[] = [];
   const viewRes = await supabase
     .from("venue_receivables")
     .select("*")
     .order("due_on", { ascending: true });
-
-  if (viewRes.error) {
-    rows = await loadReceivablesFallback(supabase);
-  } else {
-    rows = ((viewRes.data ?? []) as ViewRow[]).map((r) => ({
-      billingPartnerId: r.billing_partner_id,
-      partnerName: r.partner_name,
-      eventId: r.event_id,
-      eventName: r.event_name || "(unnamed)",
-      eventDate: r.event_date,
-      dueOn: r.due_on,
-      poNumber: r.po_number,
-      amount: Number(r.amount),
-      paid: Number(r.paid),
-      openBalance: Number(r.open_balance),
-      ageBucket: r.age_bucket,
-      daysPastDue: Number(r.days_past_due ?? 0),
-    }));
-  }
+  if (viewRes.error) throw new Error(`Venue receivables: ${viewRes.error.message}`);
+  const rows: ReceivableRow[] = ((viewRes.data ?? []) as ViewRow[]).map((r) => ({
+    billingPartnerId: r.billing_partner_id,
+    partnerName: r.partner_name,
+    eventId: r.event_id,
+    eventName: r.event_name || "(unnamed)",
+    eventDate: r.event_date,
+    dueOn: r.due_on,
+    poNumber: r.po_number,
+    amount: Number(r.amount),
+    paid: Number(r.paid),
+    openBalance: Number(r.open_balance),
+    ageBucket: r.age_bucket,
+    daysPastDue: Number(r.days_past_due ?? 0),
+  }));
 
   const aging = summarizeAging(rows);
   const openTotal = rows.reduce((s, r) => s + r.openBalance, 0);
