@@ -23,6 +23,7 @@ import {
   getHelperEmailPreview,
   getProposalShortLink,
   setEventStatus,
+  undoEventStatusChange,
 } from "@/app/(app)/events/actions";
 import type {
   HelperEmailPreview,
@@ -37,7 +38,8 @@ import {
   channelsHint,
   groupHelpers,
   helperDisabledReason,
-  isPureStatusChange,
+  helperRunsWithoutConfirm,
+  helperUndoable,
   isStatusOnlyHelper,
   statusGroupDotClass,
   statusGroupKind,
@@ -45,6 +47,7 @@ import {
   type HelperGroupId,
 } from "@/lib/eventPageV2/helpers";
 import { sideEffectSummary } from "@/lib/eventPageV2/sideEffects";
+import { createRunGuard } from "@/lib/eventPageV2/runGuard";
 import { RUN_HELPER_EVENT } from "@/components/workflows/RunHelperLink";
 import HelperSendConfirmDialog from "@/components/event-v2/HelperSendConfirmDialog";
 
@@ -68,6 +71,7 @@ type Helper = {
   has_client_sends?: boolean;
   /** helper has staff email/SMS or any send (phase 3 dialog) */
   has_sends?: boolean;
+  webhook_url?: string | null;
 };
 
 type StatusOption = {
@@ -93,7 +97,13 @@ type Lookups = {
 type SmsChoice = { send: boolean; body: string };
 
 type UndoState = {
+  /** status to put back */
   previousStatusId: string;
+  /** status the click set; Undo is refused if it has changed since */
+  changedToStatusId: string;
+  /** server time the change started (from the action) */
+  sinceIso: string;
+  helperId: string | null;
   label: string;
 };
 
@@ -125,6 +135,7 @@ export default function BookingHelperBar({
   lookups = {},
   commsPaused = false,
   onToggleComms,
+  statusAutomations = {},
 }: {
   eventId: string;
   statusId: string | null;
@@ -146,6 +157,8 @@ export default function BookingHelperBar({
   lookups?: Lookups;
   commsPaused?: boolean;
   onToggleComms?: () => void | Promise<void>;
+  /** status id → automations a direct status change also runs (auto helpers, app notifications) */
+  statusAutomations?: Record<string, string[]>;
 }) {
   const [confirm, setConfirm] = useState<Helper | null>(null);
   const [done, setDone] = useState<string | null>(null);
@@ -163,6 +176,9 @@ export default function BookingHelperBar({
   const [undo, setUndo] = useState<UndoState | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [statusConfirm, setStatusConfirm] = useState<StatusOption | null>(null);
+  // one helper run / status change at a time from this bar (no double sends)
+  const guardRef = useRef(createRunGuard());
   const menuRef = useRef<HTMLDivElement>(null);
   const menuBtnRef = useRef<HTMLButtonElement>(null);
   const openHelperRef = useRef<(h: Helper) => void>(() => {});
@@ -285,19 +301,28 @@ export default function BookingHelperBar({
 
   function runStatusHelper(h: Helper) {
     const prev = statusId;
-    const pure = isPureStatusChange(h.actions);
+    const target = targetStatusId(h.actions);
+    const undoable = helperUndoable(h) && !!prev && !!target && target !== prev;
     startTransition(async () => {
-      try {
-        await runBookingHelper(eventId, h.id);
-        const label = h.button_text || h.title;
-        if (pure && prev) {
-          showToast(`Status updated to ${label}`, { previousStatusId: prev, label });
-        } else {
-          showToast(`“${label}” applied`);
+      await guardRef.current.run(async () => {
+        try {
+          const { startedAt } = await runBookingHelper(eventId, h.id);
+          const label = h.button_text || h.title;
+          if (undoable) {
+            showToast(`Status updated to ${label}`, {
+              previousStatusId: prev!,
+              changedToStatusId: target!,
+              sinceIso: startedAt,
+              helperId: h.id,
+              label,
+            });
+          } else {
+            showToast(`“${label}” applied`);
+          }
+        } catch (e) {
+          setError(e instanceof Error ? e.message : "Something went wrong running this helper.");
         }
-      } catch (e) {
-        setError(e instanceof Error ? e.message : "Something went wrong running this helper.");
-      }
+      });
     });
   }
 
@@ -306,10 +331,11 @@ export default function BookingHelperBar({
     setMenuOpen(false);
     setError(null);
 
+    // Greyed rows never run, however they were reached (menu, primary, Next step).
+    if (variant === "header" && helperDisabledReason(h, visCtx)) return;
+
     // Status-only: no send dialog — run immediately with toast (+ Undo when pure).
-    if (variant === "header" && isStatusOnlyHelper(h.actions)) {
-      const reason = helperDisabledReason(h, visCtx);
-      if (reason) return;
+    if (variant === "header" && helperRunsWithoutConfirm(h)) {
       runStatusHelper(h);
       return;
     }
@@ -327,21 +353,35 @@ export default function BookingHelperBar({
     if (!needsPreview && variant === "header" && !helperHasAnySend(h)) return;
 
     setLoadingPreview(true);
+    // Header: one failed preview must not hide the others, but it is reported
+    // (the classic dialog shows the error too) rather than silently empty.
+    const failed: string[] = [];
+    function soft<T>(what: string, p: Promise<T[]>): Promise<T[]> {
+      return p.catch((e) => {
+        failed.push(`${what}: ${e instanceof Error ? e.message : "failed"}`);
+        return [] as T[];
+      });
+    }
     Promise.all([
       h.sms_prompt || (variant === "header" && helperHasSms(h))
-        ? getHelperSmsPrompts(eventId, h.id).catch(() => [] as HelperSmsPrompt[])
+        ? variant === "header"
+          ? soft("Text preview", getHelperSmsPrompts(eventId, h.id))
+          : getHelperSmsPrompts(eventId, h.id)
         : Promise.resolve([] as HelperSmsPrompt[]),
       h.has_client_sends || (variant === "header" && helperHasClientSend(h))
-        ? getHelperRecipientPreview(eventId, h.id).catch(() => [] as HelperStepRecipientPreview[])
+        ? variant === "header"
+          ? soft("Recipients", getHelperRecipientPreview(eventId, h.id))
+          : getHelperRecipientPreview(eventId, h.id)
         : Promise.resolve([] as HelperStepRecipientPreview[]),
       variant === "header" && helperHasStaffSend(h)
-        ? getHelperStaffRecipientPreview(eventId, h.id).catch(() => [] as HelperStaffRecipientPreview[])
+        ? soft("Crew recipients", getHelperStaffRecipientPreview(eventId, h.id))
         : Promise.resolve([] as HelperStaffRecipientPreview[]),
       variant === "header" && helperHasEmail(h)
-        ? getHelperEmailPreview(eventId, h.id).catch(() => [] as HelperEmailPreview[])
+        ? soft("Email preview", getHelperEmailPreview(eventId, h.id))
         : Promise.resolve([] as HelperEmailPreview[]),
     ])
       .then(([rows, steps, staff, emails]) => {
+        if (failed.length > 0) setError(`Couldn't load part of the preview. ${failed.join(" · ")}`);
         setPrompts(rows);
         setChoices(Object.fromEntries(rows.map((r) => [r.index, { send: r.recipients.length > 0, body: r.body }])));
         setRecipientSteps(steps);
@@ -374,7 +414,7 @@ export default function BookingHelperBar({
       const root = menuRef.current;
       if (!root || root.getClientRects().length === 0) return;
       const id = (e as CustomEvent<string>).detail;
-      const h = helpers.find((x) => x.id === id);
+      const h = visible.find((x) => x.id === id);
       if (h) openHelperRef.current(h);
       else setMenuOpen(true);
     }
@@ -385,32 +425,60 @@ export default function BookingHelperBar({
   if (variant === "bar" && visible.length === 0) return null;
   if (variant === "header" && helpers.length === 0 && !eventMenu && !primaryHelperId) return null;
 
-  function runDirectStatus(s: StatusOption) {
+  /* Direct picks go through setEventStatus, which runs this status's
+     automations. When it has any, ask first and offer no Undo. */
+  function pickDirectStatus(s: StatusOption) {
     if (!statusId || s.id === statusId) return;
     setMenuOpen(false);
+    if ((statusAutomations[s.id] ?? []).length > 0) {
+      setStatusConfirm(s);
+      return;
+    }
+    runDirectStatus(s, true);
+  }
+
+  function runDirectStatus(s: StatusOption, undoable: boolean) {
+    if (!statusId || s.id === statusId) return;
     const prev = statusId;
     startTransition(async () => {
-      try {
-        await setEventStatus(eventId, s.id);
-        showToast(`Status updated to ${s.name}`, { previousStatusId: prev, label: s.name });
-      } catch (e) {
-        setError(e instanceof Error ? e.message : "Couldn't change status.");
-      }
+      await guardRef.current.run(async () => {
+        try {
+          const { changedAt } = await setEventStatus(eventId, s.id);
+          setStatusConfirm(null);
+          showToast(
+            `Status updated to ${s.name}`,
+            undoable
+              ? { previousStatusId: prev, changedToStatusId: s.id, sinceIso: changedAt, helperId: null, label: s.name }
+              : null,
+          );
+        } catch (e) {
+          setStatusConfirm(null);
+          setError(e instanceof Error ? e.message : "Couldn't change status.");
+        }
+      });
     });
   }
 
-  async function undoStatus() {
+  function undoStatus() {
     if (!undo) return;
-    const target = undo.previousStatusId;
+    const u = undo;
     setUndo(null);
     setToast(null);
     startTransition(async () => {
-      try {
-        await setEventStatus(eventId, target);
-        showToast("Status restored");
-      } catch (e) {
-        setError(e instanceof Error ? e.message : "Couldn't undo status change.");
-      }
+      await guardRef.current.run(async () => {
+        try {
+          const res = await undoEventStatusChange(eventId, {
+            fromStatusId: u.previousStatusId,
+            toStatusId: u.changedToStatusId,
+            sinceIso: u.sinceIso,
+            helperId: u.helperId,
+          });
+          if (res.ok) showToast("Status restored");
+          else setError(res.error);
+        } catch (e) {
+          setError(e instanceof Error ? e.message : "Couldn't undo status change.");
+        }
+      });
     });
   }
 
@@ -465,19 +533,21 @@ export default function BookingHelperBar({
     }
 
     startTransition(async () => {
-      try {
-        await runBookingHelper(
-          eventId,
-          h.id,
-          Object.keys(smsOverrides).length > 0 ? smsOverrides : undefined,
-          Object.keys(recipientOverrides).length > 0 ? recipientOverrides : undefined,
-        );
-        close();
-        setDone(h.title);
-        setTimeout(() => setDone(null), 6000);
-      } catch (e) {
-        setError(e instanceof Error ? e.message : "Something went wrong running this helper.");
-      }
+      await guardRef.current.run(async () => {
+        try {
+          await runBookingHelper(
+            eventId,
+            h.id,
+            Object.keys(smsOverrides).length > 0 ? smsOverrides : undefined,
+            Object.keys(recipientOverrides).length > 0 ? recipientOverrides : undefined,
+          );
+          close();
+          setDone(h.title);
+          setTimeout(() => setDone(null), 6000);
+        } catch (e) {
+          setError(e instanceof Error ? e.message : "Something went wrong running this helper.");
+        }
+      });
     });
   }
 
@@ -670,16 +740,77 @@ export default function BookingHelperBar({
         prompts={prompts ?? []}
         choices={choices}
         checkedByStep={checkedByStep}
-        sideEffectText={sideEffectSummary(confirm.actions, {
-          ...lookups,
-          statuses: lookups.statuses ?? statusNamesById,
-        })}
+        hasDirectSends={helperHasAnySend(confirm)}
+        sideEffectText={[
+          sideEffectSummary(confirm.actions, {
+            ...lookups,
+            statuses: lookups.statuses ?? statusNamesById,
+          }),
+          (confirm.webhook_url ?? "").trim() ? "It also triggers this helper's webhook." : null,
+        ]
+          .filter(Boolean)
+          .join(" ") || null}
         onClose={() => !pending && close()}
         onConfirm={() => run(confirm)}
         onToggleRecipient={toggleRecipient}
         onChoice={(index, next) => setChoices((s) => ({ ...s, [index]: next }))}
       />
     ) : null;
+
+  const statusConfirmDialog =
+    statusConfirm && variant === "header" && typeof document !== "undefined"
+      ? createPortal(
+          <div
+            className="fixed inset-0 z-[80] flex items-end justify-center bg-black/50 p-0 sm:items-center sm:p-4"
+            onClick={() => !pending && setStatusConfirm(null)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="status-confirm-title"
+              className="w-full max-w-md rounded-t-2xl border border-zinc-200 bg-white p-5 shadow-2xl dark:border-white/10 dark:bg-zinc-900 sm:rounded-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <h3 id="status-confirm-title" className="text-lg font-extrabold text-zinc-900 dark:text-white">
+                Change status to {statusConfirm.name}?
+              </h3>
+              <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-300">
+                This status runs automations, which can email, text or notify the client:
+              </p>
+              <ul className="mt-2 list-disc space-y-0.5 pl-5 text-sm text-zinc-700 dark:text-zinc-200">
+                {(statusAutomations[statusConfirm.id] ?? []).map((name, i) => (
+                  <li key={i}>{name}</li>
+                ))}
+              </ul>
+              <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">There is no Undo for this change.</p>
+              {error && (
+                <div className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-500/10 dark:text-red-300">
+                  {error}
+                </div>
+              )}
+              <div className="mt-4 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={() => setStatusConfirm(null)}
+                  className="rounded-lg px-4 py-2 text-sm font-semibold text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-white/10"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={() => runDirectStatus(statusConfirm, false)}
+                  className="btn-primary rounded-lg px-5 py-2 text-sm shadow-md shadow-brand/30 disabled:opacity-60"
+                >
+                  {pending ? "Changing…" : "Change status"}
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )
+      : null;
 
   function renderHelperRow(h: Helper & { disabledReason?: string | null }, group: HelperGroupId) {
     const reason = h.disabledReason ?? helperDisabledReason(h, visCtx);
@@ -757,13 +888,14 @@ export default function BookingHelperBar({
                 )}
                 {directStatuses.map((s) => {
                   const isCurrent = s.id === statusId;
+                  const runsAutomations = (statusAutomations[s.id] ?? []).length > 0;
                   return (
                     <button
                       key={`status-${s.id}`}
                       type="button"
                       role="menuitem"
                       disabled={isCurrent || pending}
-                      onClick={() => runDirectStatus(s)}
+                      onClick={() => pickDirectStatus(s)}
                       className={`flex w-full items-center gap-2 px-3 py-2 text-left text-sm ${
                         isCurrent
                           ? "cursor-not-allowed text-zinc-400 dark:text-zinc-600"
@@ -775,9 +907,11 @@ export default function BookingHelperBar({
                         aria-hidden
                       />
                       <span className="min-w-0 flex-1 truncate">{s.name}</span>
-                      {isCurrent && (
+                      {isCurrent ? (
                         <span className="shrink-0 text-[11px] italic text-zinc-400">Current status</span>
-                      )}
+                      ) : runsAutomations ? (
+                        <span className="shrink-0 text-[11px] text-amber-600 dark:text-amber-400">Runs automations</span>
+                      ) : null}
                     </button>
                   );
                 })}
@@ -921,7 +1055,8 @@ export default function BookingHelperBar({
         {menuPortal}
         {toastPortal}
         {phase3Dialog}
-        {error && !confirm && (
+        {statusConfirmDialog}
+        {error && !confirm && !statusConfirm && (
           <div className="absolute right-0 top-full z-30 mt-2 w-full min-w-[16rem] rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300">
             {error}
           </div>

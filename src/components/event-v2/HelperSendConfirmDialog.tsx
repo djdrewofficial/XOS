@@ -27,6 +27,7 @@ export default function HelperSendConfirmDialog({
   choices,
   checkedByStep,
   sideEffectText,
+  hasDirectSends = true,
   onClose,
   onConfirm,
   onToggleRecipient,
@@ -43,6 +44,8 @@ export default function HelperSendConfirmDialog({
   choices: Record<number, SmsChoice>;
   checkedByStep: Record<number, Set<string>>;
   sideEffectText: string | null;
+  /** false for helpers that send nothing themselves (chained helper, journey, webhook) */
+  hasDirectSends?: boolean;
   onClose: () => void;
   onConfirm: () => void;
   onToggleRecipient: (stepIndex: number, clientId: string, canSend: boolean) => void;
@@ -64,24 +67,23 @@ export default function HelperSendConfirmDialog({
     recipientSteps.some((s) => s.channel === "sms") ||
     staffSteps.some((s) => s.channel === "sms");
 
+  // each person once, even when they get both an email and a text
+  const checkedClientIds = new Set(Object.values(checkedByStep).flatMap((set) => [...set]));
   const sendableCount =
-    Object.values(checkedByStep).reduce((n, set) => n + set.size, 0) ||
-    uniqueStaffNames.filter((s) => s.canSend).length ||
-    uniqueClientNames.filter((c) => c.canSend).length ||
-    (hasEmail || hasText ? 1 : 0);
+    checkedClientIds.size + uniqueStaffNames.filter((s) => s.canSend).length;
 
-  const toRows =
-    uniqueStaffNames.length > 0
-      ? uniqueStaffNames.map((p) => ({
-          key: p.employeeId,
-          name: p.name,
-          detail: [p.role, p.canSend ? null : p.warning].filter(Boolean).join(" · "),
-        }))
-      : uniqueClientNames.map((p) => ({
-          key: p.clientId,
-          name: p.name,
-          detail: [p.role, p.canSend ? null : p.warning].filter(Boolean).join(" · "),
-        }));
+  const toRows = [
+    ...uniqueClientNames.map((p) => ({
+      key: `c-${p.clientId}`,
+      name: p.name,
+      detail: [p.role, p.canSend ? null : p.warning].filter(Boolean).join(" · "),
+    })),
+    ...uniqueStaffNames.map((p) => ({
+      key: `s-${p.employeeId}`,
+      name: p.name,
+      detail: [p.role, p.canSend ? null : p.warning].filter(Boolean).join(" · "),
+    })),
+  ];
 
   const dialog = (
     <div
@@ -112,7 +114,9 @@ export default function HelperSendConfirmDialog({
             <div className="text-[10px] font-bold uppercase tracking-wide text-zinc-400">To</div>
             {toRows.length === 0 && !loading ? (
               <p className="mt-1 text-sm text-amber-700 dark:text-amber-300">
-                No recipients matched this helper yet.
+                {hasDirectSends
+                  ? "No event contacts or crew matched. Custom-address and app steps still run."
+                  : "This helper sends nothing itself. See what else it does below."}
               </p>
             ) : (
               <ul className="mt-1.5 space-y-2">
@@ -304,10 +308,14 @@ export default function HelperSendConfirmDialog({
             className="btn-primary rounded-lg px-5 py-2 text-sm shadow-md shadow-brand/30 disabled:opacity-60"
           >
             {pending
-              ? "Sending…"
-              : sendableCount <= 1
-                ? "Send"
-                : `Send to ${sendableCount} people`}
+              ? hasDirectSends
+                ? "Sending…"
+                : "Running…"
+              : !hasDirectSends
+                ? "Run"
+                : sendableCount <= 1
+                  ? "Send"
+                  : `Send to ${sendableCount} people`}
           </button>
         </div>
       </div>

@@ -33,6 +33,7 @@ export type MenuHelper = {
   hide_if_payment_made?: boolean;
   hide_if_already_ran?: boolean;
   hide_if_helpers_ran?: string[];
+  webhook_url?: string | null;
 };
 
 const GROUP_LABELS: Record<HelperGroupId, string> = {
@@ -56,6 +57,24 @@ const SEND_TYPES = new Set([
   "send_sms_staff",
   "send_app_demo",
   "send_app_notification",
+]);
+
+/* Actions that only change this event's own record. Anything else — a send,
+   run_helper (the chained helper may send), start_journey (schedules sends),
+   demo mode, or a type added later — needs the confirm dialog. */
+const LOCAL_ACTION_TYPES = new Set([
+  "set_status",
+  "add_note",
+  "set_date",
+  "set_time",
+  "set_custom_date",
+  "set_event_type",
+  "set_inquiry_source",
+  "set_salesperson",
+  "set_event_name",
+  "assign_employee",
+  "mark_notified",
+  "setup_before_start",
 ]);
 
 const CLIENT_SEND_TYPES = new Set(["send_email", "send_sms", "send_app_demo", "send_app_notification"]);
@@ -89,12 +108,18 @@ export function helperHasStatus(actions: HelperAction[] | null | undefined): boo
   return (actions ?? []).some((a) => a.type === "set_status");
 }
 
-/** True when the helper only changes status (no email/SMS/app send). Other
- *  side effects (note, journey, dates) may still run — those block Undo. */
+/** True when some action can reach outside the event record (send, chained
+ *  helper, journey, demo mode, or an unknown type). */
+export function helperMayReachOutside(actions: HelperAction[] | null | undefined): boolean {
+  return (actions ?? []).some((a) => !!a.type && !LOCAL_ACTION_TYPES.has(a.type));
+}
+
+/** True when the helper changes status and otherwise only edits the event
+ *  record (note, dates, assignment). Those extra edits still block Undo. */
 export function isStatusOnlyHelper(actions: HelperAction[] | null | undefined): boolean {
   const list = actions ?? [];
   if (!helperHasStatus(list)) return false;
-  return !helperHasSend(list);
+  return !helperMayReachOutside(list);
 }
 
 /** Undo is only safe when the helper does nothing but set_status. */
@@ -103,11 +128,23 @@ export function isPureStatusChange(actions: HelperAction[] | null | undefined): 
   return list.length > 0 && list.every((a) => a.type === "set_status");
 }
 
+/** Status-only helpers run straight from the menu (toast, no send dialog).
+ *  A helper webhook can trigger outside automations, so it confirms too. */
+export function helperRunsWithoutConfirm(helper: Pick<MenuHelper, "actions" | "webhook_url">): boolean {
+  return isStatusOnlyHelper(helper.actions) && !(helper.webhook_url ?? "").trim();
+}
+
+/** Undo is offered only for a bare set_status helper with no webhook. The
+ *  server re-checks that nothing else was queued before restoring. */
+export function helperUndoable(helper: Pick<MenuHelper, "actions" | "webhook_url">): boolean {
+  return isPureStatusChange(helper.actions) && !(helper.webhook_url ?? "").trim();
+}
+
 /** Derive a Phase-3 menu group from the helper's action types. */
 export function groupForHelperActions(actions: HelperAction[] | null | undefined): HelperGroupId {
   const list = actions ?? [];
   const hasStatus = helperHasStatus(list);
-  const hasSend = helperHasSend(list);
+  const hasSend = helperHasSend(list) || helperMayReachOutside(list);
   const hasCrewSend = list.some((a) => actionIsCrewSend(a.type));
   const hasClientSend = list.some((a) => actionIsClientSend(a.type) || (a.type === "send_email" && a.to === "custom"));
 
@@ -231,6 +268,31 @@ export function helperDisabledReason(
     return "Current status";
   }
   return null;
+}
+
+/**
+ * What a direct status change (setEventStatus → runAutomations "status_changed")
+ * would also run, keyed by status id: auto-run helpers for this event type and
+ * couple-app status notifications. Mirrors the matching in runAutomations.
+ */
+export function statusAutomationNames(
+  eventTypeId: string | null | undefined,
+  helpers: Array<{ title?: string | null; auto_status_ids?: string[] | null; event_type_ids?: string[] | null }>,
+  appTemplates: Array<{ name?: string | null; status_ids?: string[] | null }>,
+): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  const add = (statusId: string, name: string) => {
+    (out[statusId] ??= []).push(name);
+  };
+  for (const h of helpers) {
+    const types = h.event_type_ids ?? [];
+    if (types.length > 0 && eventTypeId && !types.includes(eventTypeId)) continue;
+    for (const s of h.auto_status_ids ?? []) add(s, h.title || "Booking helper");
+  }
+  for (const t of appTemplates) {
+    for (const s of t.status_ids ?? []) add(s, `App: ${t.name || "notification"}`);
+  }
+  return out;
 }
 
 /** Helpers for the menu: include greyed ones; exclude only when the reason is unknown. */

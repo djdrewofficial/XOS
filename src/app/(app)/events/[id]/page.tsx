@@ -119,6 +119,7 @@ import { loadsOnTab } from "@/lib/eventTabData";
 import { resolveEventV2Tab, type EventV2Tab } from "@/lib/eventPageV2/tabs";
 import { isEventPageV2ColumnMissing, readEventPageV2Flag } from "@/lib/eventPageV2/flag";
 import { badgeCountsForOpenSteps } from "@/lib/eventPageV2/badges";
+import { statusAutomationNames } from "@/lib/eventPageV2/helpers";
 import EventTabsV2, { type EventV2TabSpec } from "@/components/event-v2/EventTabsV2";
 import EventOverviewTab from "@/components/event-v2/EventOverviewTab";
 import EventActivityTab from "@/components/event-v2/EventActivityTab";
@@ -1066,9 +1067,27 @@ export default async function EventDetailPage({
       }),
     };
   });
-  const { data: journeyTypes } = eventPageV2
-    ? await supabase.from("journey_types").select("id, name")
-    : { data: null as { id: string; name: string }[] | null };
+  const [{ data: journeyTypes }, { data: statusAppTemplates }] = eventPageV2
+    ? await Promise.all([
+        supabase.from("journey_types").select("id, name"),
+        supabase
+          .from("app_notification_templates")
+          .select("name, status_ids")
+          .eq("is_active", true)
+          .eq("trigger_type", "status_change"),
+      ])
+    : [
+        { data: null as { id: string; name: string }[] | null },
+        { data: null as { name: string | null; status_ids: string[] | null }[] | null },
+      ];
+  // archived events are frozen: runAutomations skips them
+  const statusAutomations = event.archived_at
+    ? {}
+    : statusAutomationNames(
+        event.event_type_id,
+        (helpers ?? []) as { title?: string; auto_status_ids?: string[]; event_type_ids?: string[] }[],
+        statusAppTemplates ?? [],
+      );
   const helperLookups = {
     statuses: statusMap,
     employees: empMap,
@@ -3383,9 +3402,8 @@ export default async function EventDetailPage({
                 financialsHidden={financialsHidden}
                 lookups={helperLookups}
                 commsPaused={commsPaused}
-                onToggleComms={async () => {
-                  await setEventCommsPaused(id, !commsPaused);
-                }}
+                onToggleComms={setEventCommsPaused.bind(null, id, !commsPaused)}
+                statusAutomations={statusAutomations}
               />
             </div>
           </div>
@@ -3415,9 +3433,8 @@ export default async function EventDetailPage({
             financialsHidden={financialsHidden}
             lookups={helperLookups}
             commsPaused={commsPaused}
-            onToggleComms={async () => {
-              await setEventCommsPaused(id, !commsPaused);
-            }}
+            onToggleComms={setEventCommsPaused.bind(null, id, !commsPaused)}
+            statusAutomations={statusAutomations}
           />
         </div>
         <div className="h-20 md:hidden" aria-hidden />
