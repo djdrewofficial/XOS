@@ -38,6 +38,8 @@ import { dispatchNotification } from "@/lib/notify";
 import { findOrCreateClient } from "@/lib/clients";
 import { reseedEventPlanning, assignAddonSections } from "@/lib/planning";
 import { requireModule, getMe } from "@/lib/auth";
+import { loadEventPageV2Flag } from "@/lib/eventPageV2/flag";
+import { canViewCrewWages } from "@/lib/crewGear/wages";
 import { helperAllowedForFieldStaff, helperAllowedForRole } from "@/lib/helperAccess";
 import { inviteClientToXos } from "@/lib/accounts";
 import { requireOffice, requireEventTouch } from "@/lib/fieldStaff";
@@ -666,20 +668,22 @@ export async function assignStaff(eventId: string, formData: FormData) {
   const employeeId = clean(formData.get("employee_id"));
   if (!employeeId) return;
   const { data: emp } = await supabase.from("employees").select("hourly_rate").eq("id", employeeId).maybeSingle();
-  let payType = clean(formData.get("pay_type")) as "flat" | "hourly" | null;
+  // v2 non-owners get no pay inputs; ignore any pay sent and use the employee default.
+  const allowPay = await canSetCrewPay(supabase);
+  let payType = (allowPay ? clean(formData.get("pay_type")) : null) as "flat" | "hourly" | null;
+  const flatWage = allowPay ? num(formData.get("flat_wage")) : 0;
   if (payType !== "flat" && payType !== "hourly") {
     // Default hourly when the employee has an hourly rate and no flat wage was entered.
-    const flat = num(formData.get("flat_wage"));
-    payType = emp?.hourly_rate != null && Number(emp.hourly_rate) > 0 && flat === 0 ? "hourly" : "flat";
+    payType = emp?.hourly_rate != null && Number(emp.hourly_rate) > 0 && flatWage === 0 ? "hourly" : "flat";
   }
-  const overrideRaw = clean(formData.get("hourly_rate_override"));
+  const overrideRaw = allowPay ? clean(formData.get("hourly_rate_override")) : null;
   const { error } = await supabase.from("event_staff").insert({
     event_id: eventId,
     employee_id: employeeId,
     role: clean(formData.get("role")) ?? "DJ",
     pay_type: payType,
-    flat_wage: payType === "flat" ? num(formData.get("flat_wage")) : 0,
-    hourly_rate_override: payType === "hourly" && overrideRaw != null ? num(formData.get("hourly_rate_override")) : null,
+    flat_wage: payType === "flat" ? flatWage : 0,
+    hourly_rate_override: payType === "hourly" && overrideRaw != null ? num(overrideRaw) : null,
   });
   if (error) throw new Error(error.message);
   await dispatchNotification(supabase, "staff_assigned", { eventId, employeeIds: [employeeId] });
@@ -942,13 +946,20 @@ export async function updateStaffDetails(eventId: string, staffId: string, formD
   const supabase = await createClient();
   const payType = (clean(formData.get("pay_type")) === "hourly" ? "hourly" : "flat") as "flat" | "hourly";
   const overrideRaw = clean(formData.get("hourly_rate_override"));
+  // The v2 drawer omits pay for non-owners; leave pay as is rather than zeroing it.
+  const pay =
+    formData.has("pay_type") && (await canSetCrewPay(supabase))
+      ? {
+          pay_type: payType,
+          flat_wage: payType === "flat" ? num(formData.get("flat_wage")) : num(formData.get("flat_wage")),
+          hourly_rate_override: overrideRaw != null ? num(formData.get("hourly_rate_override")) : null,
+        }
+      : {};
   const { error } = await supabase
     .from("event_staff")
     .update({
       role: clean(formData.get("role")) ?? "DJ",
-      pay_type: payType,
-      flat_wage: payType === "flat" ? num(formData.get("flat_wage")) : num(formData.get("flat_wage")),
-      hourly_rate_override: overrideRaw != null ? num(formData.get("hourly_rate_override")) : null,
+      ...pay,
       start_time: clean(formData.get("start_time")),
       end_time: clean(formData.get("end_time")),
       notes: clean(formData.get("notes")),
@@ -956,6 +967,12 @@ export async function updateStaffDetails(eventId: string, staffId: string, formD
     .eq("id", staffId);
   if (error) throw new Error(error.message);
   revalidatePath(`/events/${eventId}`);
+}
+
+/** With event_page_v2 on, crew pay is owner/admin only (read and write). */
+async function canSetCrewPay(supabase: Awaited<ReturnType<typeof createClient>>): Promise<boolean> {
+  if (!(await loadEventPageV2Flag(supabase))) return true;
+  return canViewCrewWages(await getMe(supabase));
 }
 
 export async function toggleStaffPortal(eventId: string, staffId: string, visible: boolean) {

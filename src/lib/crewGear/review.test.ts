@@ -38,4 +38,14 @@ describe("crew gear review", () => {
     const eq = readFileSync(join(root, "src/app/(app)/equipment/actions.ts"), "utf8");
     assert.match(eq, /formData\.has\("gear_type_id"\)/);
   });
+
+  it("crew pay is never zeroed or set by non-owners when v2 hides pay inputs", () => {
+    const actions = readFileSync(join(root, "src/app/(app)/events/actions.ts"), "utf8");
+    const update = actions.slice(actions.indexOf("export async function updateStaffDetails"));
+    assert.match(update.slice(0, 1500), /formData\.has\("pay_type"\) && \(await canSetCrewPay\(supabase\)\)/);
+    const assign = actions.slice(actions.indexOf("export async function assignStaff"));
+    assert.match(assign.slice(0, 1500), /allowPay = await canSetCrewPay\(supabase\)/);
+    const tab = readFileSync(join(root, "src/components/event-v2/EventCrewGearTab.tsx"), "utf8");
+    assert.match(tab, /<AssignStaffForm[^>]*showPay=\{canViewWages\}[^>]*confirmSend/);
+  });
 });

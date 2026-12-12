@@ -11,10 +11,16 @@ export default function AssignStaffForm({
   eventId,
   employees,
   inputClass,
+  showPay = true,
+  confirmSend = false,
 }: {
   eventId: string;
   employees: Employee[];
   inputClass: string;
+  /** False: no pay inputs; the server applies the employee's default pay. */
+  showPay?: boolean;
+  /** True: ask before assigning, since assigning sends the Staff assigned notification. */
+  confirmSend?: boolean;
 }) {
   const router = useRouter();
   const formRef = useRef<HTMLFormElement>(null);
@@ -23,6 +29,8 @@ export default function AssignStaffForm({
   const [err, setErr] = useState<string | null>(null);
   const [employeeId, setEmployeeId] = useState("");
   const [payType, setPayType] = useState<"flat" | "hourly">("flat");
+  const [askConfirm, setAskConfirm] = useState(false);
+  const inFlight = useRef(false);
 
   const selected = employees.find((e) => e.id === employeeId) ?? null;
 
@@ -34,11 +42,11 @@ export default function AssignStaffForm({
     else setPayType("flat");
   }
 
-  function onSubmit(e: React.FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    const form = e.currentTarget;
+  function submitNow(form: HTMLFormElement) {
     const fd = new FormData(form);
-    if (!fd.get("employee_id")) return;
+    if (!fd.get("employee_id") || inFlight.current) return;
+    inFlight.current = true;
+    setAskConfirm(false);
     setErr(null);
     setMsg(null);
     start(async () => {
@@ -52,8 +60,17 @@ export default function AssignStaffForm({
         setTimeout(() => setMsg(null), 1800);
       } catch (e) {
         setErr(e instanceof Error ? e.message : "Couldn't assign.");
+      } finally {
+        inFlight.current = false;
       }
     });
+  }
+
+  function onSubmit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!new FormData(e.currentTarget).get("employee_id")) return;
+    if (confirmSend) setAskConfirm(true);
+    else submitNow(e.currentTarget);
   }
 
   return (
@@ -84,6 +101,8 @@ export default function AssignStaffForm({
           ))}
         </select>
       </div>
+      {showPay && (
+      <>
       <div>
         <label className="label-xs">Pay type</label>
         <select
@@ -113,11 +132,44 @@ export default function AssignStaffForm({
           />
         </div>
       )}
+      </>
+      )}
       <button disabled={pending} className="btn-primary px-5 py-2 disabled:opacity-50">
         {pending ? "Assigning…" : "Assign"}
       </button>
       {msg && <span className="pb-2 text-xs font-semibold text-emerald-600 dark:text-emerald-400">{msg}</span>}
       {err && <span className="pb-2 text-xs text-red-500">{err}</span>}
+      {askConfirm && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-4" onClick={() => setAskConfirm(false)}>
+          <div
+            role="dialog"
+            aria-label="Confirm assign"
+            className="w-full max-w-sm rounded-xl bg-white p-5 shadow-xl dark:bg-zinc-950"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-base font-bold text-zinc-900 dark:text-white">
+              Assign {selected ? `${selected.first_name} ${selected.last_name}`.trim() : "this person"}?
+            </h3>
+            <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-400">
+              This adds them to the event and sends the Staff assigned notification to whoever is set up for it in
+              Notifications.
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button type="button" className="btn-ghost px-3 py-1.5 text-xs" onClick={() => setAskConfirm(false)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={pending}
+                className="btn-primary px-3 py-1.5 text-xs"
+                onClick={() => formRef.current && submitNow(formRef.current)}
+              >
+                {pending ? "Assigning…" : "Assign"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </form>
   );
 }

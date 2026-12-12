@@ -405,7 +405,7 @@ export default function EventCrewGearTab({
 
           <div className="card p-5">
             <h2 className="card-title">Assign staff</h2>
-            <AssignStaffForm eventId={eventId} employees={employees} inputClass={input} />
+            <AssignStaffForm eventId={eventId} employees={employees} inputClass={input} showPay={canViewWages} confirmSend />
           </div>
 
           {!gearReady && (
