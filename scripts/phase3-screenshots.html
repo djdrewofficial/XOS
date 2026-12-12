@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>XOS Phase 3 — mocked screenshots (no real client PII)</title>
+  <style>
+    :root {
+      --brand: #4b328e;
+      --brand-light: #8b6fd6;
+      --bg: #f4f4f7;
+      --card: #fff;
+      --ink: #18181b;
+      --muted: #71717a;
+      --line: #e4e4e7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+    }
+    .page { padding: 24px; max-width: 1100px; margin: 0 auto; }
+    h1 { font-size: 18px; margin: 0 0 8px; }
+    .note { color: var(--muted); font-size: 13px; margin-bottom: 24px; }
+    .shot {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 20px;
+      margin-bottom: 28px;
+      box-shadow: 0 8px 28px rgba(0,0,0,.06);
+    }
+    .shot h2 { font-size: 14px; margin: 0 0 14px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+    .header {
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 16px;
+      border-bottom: 1px solid var(--line); padding-bottom: 14px; margin-bottom: 14px;
+    }
+    .title { font-size: 18px; font-weight: 700; }
+    .chip { display: inline-block; background: #97CC9A; color: #000; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 999px; margin-left: 8px; }
+    .meta { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    .actions { display: flex; gap: 8px; position: relative; }
+    .btn-primary {
+      background: linear-gradient(135deg, var(--brand), var(--brand-light));
+      color: #fff; border: 0; border-radius: 8px; padding: 8px 14px; font-weight: 700; font-size: 13px;
+    }
+    .btn-ghost {
+      background: #fff; border: 1px solid #d4d4d8; border-radius: 8px; padding: 8px 12px; font-weight: 600; font-size: 13px;
+    }
+    .menu {
+      position: absolute; right: 0; top: 42px; width: 340px; background: #fff;
+      border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 16px 40px rgba(0,0,0,.12);
+      max-height: 520px; overflow: auto; z-index: 5;
+    }
+    .g-head { display: flex; justify-content: space-between; padding: 8px 12px 4px; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: #a1a1aa; }
+    .row { display: flex; align-items: center; gap: 8px; padding: 8px 12px; font-size: 13px; font-weight: 500; }
+    .row.disabled { color: #a1a1aa; }
+    .row .right { margin-left: auto; font-size: 11px; color: #a1a1aa; }
+    .row.disabled .right { font-style: italic; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto; }
+    .dot.leads { background: #a1a1aa; }
+    .dot.booked { background: #10b981; }
+    .dot.lost { background: #ef4444; }
+    .sep { border-top: 1px solid #f4f4f5; }
+    .danger { color: #dc2626; }
+    .layout { display: grid; grid-template-columns: 1fr 360px; gap: 16px; }
+    .modal-wrap {
+      position: relative; min-height: 560px; background: #ececef; border-radius: 12px; overflow: hidden;
+    }
+    .modal-bg { padding: 16px; opacity: .45; filter: blur(0.2px); }
+    .modal {
+      position: absolute; left: 50%; top: 24px; transform: translateX(-50%);
+      width: min(92%, 460px); background: #fff; border-radius: 16px; border: 1px solid var(--line);
+      box-shadow: 0 24px 60px rgba(0,0,0,.25); display: flex; flex-direction: column; max-height: 92%;
+    }
+    .modal-h { padding: 18px 18px 10px; border-bottom: 1px solid #f4f4f5; }
+    .modal-h h3 { margin: 0; font-size: 17px; }
+    .modal-h p { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
+    .modal-b { padding: 14px 18px; overflow: auto; }
+    .label { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: #a1a1aa; margin-top: 12px; }
+    .pills { display: flex; gap: 6px; margin-top: 8px; }
+    .pill { border-radius: 999px; padding: 4px 10px; font-size: 12px; font-weight: 600; background: rgba(75,50,142,.15); color: var(--brand); }
+    .box { margin-top: 6px; border: 1px solid var(--line); background: #fafafa; border-radius: 12px; padding: 10px; font-size: 13px; }
+    textarea { width: 100%; min-height: 88px; margin-top: 6px; border-radius: 8px; border: 1px solid #d4d4d8; padding: 8px; font: inherit; }
+    .side { margin-top: 12px; background: #f4f4f5; border-radius: 12px; padding: 10px 12px; font-size: 13px; }
+    .side b { color: #059669; }
+    .modal-f { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid #f4f4f5; }
+    .cancel { background: transparent; border: 0; font-weight: 600; padding: 8px 12px; color: #52525b; }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <h1>Phase 3 screenshots (mocked)</h1>
+    <p class="note">Fictional demo event only — no real client names, phones, or emails.</p>
+
+    <div class="shot" id="shot-actions-menu">
+      <h2>05 — Actions menu</h2>
+      <div class="header">
+        <div>
+          <div class="title">Alex &amp; Jordan’s Celebration <span class="chip">Booked EV</span></div>
+          <div class="meta">Saturday, Dec 13, 2026 · Setup 3:30 PM · Demo Venue · 120 guests</div>
+        </div>
+        <div class="actions">
+          <button class="btn-primary">✈ Send event details to crew</button>
+          <button class="btn-ghost">Actions ▾</button>
+          <div class="menu">
+            <div class="g-head"><span>Change status</span><span>Nothing is sent</span></div>
+            <div class="row"><span class="dot leads"></span>Active Lead</div>
+            <div class="row disabled"><span class="dot booked"></span>Booked EV<span class="right">Current status</span></div>
+            <div class="row"><span class="dot booked"></span>Booked - Villa</div>
+            <div class="row"><span class="dot lost"></span>Ghosted<span class="right">Marks the lead lost</span></div>
+            <div class="sep"></div>
+            <div class="g-head"><span>Change status and send</span><span>Asks you to confirm</span></div>
+            <div class="row">✈ Mark Booked + Send Confirmation<span class="right">Booked</span></div>
+            <div class="row">✈ Booked Villa Contact Client<span class="right">Booked</span></div>
+            <div class="sep"></div>
+            <div class="g-head"><span>Send to client</span><span>Asks you to confirm</span></div>
+            <div class="row">📄 Send Contract<span class="right">Email</span></div>
+            <div class="row" style="background:rgba(75,50,142,.06)">♪ Send App Demo<span class="right">Email + text</span></div>
+            <div class="row disabled">$ Send Payment Receipt<span class="right">Off for venue-paid events</span></div>
+            <div class="row">🔗 Copy proposal link</div>
+            <div class="sep"></div>
+            <div class="g-head"><span>Send to crew</span><span>Asks you to confirm</span></div>
+            <div class="row">👥 Employee Event Details<span class="right">Suggested now</span></div>
+            <div class="sep"></div>
+            <div class="g-head"><span>Event</span><span></span></div>
+            <div class="row">⏸ Pause auto messages</div>
+            <div class="row">📦 Archive event</div>
+            <div class="row danger">🗑 Delete event<span class="right">Needs a code</span></div>
+          </div>
+        </div>
+      </div>
+      <div style="height: 420px; color:#a1a1aa; font-size:13px; padding-top: 8px;">Overview content (mocked)…</div>
+    </div>
+
+    <div class="shot" id="shot-send-confirm">
+      <h2>06 — Send confirm dialog</h2>
+      <div class="modal-wrap">
+        <div class="modal-bg">
+          <div class="title">Alex &amp; Jordan’s Celebration <span class="chip">Booked EV</span></div>
+          <div class="meta">Primary: Send event details to crew · Actions</div>
+        </div>
+        <div class="modal">
+          <div class="modal-h">
+            <h3>Send event details to crew</h3>
+            <p>Check who gets this and what it says. Nothing goes out until you press Send.</p>
+          </div>
+          <div class="modal-b">
+            <div class="label">To</div>
+            <div style="font-weight:600; margin-top:4px;">Jamie Lee <span style="color:#71717a;font-weight:500;font-size:12px">DJ · assigned</span></div>
+            <div class="pills"><span class="pill">Email</span><span class="pill">Text</span></div>
+            <div class="label">Email preview</div>
+            <div class="box">
+              <div><strong>Subject:</strong> Event details: Alex &amp; Jordan’s Celebration, Sat Dec 13</div>
+              <div style="margin-top:8px;color:#52525b;font-size:12px;line-height:1.45">
+                Setup 3:30 PM · Start 4:30 PM · End 10:00 PM<br/>
+                Venue: Demo Venue, Sample City
+              </div>
+            </div>
+            <div class="label">Text message (you can edit it)</div>
+            <textarea>Hi Jamie, the details for Alex &amp; Jordan’s Celebration on Sat Dec 13 are in XOS. Setup is 3:30 PM at Demo Venue.</textarea>
+            <div class="side"><b>✓ </b>This also marks Jamie as notified and adds an entry to Activity.</div>
+          </div>
+          <div class="modal-f">
+            <button class="cancel">Cancel</button>
+            <button class="btn-primary">Send to 1 person</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

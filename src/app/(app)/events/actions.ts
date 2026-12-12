@@ -11,11 +11,15 @@ import { autoNameEvent } from "@/lib/eventName";
 import { runAutomations } from "@/lib/automations";
 import {
   executeBookingHelper,
+  previewHelperEmails,
   previewHelperRecipients,
   previewHelperSms,
+  previewHelperStaffRecipients,
+  type HelperEmailPreview,
   type HelperRecipientOverride,
   type HelperSmsOverride,
   type HelperSmsPrompt,
+  type HelperStaffRecipientPreview,
   type HelperStepRecipientPreview,
 } from "@/lib/bookingHelperRun";
 import {
@@ -34,6 +38,7 @@ import { dispatchNotification } from "@/lib/notify";
 import { findOrCreateClient } from "@/lib/clients";
 import { reseedEventPlanning, assignAddonSections } from "@/lib/planning";
 import { requireModule, getMe } from "@/lib/auth";
+import { helperAllowedForFieldStaff, helperAllowedForRole } from "@/lib/helperAccess";
 import { inviteClientToXos } from "@/lib/accounts";
 import { requireOffice, requireEventTouch } from "@/lib/fieldStaff";
 import { applyPackageSelection, assignAddonEquipment, createEventCore, eventInputFromForm } from "@/lib/eventCreate";
@@ -299,16 +304,69 @@ export async function updateEvent(id: string, formData: FormData) {
   redirect(`/events/${id}`);
 }
 
-export async function setEventStatus(id: string, statusId: string) {
+export async function setEventStatus(id: string, statusId: string): Promise<{ changedAt: string }> {
   await requireModule("events", "edit", { mode: "throw" });
   await officeOnly();
   const supabase = await createClient();
+  const changedAt = new Date().toISOString();
   const { error } = await supabase.from("events").update({ status_id: statusId }).eq("id", id);
   if (error) throw new Error(error.message);
   await runAutomations(supabase, id, "status_changed", { statusId });
   revalidatePath(`/events/${id}`);
   revalidatePath("/events");
   revalidatePath("/");
+  return { changedAt };
+}
+
+/** Put back the status a menu click just replaced. Does not run status
+    automations (that would send the previous status's messages again), and
+    refuses when the change already queued or ran anything else. */
+export async function undoEventStatusChange(
+  id: string,
+  input: { fromStatusId: string; toStatusId: string; sinceIso: string; helperId?: string | null },
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  await requireModule("events", "edit", { mode: "throw" });
+  await officeOnly();
+  const sinceMs = Date.parse(input.sinceIso);
+  if (!Number.isFinite(sinceMs)) return { ok: false, error: "Undo isn't available for this change." };
+  // a few seconds of slack for app-server vs database clock skew; erring early only blocks Undo
+  const since = new Date(sinceMs - 5000).toISOString();
+  const admin = createAdminClient();
+  const { data: ev } = await admin.from("events").select("status_id").eq("id", id).maybeSingle();
+  if (!ev) return { ok: false, error: "Event not found." };
+  if (ev.status_id !== input.toStatusId) {
+    return { ok: false, error: "The status changed again since, so Undo is off. Change it from the menu." };
+  }
+  let runs = admin.from("booking_helper_runs").select("id", { count: "exact", head: true }).eq("event_id", id).gte("run_at", since);
+  if (input.helperId) runs = runs.neq("helper_id", input.helperId);
+  const [emails, texts, appNotes, otherRuns, autoMileage] = await Promise.all([
+    admin.from("email_log").select("id", { count: "exact", head: true }).eq("event_id", id).gte("created_at", since),
+    admin.from("sms_log").select("id", { count: "exact", head: true }).eq("event_id", id).gte("created_at", since),
+    admin.from("app_notification_log").select("id", { count: "exact", head: true }).eq("event_id", id).gte("queued_at", since),
+    runs,
+    admin.from("expenses").select("id", { count: "exact", head: true }).eq("event_id", id).eq("is_auto_mileage", true).gte("created_at", since),
+  ]);
+  const checks = [emails, texts, appNotes, otherRuns, autoMileage];
+  if (checks.some((r) => r.error && !/does not exist|schema cache/i.test(r.error.message))) {
+    return { ok: false, error: "Couldn't confirm nothing else happened, so Undo is off. Change it from the menu." };
+  }
+  if (checks.some((r) => (r.count ?? 0) > 0)) {
+    return {
+      ok: false,
+      error: "This status change also sent or ran something, so Undo is off. Change it from the menu if needed.",
+    };
+  }
+  const supabase = await createClient();
+  const { error } = await supabase
+    .from("events")
+    .update({ status_id: input.fromStatusId })
+    .eq("id", id)
+    .eq("status_id", input.toStatusId);
+  if (error) return { ok: false, error: error.message };
+  revalidatePath(`/events/${id}`);
+  revalidatePath("/events");
+  revalidatePath("/");
+  return { ok: true };
 }
 
 /** Pause/resume automated CLIENT communications (email + SMS) for one event — used
@@ -501,6 +559,44 @@ export async function getHelperRecipientPreview(
   return previewHelperRecipients(createAdminClient(), eventId, helperId);
 }
 
+/** The rendered previews below go through the service-role client, so only
+    someone who could run this helper may read them (same role rules as
+    executeBookingHelper). */
+async function requireHelperRunnable(helperId: string): Promise<void> {
+  const me = await getMe();
+  const { data: h } = await createAdminClient()
+    .from("booking_helpers")
+    .select("title, allowed_roles")
+    .eq("id", helperId)
+    .maybeSingle();
+  if (!h) throw new Error("Helper not found.");
+  if (!helperAllowedForRole(h, me?.role) || (me?.fieldStaff === true && !helperAllowedForFieldStaff(h, me?.role))) {
+    throw new Error(`Your role can't run "${h.title}".`);
+  }
+}
+
+/** Assigned crew / salesperson who would get staff email or SMS steps. */
+export async function getHelperStaffRecipientPreview(
+  eventId: string,
+  helperId: string,
+): Promise<HelperStaffRecipientPreview[]> {
+  await requireModule("events", "edit", { mode: "throw" });
+  await assignedOrOffice(eventId);
+  await requireHelperRunnable(helperId);
+  return previewHelperStaffRecipients(createAdminClient(), eventId, helperId);
+}
+
+/** Rendered email subject + plain excerpt for the confirm dialog. */
+export async function getHelperEmailPreview(
+  eventId: string,
+  helperId: string,
+): Promise<HelperEmailPreview[]> {
+  await requireModule("events", "edit", { mode: "throw" });
+  await assignedOrOffice(eventId);
+  await requireHelperRunnable(helperId);
+  return previewHelperEmails(createAdminClient(), eventId, helperId);
+}
+
 export async function runBookingHelper(
   eventId: string,
   helperId: string,
@@ -509,11 +605,12 @@ export async function runBookingHelper(
   smsOverrides?: Record<string, HelperSmsOverride>,
   /** Per-action contact checkboxes from the confirm dialog. */
   recipientOverrides?: Record<string, HelperRecipientOverride>,
-) {
+): Promise<{ startedAt: string }> {
   await requireModule("events", "edit", { mode: "throw" });
   const { assertNotImpersonating } = await import("@/lib/impersonationServer");
   await assertNotImpersonating();
   await assignedOrOffice(eventId);
+  const startedAt = new Date().toISOString();
   // Service-role client: run_booking_helper is not executable by a signed-in
   // client (migration 00166). Staff access is gated by requireModule above.
   // executeBookingHelper drains this event's outbox with the service-role client,
@@ -530,6 +627,7 @@ export async function runBookingHelper(
   });
   revalidatePath(`/events/${eventId}`);
   revalidatePath("/events");
+  return { startedAt };
 }
 
 export async function assignStaff(eventId: string, formData: FormData) {
