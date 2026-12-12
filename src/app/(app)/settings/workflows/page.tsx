@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
-import { requireModule } from "@/lib/auth";
+import { getMe, requireModule } from "@/lib/auth";
+import { canEditWorkflows } from "@/lib/workflows/access";
 import WorkflowsEditor from "./WorkflowsEditor";
 import type {
   WorkflowRow,
@@ -17,6 +18,16 @@ export default async function WorkflowsSettingsPage({
   searchParams: Promise<{ wf?: string }>;
 }) {
   await requireModule("settings", "view", { mode: "redirect" });
+  if (!canEditWorkflows(await getMe())) {
+    return (
+      <div className="max-w-3xl">
+        <h1 className="page-title mb-5">Workflows</h1>
+        <div className="card p-6 text-sm text-zinc-600 dark:text-zinc-400">
+          Only the owner or an admin can edit workflows.
+        </div>
+      </div>
+    );
+  }
   const sp = await searchParams;
   const supabase = await createClient();
 
@@ -29,7 +40,6 @@ export default async function WorkflowsSettingsPage({
     { data: helpers },
     { data: journeys },
     { data: eventTypes },
-    { data: venues },
     { data: packages },
     { data: packageCategories },
     { data: inquirySources },
@@ -42,11 +52,15 @@ export default async function WorkflowsSettingsPage({
     supabase.from("booking_helpers").select("id, title").eq("is_active", true).order("position"),
     supabase.from("journey_types").select("id, name").eq("is_active", true).order("sort_order"),
     supabase.from("event_types").select("id, name").eq("is_active", true).order("name"),
-    supabase.from("venues").select("id, name").order("name"),
     supabase.from("packages").select("id, name").eq("is_active", true).order("display_order"),
     supabase.from("package_categories").select("id, name").order("name"),
     supabase.from("inquiry_sources").select("id, name").eq("is_active", true).order("name"),
   ]);
+
+  const ruleVenueIds = [...new Set((rules ?? []).map((r) => r.venue_id as string | null).filter((v): v is string => !!v))];
+  const { data: venues } = ruleVenueIds.length
+    ? await supabase.from("venues").select("id, name").in("id", ruleVenueIds)
+    : { data: [] as { id: string; name: string }[] };
 
   const missingTables =
     settingsErr?.message?.includes("workflows_enabled") ||

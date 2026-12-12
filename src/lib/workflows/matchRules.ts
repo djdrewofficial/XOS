@@ -32,6 +32,34 @@ export function matchWorkflowRule(
   return null;
 }
 
+export type RuleInsertRow = RuleMatchInput & {
+  workflow_id: string;
+  priority: number;
+  is_active: true;
+};
+
+/** Validates the rules editor payload and renumbers priorities by row order
+    (10, 20, …) so the unique priority constraint can never be hit. */
+export function normalizeRuleRows(raw: unknown): RuleInsertRow[] {
+  if (!Array.isArray(raw)) throw new Error("Invalid rules");
+  const id = (v: unknown) => (typeof v === "string" && v.trim() !== "" ? v.trim() : null);
+  return raw.map((r, i) => {
+    const row = (r ?? {}) as Record<string, unknown>;
+    const workflowId = id(row.workflow_id);
+    if (!workflowId) throw new Error(`Rule ${i + 1} has no workflow`);
+    return {
+      workflow_id: workflowId,
+      priority: (i + 1) * 10,
+      event_type_id: id(row.event_type_id),
+      venue_id: id(row.venue_id),
+      package_id: id(row.package_id),
+      package_category_id: id(row.package_category_id),
+      inquiry_source_id: id(row.inquiry_source_id),
+      is_active: true,
+    };
+  });
+}
+
 export function resolveWorkflowIdForEvent(args: {
   eventWorkflowId: string | null;
   workflowOverride: boolean;

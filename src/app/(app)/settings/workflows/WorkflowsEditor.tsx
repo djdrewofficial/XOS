@@ -17,6 +17,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import SaveButton from "@/components/SaveButton";
+import EntityPicker from "@/components/EntityPicker";
 import { AUTO_CHECK_KEYS, AUTO_CHECK_LABELS, formatTimingLabel } from "@/lib/workflows";
 import type { WorkflowRuleRow, WorkflowRow, WorkflowStageRow, WorkflowStepRow } from "@/lib/workflows";
 import {
@@ -90,8 +91,12 @@ export default function WorkflowsEditor(props: Props) {
     const fd = new FormData();
     fd.set("workflow_id", workflow.id);
     fd.set("order", next.map((s) => s.id).join(","));
-    startTransition(() => {
-      void reorderStages(fd);
+    startTransition(async () => {
+      try {
+        await reorderStages(fd);
+      } catch (e) {
+        window.alert(`Could not reorder stages: ${e instanceof Error ? e.message : String(e)}`);
+      }
     });
   }
 
@@ -163,6 +168,9 @@ export default function WorkflowsEditor(props: Props) {
             )}
           </div>
           {workflow.description && <p className="mt-1 max-w-2xl text-sm text-zinc-500">{workflow.description}</p>}
+          <p className="mt-1 text-[11px] text-zinc-400">
+            Saved edits apply to event pages right away. Publish records a new version number.
+          </p>
         </div>
         <form action={publishWorkflow}>
           <input type="hidden" name="workflow_id" value={workflow.id} />
@@ -602,6 +610,16 @@ function StepEditorRow({
   );
 }
 
+type RuleDraft = {
+  key: string;
+  workflow_id: string;
+  event_type_id: string | null;
+  venue_id: string | null;
+  package_id: string | null;
+  package_category_id: string | null;
+  inquiry_source_id: string | null;
+};
+
 function RulesEditor({
   workflows,
   rules,
@@ -621,23 +639,36 @@ function RulesEditor({
   packageCategories: Named[];
   inquirySources: Named[];
 }) {
-  const [rows, setRows] = useState(
-    () =>
-      rules.length
-        ? rules
-            .slice()
-            .sort((a, b) => a.priority - b.priority)
-            .map((r) => ({
-              workflow_id: r.workflow_id,
-              priority: r.priority,
-              event_type_id: r.event_type_id,
-              venue_id: r.venue_id,
-              package_id: r.package_id,
-              package_category_id: r.package_category_id,
-              inquiry_source_id: r.inquiry_source_id,
-            }))
-        : [{ workflow_id: workflows.find((w) => w.is_default)?.id ?? workflows[0]?.id ?? "", priority: 1000, event_type_id: null, venue_id: null, package_id: null, package_category_id: null, inquiry_source_id: null }],
+  const defaultWorkflowId = workflows.find((w) => w.is_default)?.id ?? workflows[0]?.id ?? "";
+  const blankRule = (workflowId: string): RuleDraft => ({
+    key: Math.random().toString(36).slice(2),
+    workflow_id: workflowId,
+    event_type_id: null,
+    venue_id: null,
+    package_id: null,
+    package_category_id: null,
+    inquiry_source_id: null,
+  });
+  const [rows, setRows] = useState<RuleDraft[]>(() =>
+    rules.length
+      ? rules
+          .slice()
+          .sort((a, b) => a.priority - b.priority)
+          .map((r) => ({
+            key: r.id,
+            workflow_id: r.workflow_id,
+            event_type_id: r.event_type_id,
+            venue_id: r.venue_id,
+            package_id: r.package_id,
+            package_category_id: r.package_category_id,
+            inquiry_source_id: r.inquiry_source_id,
+          }))
+      : [blankRule(defaultWorkflowId)],
   );
+  const update = (key: string, patch: Partial<RuleDraft>) =>
+    setRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch } : r)));
+  const isCatchAll = (r: RuleDraft) =>
+    !r.event_type_id && !r.venue_id && !r.package_id && !r.package_category_id && !r.inquiry_source_id;
 
   const journeyByWorkflow = useMemo(() => {
     const map = new Map(workflows.map((w) => [w.id, w]));
@@ -671,7 +702,8 @@ function RulesEditor({
               {rows.map((row, i) => {
                 const wf = journeyByWorkflow.get(row.workflow_id);
                 const whenParts: string[] = [];
-                if (row.venue_id) whenParts.push(`Venue is ${venues.find((v) => v.id === row.venue_id)?.name ?? "…"}`);
+                if (row.venue_id)
+                  whenParts.push(`Venue is ${venues.find((v) => v.id === row.venue_id)?.name ?? "the selected venue"}`);
                 if (row.package_category_id)
                   whenParts.push(
                     `Package category is ${packageCategories.find((c) => c.id === row.package_category_id)?.name ?? "…"}`,
@@ -686,35 +718,24 @@ function RulesEditor({
                 if (whenParts.length === 0) whenParts.push("Everything else");
 
                 return (
-                  <tr key={i} className="border-b border-zinc-100 align-top dark:border-white/5">
+                  <tr key={row.key} className="border-b border-zinc-100 align-top dark:border-white/5">
                     <td className="py-3 pr-2 font-semibold text-zinc-500">{i + 1}</td>
                     <td className="py-3 pr-2">
                       <div className="mb-1 text-zinc-700 dark:text-zinc-200">{whenParts.join(" · ")}</div>
                       <div className="grid gap-1 sm:grid-cols-2">
-                        <select
-                          className="input text-xs"
-                          value={row.venue_id ?? ""}
-                          onChange={(e) => {
-                            const next = [...rows];
-                            next[i] = { ...row, venue_id: e.target.value || null };
-                            setRows(next);
-                          }}
-                        >
-                          <option value="">Any venue</option>
-                          {venues.map((v) => (
-                            <option key={v.id} value={v.id}>
-                              {v.name}
-                            </option>
-                          ))}
-                        </select>
+                        <EntityPicker
+                          kind="venue"
+                          name={`rule_venue_${row.key}`}
+                          compact
+                          placeholder="Any venue"
+                          defaultValue={row.venue_id ?? ""}
+                          defaultLabel={venues.find((v) => v.id === row.venue_id)?.name}
+                          onChange={(venueId) => update(row.key, { venue_id: venueId || null })}
+                        />
                         <select
                           className="input text-xs"
                           value={row.event_type_id ?? ""}
-                          onChange={(e) => {
-                            const next = [...rows];
-                            next[i] = { ...row, event_type_id: e.target.value || null };
-                            setRows(next);
-                          }}
+                          onChange={(e) => update(row.key, { event_type_id: e.target.value || null })}
                         >
                           <option value="">Any event type</option>
                           {eventTypes.map((t) => (
@@ -726,11 +747,7 @@ function RulesEditor({
                         <select
                           className="input text-xs"
                           value={row.package_category_id ?? ""}
-                          onChange={(e) => {
-                            const next = [...rows];
-                            next[i] = { ...row, package_category_id: e.target.value || null };
-                            setRows(next);
-                          }}
+                          onChange={(e) => update(row.key, { package_category_id: e.target.value || null })}
                         >
                           <option value="">Any package category</option>
                           {packageCategories.map((c) => (
@@ -742,11 +759,7 @@ function RulesEditor({
                         <select
                           className="input text-xs"
                           value={row.inquiry_source_id ?? ""}
-                          onChange={(e) => {
-                            const next = [...rows];
-                            next[i] = { ...row, inquiry_source_id: e.target.value || null };
-                            setRows(next);
-                          }}
+                          onChange={(e) => update(row.key, { inquiry_source_id: e.target.value || null })}
                         >
                           <option value="">Any inquiry source</option>
                           {inquirySources.map((s) => (
@@ -761,11 +774,7 @@ function RulesEditor({
                       <select
                         className="input w-full"
                         value={row.workflow_id}
-                        onChange={(e) => {
-                          const next = [...rows];
-                          next[i] = { ...row, workflow_id: e.target.value };
-                          setRows(next);
-                        }}
+                        onChange={(e) => update(row.key, { workflow_id: e.target.value })}
                       >
                         {workflows.map((w) => (
                           <option key={w.id} value={w.id}>
@@ -776,7 +785,7 @@ function RulesEditor({
                       <button
                         type="button"
                         className="mt-1 text-[11px] text-red-600 hover:underline"
-                        onClick={() => setRows(rows.filter((_, j) => j !== i))}
+                        onClick={() => setRows((prev) => prev.filter((r) => r.key !== row.key))}
                       >
                         Remove rule
                       </button>
@@ -796,18 +805,13 @@ function RulesEditor({
             type="button"
             className="btn-secondary text-sm"
             onClick={() =>
-              setRows([
-                ...rows,
-                {
-                  workflow_id: workflows[0]?.id ?? "",
-                  priority: (rows[rows.length - 1]?.priority ?? 0) + 10,
-                  event_type_id: null,
-                  venue_id: null,
-                  package_id: null,
-                  package_category_id: null,
-                  inquiry_source_id: null,
-                },
-              ])
+              setRows((prev) => {
+                // New rules go above the catch-all, or they could never match.
+                const at = prev.findIndex(isCatchAll);
+                const next = [...prev];
+                next.splice(at < 0 ? next.length : at, 0, blankRule(workflows[0]?.id ?? ""));
+                return next;
+              })
             }
           >
             + Add rule
@@ -816,12 +820,7 @@ function RulesEditor({
             <input
               type="hidden"
               name="rules_json"
-              value={JSON.stringify(
-                rows.map((r, i) => ({
-                  ...r,
-                  priority: (i + 1) * 10,
-                })),
-              )}
+              value={JSON.stringify(rows)}
             />
             <SaveButton>Save rules</SaveButton>
           </form>

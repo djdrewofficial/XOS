@@ -2,11 +2,21 @@
 
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
-import { requireModule } from "@/lib/auth";
+import { getMe, requireModule } from "@/lib/auth";
+import { AUTO_CHECKS } from "@/lib/workflows/checks";
+import { canEditWorkflows } from "@/lib/workflows/access";
+import { normalizeRuleRows } from "@/lib/workflows/matchRules";
 
 async function sb() {
   await requireModule("settings", "edit", { mode: "throw" });
+  if (!canEditWorkflows(await getMe())) throw new Error("Only the owner or an admin can edit workflows.");
   return createClient();
+}
+
+function autoCheckFor(completion: "auto" | "manual", key: string | null): string | null {
+  if (completion !== "auto") return null;
+  if (!key || !(key in AUTO_CHECKS)) throw new Error("Pick an auto-check for an Auto step.");
+  return key;
 }
 
 function clean(v: FormDataEntryValue | null): string | null {
@@ -142,7 +152,11 @@ export async function reorderStages(formData: FormData) {
   if (!workflowId || !orderRaw) throw new Error("Missing order");
   const ids = orderRaw.split(",").filter(Boolean);
   for (let i = 0; i < ids.length; i++) {
-    const { error } = await supabase.from("workflow_stages").update({ position: i + 1 }).eq("id", ids[i]);
+    const { error } = await supabase
+      .from("workflow_stages")
+      .update({ position: i + 1 })
+      .eq("id", ids[i])
+      .eq("workflow_id", workflowId);
     if (error) throw new Error(error.message);
   }
   await touchWorkflow(supabase, workflowId);
@@ -163,7 +177,7 @@ export async function addStep(formData: FormData) {
     .limit(1);
   const position = (existing?.[0]?.position ?? -1) + 1;
   const completion = clean(formData.get("completion")) === "auto" ? "auto" : "manual";
-  const autoCheck = clean(formData.get("auto_check"));
+  const autoCheck = autoCheckFor(completion, clean(formData.get("auto_check")));
   const { error } = await supabase.from("workflow_steps").insert({
     stage_id: stageId,
     name,
@@ -172,7 +186,7 @@ export async function addStep(formData: FormData) {
     timing_days: intOrNull(formData.get("timing_days")),
     owner: clean(formData.get("owner")) ?? "office",
     completion,
-    auto_check: completion === "auto" ? autoCheck ?? "staff_assigned" : null,
+    auto_check: autoCheck,
     helper_id: clean(formData.get("helper_id")),
     builtin_action: clean(formData.get("builtin_action")),
   });
@@ -187,7 +201,7 @@ export async function updateStep(formData: FormData) {
   const workflowId = clean(formData.get("workflow_id"));
   if (!id || !workflowId) throw new Error("Missing step");
   const completion = clean(formData.get("completion")) === "auto" ? "auto" : "manual";
-  const autoCheck = clean(formData.get("auto_check"));
+  const autoCheck = autoCheckFor(completion, clean(formData.get("auto_check")));
   const { error } = await supabase
     .from("workflow_steps")
     .update({
@@ -196,7 +210,7 @@ export async function updateStep(formData: FormData) {
       timing_days: intOrNull(formData.get("timing_days")),
       owner: clean(formData.get("owner")) ?? "office",
       completion,
-      auto_check: completion === "auto" ? autoCheck : null,
+      auto_check: autoCheck,
       helper_id: clean(formData.get("helper_id")),
       builtin_action: clean(formData.get("builtin_action")),
       updated_at: new Date().toISOString(),
@@ -222,36 +236,26 @@ export async function saveRules(formData: FormData) {
   const supabase = await sb();
   const raw = clean(formData.get("rules_json"));
   if (!raw) throw new Error("Missing rules");
-  let rows: Array<{
-    workflow_id: string;
-    priority: number;
-    event_type_id?: string | null;
-    venue_id?: string | null;
-    package_id?: string | null;
-    package_category_id?: string | null;
-    inquiry_source_id?: string | null;
-  }>;
+  let parsed: unknown;
   try {
-    rows = JSON.parse(raw);
+    parsed = JSON.parse(raw);
   } catch {
     throw new Error("Invalid rules JSON");
   }
+  const rows = normalizeRuleRows(parsed);
+
+  // No transaction over PostgREST: snapshot the current rules so a failed insert
+  // puts them back instead of leaving every event on the default workflow.
+  const { data: previous, error: readErr } = await supabase.from("workflow_rules").select("*");
+  if (readErr) throw new Error(readErr.message);
   const { error: delErr } = await supabase.from("workflow_rules").delete().neq("id", "00000000-0000-0000-0000-000000000000");
   if (delErr) throw new Error(delErr.message);
   if (rows.length) {
-    const { error } = await supabase.from("workflow_rules").insert(
-      rows.map((r, i) => ({
-        workflow_id: r.workflow_id,
-        priority: r.priority ?? (i + 1) * 10,
-        event_type_id: r.event_type_id || null,
-        venue_id: r.venue_id || null,
-        package_id: r.package_id || null,
-        package_category_id: r.package_category_id || null,
-        inquiry_source_id: r.inquiry_source_id || null,
-        is_active: true,
-      })),
-    );
-    if (error) throw new Error(error.message);
+    const { error } = await supabase.from("workflow_rules").insert(rows);
+    if (error) {
+      if (previous?.length) await supabase.from("workflow_rules").insert(previous);
+      throw new Error(error.message);
+    }
   }
   revalidatePath("/settings/workflows");
 }

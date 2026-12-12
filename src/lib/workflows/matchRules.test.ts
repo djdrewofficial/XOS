@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { matchWorkflowRule, resolveWorkflowIdForEvent } from "./matchRules.ts";
+import { matchWorkflowRule, normalizeRuleRows, resolveWorkflowIdForEvent } from "./matchRules.ts";
+import { canEditWorkflows } from "./access.ts";
 import type { WorkflowRuleRow } from "./types.ts";
 
 function rule(over: Partial<WorkflowRuleRow> & Pick<WorkflowRuleRow, "id" | "workflow_id" | "priority">): WorkflowRuleRow {
@@ -122,5 +123,38 @@ describe("resolveWorkflowIdForEvent", () => {
       defaultWorkflowId: "wf-std",
     });
     assert.equal(id, "wf-villa");
+  });
+});
+
+describe("normalizeRuleRows", () => {
+  it("renumbers priorities by row order and blanks empty conditions", () => {
+    const rows = normalizeRuleRows([
+      { key: "a", workflow_id: "wf-villa", priority: 1000, venue_id: "v1", event_type_id: "" },
+      { key: "b", workflow_id: "wf-std", priority: 10 },
+    ]);
+    assert.deepEqual(
+      rows.map((r) => [r.workflow_id, r.priority, r.venue_id, r.event_type_id]),
+      [
+        ["wf-villa", 10, "v1", null],
+        ["wf-std", 20, null, null],
+      ],
+    );
+    assert.equal("key" in rows[0], false);
+  });
+
+  it("rejects a non-array payload or a row without a workflow", () => {
+    assert.throws(() => normalizeRuleRows({}), /Invalid rules/);
+    assert.throws(() => normalizeRuleRows([{ workflow_id: "" }]), /Rule 1 has no workflow/);
+  });
+});
+
+describe("canEditWorkflows", () => {
+  it("allows owner and admin staff only", () => {
+    assert.equal(canEditWorkflows({ accountType: "staff", role: "master_admin" }), true);
+    assert.equal(canEditWorkflows({ accountType: "staff", role: "admin" }), true);
+    assert.equal(canEditWorkflows({ accountType: "staff", role: "salesperson" }), false);
+    assert.equal(canEditWorkflows({ accountType: "staff", role: "employee" }), false);
+    assert.equal(canEditWorkflows({ accountType: "client", role: "master_admin" }), false);
+    assert.equal(canEditWorkflows(null), false);
   });
 });
