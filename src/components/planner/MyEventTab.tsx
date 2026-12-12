@@ -68,7 +68,7 @@ export default function MyEventTab({
                     : "—"
               }
             />
-            {account.addons.filter((a) => a.price != null && a.price > 0).length > 0 && (
+            {account.addons.some((a) => !a.includedBy) && (
               <Row
                 label="Add-ons"
                 value={money(
