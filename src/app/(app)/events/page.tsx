@@ -9,6 +9,7 @@ import { eventSource, eventsListSelect, addonNameSelect, addonName, staffNameSel
 import { displayPhone } from "@/lib/phone";
 import { readEventPageV2Flag } from "@/lib/eventPageV2/flag";
 import { loadEventListV2 } from "@/lib/eventListV2/load";
+import { canEditWorkflows } from "@/lib/workflows/access";
 
 export const dynamic = "force-dynamic";
 
@@ -194,9 +195,8 @@ export default async function EventsPage({
   if (v2 && me && !me.fieldStaff) {
     const data = await loadEventListV2({
       supabase,
-      fieldStaff: false,
+      canShareViews: canEditWorkflows(me),
       userId: me.userId,
-      role: me.role,
       searchParams: params,
     });
     return <EventsListV2 data={data} />;

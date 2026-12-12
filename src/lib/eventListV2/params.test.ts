@@ -64,4 +64,28 @@ describe("parseEventListSearchParams", () => {
     assert.equal(q.statusId, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
     assert.equal(filtersFromQuery(q).view, "leads");
   });
+
+  it("drops impossible dates and filter syntax in the search box", () => {
+    const q = parseEventListSearchParams({ from: "2026-02-31", to: "2026-13-01", q: "  a,b(c)  " });
+    assert.equal(q.from, null);
+    assert.equal(q.to, null);
+    assert.equal(q.q, "a b c");
+  });
+
+  it("clamps abusive page params to sane values", () => {
+    const q = parseEventListSearchParams({ page: "-4", pageSize: "100000" });
+    assert.equal(q.page, 1);
+    assert.equal(q.pageSize, 50);
+    assert.equal(parseEventListSearchParams({ page: "abc" }).page, 1);
+  });
+
+  it("links a saved view by id only", () => {
+    const qs = eventListQueryString({
+      savedViewId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      view: "leads",
+      q: "x",
+      page: 2,
+    });
+    assert.equal(qs, "?saved=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee&page=2");
+  });
 });

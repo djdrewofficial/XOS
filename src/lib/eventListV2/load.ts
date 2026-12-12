@@ -1,21 +1,30 @@
 /**
- * Server-side Events list v2 loader.
- * Batches related data (staff, payments, add-ons, ROS, workflow steps) — no per-row queries.
+ * Server-side Events list v2 loader (office staff only; field staff keep the
+ * classic list scoped to their assigned events).
+ *
+ * Two paths, both bounded and free of per-row queries:
+ * - Upcoming views (needs attention, today & this week, upcoming, unstaffed,
+ *   balance due) need attention / crew / money facts, so every upcoming event is
+ *   loaded in pages and related rows are fetched in id chunks, then filtered,
+ *   counted, sorted, and paged in memory.
+ * - Past, leads, and all are filtered, counted, sorted, and paged in SQL; only
+ *   the visible page's related rows are loaded.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { displayPhone } from "@/lib/phone";
-import { eventSource } from "@/lib/eventSource";
 import { DEFAULT_COMPANY_TZ } from "@/lib/companyTimezone";
-import {
-  resolveWorkflowIdForEvent,
-  statusGroupFromFlags,
-  todayYmdInTz,
-  type EventStepStatusRow,
-  type WorkflowRuleRow,
-  type WorkflowStepRow,
-  type WorkflowRow,
-} from "@/lib/workflows";
-import { attentionChipsForEvents, eventNeedsAttention, type ListAttentionFacts } from "./attention";
+import { eventFinancialsHidden } from "@/lib/signingRequirements";
+import { statusGroupFromFlags, todayYmdInTz } from "@/lib/workflows/index";
+import { resolveWorkflowIdForEvent } from "@/lib/workflows/matchRules";
+import { resolveCurrentStage } from "@/lib/workflows/resolveStage";
+import type {
+  EventStepStatusRow,
+  WorkflowRuleRow,
+  WorkflowStageRow,
+  WorkflowStepRow,
+  WorkflowRow,
+} from "@/lib/workflows/types";
+import { attentionChipsForEvents, eventNeedsAttention, type AttentionChip, type ListAttentionFacts } from "./attention";
 import { listMoneyColumn, type ListMoneyInput } from "./money";
 import {
   eventListQueryString,
@@ -26,10 +35,47 @@ import {
   type SavedViewFilters,
 } from "./params";
 import { formatEventDateLabel, formatRelativeEventDate } from "./relativeDate";
-import { BUILTIN_VIEWS, matchesBuiltinView, sqlDateBoundsForView } from "./views";
+import {
+  SEARCH_CLIENT_ID_CAP,
+  SEARCH_VENUE_ID_CAP,
+  clientCandidateOrFilter,
+  clientMatchesSearch,
+  eventMatchesSearch,
+  eventSearchOrFilter,
+} from "./search";
+import { BUILTIN_VIEWS, isUpcomingView, matchesBuiltinView, type BuiltinViewId } from "./views";
 import type { EventListCrewMember, EventListPageData, EventListRow } from "./types";
 
 type Sb = SupabaseClient;
+
+/** PostgREST returns at most 1000 rows per request; page through anything larger. */
+const PAGE_ROWS = 1000;
+/** Ids per `in.(...)` filter, keeping request URLs well under proxy limits. */
+const ID_CHUNK = 100;
+
+type RangeResult<T> = { data: T[] | null; error: { message: string } | null };
+type RangeQuery<T> = { range(from: number, to: number): PromiseLike<RangeResult<T>> };
+
+async function fetchAllPages<T>(make: () => RangeQuery<T>, label: string): Promise<T[]> {
+  const out: T[] = [];
+  for (let from = 0; ; from += PAGE_ROWS) {
+    const { data, error } = await make().range(from, from + PAGE_ROWS - 1);
+    if (error) throw new Error(`Events list: ${label}: ${error.message}`);
+    out.push(...(data ?? []));
+    if (!data || data.length < PAGE_ROWS) return out;
+  }
+}
+
+async function fetchByEventIds<T>(
+  ids: string[],
+  make: (chunk: string[]) => RangeQuery<T>,
+  label: string,
+): Promise<T[]> {
+  const chunks: string[][] = [];
+  for (let i = 0; i < ids.length; i += ID_CHUNK) chunks.push(ids.slice(i, i + ID_CHUNK));
+  const parts = await Promise.all(chunks.map((chunk) => fetchAllPages(() => make(chunk), label)));
+  return parts.flat();
+}
 
 function unwrapOne<T>(raw: unknown): T | null {
   if (raw == null) return null;
@@ -43,25 +89,16 @@ function initials(first: string, last: string): string {
   return `${a}${b}`.toUpperCase() || "?";
 }
 
-function eventTotal(args: {
-  packagePrice: number;
-  addonTotal: number;
-  overtime: number;
-  travel: number;
-  setupFee: number;
-  discount1: number;
-  discount2: number;
-}): number {
-  return (
-    args.packagePrice +
-    args.addonTotal +
-    args.overtime +
-    args.travel +
-    args.setupFee -
-    args.discount1 -
-    args.discount2
-  );
-}
+type StatusEmbed = {
+  name: string;
+  color: string | null;
+  text_color: string | null;
+  is_leads_group: boolean | null;
+  is_pending_group: boolean | null;
+  is_booked_group: boolean | null;
+  is_lost_sale_group: boolean | null;
+  hide_financials: boolean | null;
+};
 
 type LightEvent = {
   id: string;
@@ -69,6 +106,9 @@ type LightEvent = {
   name: string | null;
   event_date: string | null;
   booked_date: string | null;
+  quote_sent_date: string | null;
+  contract_sent_date: string | null;
+  contract_signed_date: string | null;
   status_id: string | null;
   venue_id: string | null;
   event_type_id: string | null;
@@ -86,21 +126,8 @@ type LightEvent = {
   discount2_amount: number | null;
   deposit_value: number | null;
   client_id: string | null;
-  client: {
-    first_name: string;
-    last_name: string;
-    cell_phone: string | null;
-  } | null;
-  status: {
-    name: string;
-    color: string | null;
-    text_color: string | null;
-    is_leads_group: boolean | null;
-    is_pending_group: boolean | null;
-    is_booked_group: boolean | null;
-    is_lost_sale_group: boolean | null;
-    hide_financials: boolean | null;
-  } | null;
+  client: { first_name: string; last_name: string; cell_phone: string | null; email: string | null } | null;
+  status: StatusEmbed | null;
   package: {
     name: string;
     default_price: number | null;
@@ -112,41 +139,92 @@ type LightEvent = {
   event_type: { name: string; hide_financials: boolean | null } | null;
 };
 
-async function loadSavedViews(supabase: Sb, userId: string) {
-  const { data } = await supabase
-    .from("event_list_saved_views")
-    .select("id, name, filters, is_shared, user_id, sort_order")
-    .or(`user_id.eq.${userId},is_shared.eq.true`)
-    .order("sort_order")
-    .order("created_at");
-  return (data ?? []) as Array<{
-    id: string;
-    name: string;
-    filters: SavedViewFilters;
-    is_shared: boolean;
-    user_id: string;
-    sort_order: number;
-  }>;
+const EVENT_SELECT = [
+  "id, event_number, name, event_date, booked_date, quote_sent_date, contract_sent_date, contract_signed_date,",
+  "status_id, venue_id, event_type_id, package_id, inquiry_source_id, journey_type_id, workflow_id, workflow_override,",
+  "hide_financials, client_id,",
+  "package_price_override, package_price_locked, overtime_fee, travel_fee, discount1_amount, discount2_amount, deposit_value,",
+  "client:clients(first_name, last_name, cell_phone, email),",
+  "status:event_statuses(name, color, text_color, is_leads_group, is_pending_group, is_booked_group, is_lost_sale_group, hide_financials),",
+  "package:packages(name, default_price, deposit_value, category_id, hide_financials),",
+  "venue:venues(name, setup_fee),",
+  "event_type:event_types(name, hide_financials)",
+].join(" ");
+
+function normalizeEvent(raw: Record<string, unknown>): LightEvent {
+  const s = (k: string) => (raw[k] as string | null | undefined) ?? null;
+  const n = (k: string) => (raw[k] as number | null | undefined) ?? null;
+  return {
+    id: raw.id as string,
+    event_number: n("event_number"),
+    name: s("name"),
+    event_date: s("event_date"),
+    booked_date: s("booked_date"),
+    quote_sent_date: s("quote_sent_date"),
+    contract_sent_date: s("contract_sent_date"),
+    contract_signed_date: s("contract_signed_date"),
+    status_id: s("status_id"),
+    venue_id: s("venue_id"),
+    event_type_id: s("event_type_id"),
+    package_id: s("package_id"),
+    inquiry_source_id: s("inquiry_source_id"),
+    journey_type_id: s("journey_type_id"),
+    workflow_id: s("workflow_id"),
+    workflow_override: (raw.workflow_override as boolean | null | undefined) ?? null,
+    hide_financials: (raw.hide_financials as boolean | null | undefined) ?? null,
+    package_price_override: n("package_price_override"),
+    package_price_locked: n("package_price_locked"),
+    overtime_fee: n("overtime_fee"),
+    travel_fee: n("travel_fee"),
+    discount1_amount: n("discount1_amount"),
+    discount2_amount: n("discount2_amount"),
+    deposit_value: n("deposit_value"),
+    client_id: s("client_id"),
+    client: unwrapOne(raw.client),
+    status: unwrapOne(raw.status),
+    package: unwrapOne(raw.package),
+    venue: unwrapOne(raw.venue),
+    event_type: unwrapOne(raw.event_type),
+  };
 }
 
-async function loadFilterOptions(supabase: Sb, src: ReturnType<typeof eventSource>) {
+type SavedViewRow = {
+  id: string;
+  name: string;
+  filters: SavedViewFilters;
+  is_shared: boolean;
+  user_id: string;
+  sort_order: number;
+};
+
+/** Own views first, then shared ones. Before migration 00260 the table is missing → none. */
+async function loadSavedViews(supabase: Sb): Promise<SavedViewRow[]> {
+  const { data, error } = await supabase
+    .from("event_list_saved_views")
+    .select("id, name, filters, is_shared, user_id, sort_order")
+    .order("sort_order")
+    .order("created_at")
+    .limit(50);
+  if (error) return [];
+  return (data ?? []) as SavedViewRow[];
+}
+
+async function loadFilterOptions(supabase: Sb) {
   const [statuses, venues, employees, types] = await Promise.all([
-    supabase
-      .from("event_statuses")
-      .select("id, name")
-      .eq("is_active", true)
-      .order("sort_order"),
-    supabase.from(src.venues).select("id, name").order("name").limit(500),
-    supabase
-      .from(src.employees)
-      .select("id, first_name, last_name")
-      .eq("is_active", true)
-      .order("first_name")
-      .limit(500),
+    supabase.from("event_statuses").select("id, name, is_active, is_leads_group").order("sort_order"),
+    supabase.from("venues").select("id, name").order("name").limit(1000),
+    supabase.from("employees").select("id, first_name, last_name").eq("is_active", true).order("first_name").limit(500),
     supabase.from("event_types").select("id, name").eq("is_active", true).order("name"),
   ]);
+  const statusRows = (statuses.data ?? []) as Array<{
+    id: string;
+    name: string;
+    is_active: boolean | null;
+    is_leads_group: boolean | null;
+  }>;
   return {
-    statusOptions: (statuses.data ?? []).map((s) => ({ id: s.id as string, label: s.name as string })),
+    leadStatusIds: statusRows.filter((s) => s.is_leads_group).map((s) => s.id),
+    statusOptions: statusRows.filter((s) => s.is_active !== false).map((s) => ({ id: s.id, label: s.name })),
     venueOptions: (venues.data ?? []).map((v) => ({ id: v.id as string, label: v.name as string })),
     crewOptions: (employees.data ?? []).map((e) => ({
       id: e.id as string,
@@ -156,179 +234,181 @@ async function loadFilterOptions(supabase: Sb, src: ReturnType<typeof eventSourc
   };
 }
 
-function listSelect(fieldStaff: boolean): string {
-  if (fieldStaff) {
-    return [
-      "id, event_number, name, event_date, booked_date, status_id, venue_id, event_type_id, package_id,",
-      "inquiry_source_id, journey_type_id, hide_financials, client_id,",
-      "client:clients(first_name, last_name, cell_phone),",
-      "status:event_statuses(name, color, text_color, is_leads_group, is_pending_group, is_booked_group, is_lost_sale_group, hide_financials),",
-      "package:xos_fs_packages(name),",
-      "venue:xos_fs_venues(name),",
-      "event_type:event_types(name, hide_financials)",
-    ].join(" ");
-  }
-  return [
-    "id, event_number, name, event_date, booked_date, status_id, venue_id, event_type_id, package_id,",
-    "inquiry_source_id, journey_type_id, workflow_id, workflow_override, hide_financials, client_id,",
-    "package_price_override, package_price_locked, overtime_fee, travel_fee, discount1_amount, discount2_amount, deposit_value,",
-    "client:clients(first_name, last_name, cell_phone),",
-    "status:event_statuses(name, color, text_color, is_leads_group, is_pending_group, is_booked_group, is_lost_sale_group, hide_financials),",
-    "package:packages(name, default_price, deposit_value, category_id, hide_financials),",
-    "venue:venues(name, setup_fee),",
-    "event_type:event_types(name, hide_financials)",
-  ].join(" ");
-}
+type StaffFact = ListAttentionFacts["staff"][number];
 
-function normalizeEvent(raw: Record<string, unknown>): LightEvent {
-  return {
-    id: raw.id as string,
-    event_number: (raw.event_number as number | null) ?? null,
-    name: (raw.name as string | null) ?? null,
-    event_date: (raw.event_date as string | null) ?? null,
-    booked_date: (raw.booked_date as string | null) ?? null,
-    status_id: (raw.status_id as string | null) ?? null,
-    venue_id: (raw.venue_id as string | null) ?? null,
-    event_type_id: (raw.event_type_id as string | null) ?? null,
-    package_id: (raw.package_id as string | null) ?? null,
-    inquiry_source_id: (raw.inquiry_source_id as string | null) ?? null,
-    journey_type_id: (raw.journey_type_id as string | null) ?? null,
-    workflow_id: (raw.workflow_id as string | null) ?? null,
-    workflow_override: (raw.workflow_override as boolean | null) ?? null,
-    hide_financials: (raw.hide_financials as boolean | null) ?? null,
-    package_price_override: (raw.package_price_override as number | null) ?? null,
-    package_price_locked: (raw.package_price_locked as number | null) ?? null,
-    overtime_fee: (raw.overtime_fee as number | null) ?? null,
-    travel_fee: (raw.travel_fee as number | null) ?? null,
-    discount1_amount: (raw.discount1_amount as number | null) ?? null,
-    discount2_amount: (raw.discount2_amount as number | null) ?? null,
-    deposit_value: (raw.deposit_value as number | null) ?? null,
-    client_id: (raw.client_id as string | null) ?? null,
-    client: unwrapOne(raw.client),
-    status: unwrapOne(raw.status),
-    package: unwrapOne(raw.package),
-    venue: unwrapOne(raw.venue),
-    event_type: unwrapOne(raw.event_type),
+type RelatedBundles = {
+  staffByEvent: Map<string, EventListCrewMember[]>;
+  staffFactsByEvent: Map<string, StaffFact[]>;
+  paidByEvent: Map<string, number>;
+  addonTotalByEvent: Map<string, number>;
+  rosDone: Set<string>;
+  statusesByEventId: Map<string, EventStepStatusRow[]>;
+};
+
+async function loadRelatedBundles(supabase: Sb, eventIds: string[], workflowsEnabled: boolean): Promise<RelatedBundles> {
+  type StaffRow = {
+    event_id: string;
+    employee_id: string | null;
+    notified_at: string | null;
+    confirmed_at: string | null;
+    start_time: string | null;
+    end_time: string | null;
+    timesheet_status: string | null;
+    employee: unknown;
   };
-}
+  type AddonRow = { event_id: string; quantity: number | null; price_override: number | null; price_locked: number | null; addon: unknown };
 
-async function loadRelatedBundles(
-  supabase: Sb,
-  src: ReturnType<typeof eventSource>,
-  eventIds: string[],
-  moneyFree: boolean,
-) {
-  if (!eventIds.length) {
-    return {
-      staffByEvent: new Map<string, EventListCrewMember[]>(),
-      paidByEvent: new Map<string, number>(),
-      addonTotalByEvent: new Map<string, number>(),
-      rosDone: new Set<string>(),
-    };
-  }
-
-  const staffSelect = src.fieldStaff
-    ? "event_id, notified_at, first_name, last_name, employee_id"
-    : "event_id, notified_at, employee_id, employee:employees!event_staff_employee_id_fkey(id, first_name, last_name)";
-  const staffPromise = supabase
-    .from(src.eventStaff)
-    .select(staffSelect as "event_id, notified_at, employee_id")
-    .in("event_id", eventIds);
-
-  const paymentsPromise = moneyFree
-    ? Promise.resolve({ data: [] as { event_id: string | null; amount: number }[] })
-    : supabase.from("payments").select("event_id, amount").eq("status", "approved").is("deleted_at", null).in("event_id", eventIds);
-
-  const addonsPromise = moneyFree
-    ? Promise.resolve({ data: [] as unknown[] })
-    : supabase
-        .from("event_addons")
-        .select("event_id, quantity, price_override, price_locked, addon:addons(default_price)")
-        .in("event_id", eventIds);
-
-  const rosPromise = supabase
-    .from("run_of_show_jobs")
-    .select("event_id")
-    .eq("status", "done")
-    .in("event_id", eventIds);
-
-  const [staffRes, payRes, addonRes, rosRes] = await Promise.all([
-    staffPromise,
-    paymentsPromise,
-    addonsPromise,
-    rosPromise,
+  const [staffRows, payRows, addonRows, rosRows, stepRows] = await Promise.all([
+    fetchByEventIds<StaffRow>(
+      eventIds,
+      (chunk) =>
+        supabase
+          .from("event_staff")
+          .select(
+            "id, event_id, employee_id, notified_at, confirmed_at, start_time, end_time, timesheet_status, employee:employees!event_staff_employee_id_fkey(id, first_name, last_name)",
+          )
+          .in("event_id", chunk)
+          .order("id") as unknown as RangeQuery<StaffRow>,
+      "crew",
+    ),
+    fetchByEventIds<{ event_id: string | null; amount: number }>(
+      eventIds,
+      (chunk) =>
+        supabase
+          .from("payments")
+          .select("id, event_id, amount")
+          .eq("status", "approved")
+          .is("deleted_at", null)
+          .in("event_id", chunk)
+          .order("id") as unknown as RangeQuery<{ event_id: string | null; amount: number }>,
+      "payments",
+    ),
+    fetchByEventIds<AddonRow>(
+      eventIds,
+      (chunk) =>
+        supabase
+          .from("event_addons")
+          .select("id, event_id, quantity, price_override, price_locked, addon:addons(default_price)")
+          .in("event_id", chunk)
+          .order("id") as unknown as RangeQuery<AddonRow>,
+      "add-ons",
+    ),
+    fetchByEventIds<{ event_id: string }>(
+      eventIds,
+      (chunk) =>
+        supabase
+          .from("run_of_show_jobs")
+          .select("id, event_id")
+          .eq("status", "done")
+          .in("event_id", chunk)
+          .order("id") as unknown as RangeQuery<{ event_id: string }>,
+      "run of show",
+    ),
+    workflowsEnabled
+      ? fetchByEventIds<EventStepStatusRow>(
+          eventIds,
+          (chunk) =>
+            supabase
+              .from("event_step_status")
+              .select("event_id, step_id, done_at, done_by, source, note")
+              .in("event_id", chunk)
+              .order("event_id")
+              .order("step_id") as unknown as RangeQuery<EventStepStatusRow>,
+          "workflow steps",
+        ).catch(() => [] as EventStepStatusRow[])
+      : Promise.resolve([] as EventStepStatusRow[]),
   ]);
 
   const staffByEvent = new Map<string, EventListCrewMember[]>();
-  for (const row of (staffRes.data ?? []) as unknown as Array<Record<string, unknown>>) {
-    const eventId = row.event_id as string;
+  const staffFactsByEvent = new Map<string, StaffFact[]>();
+  for (const row of staffRows) {
+    const facts = staffFactsByEvent.get(row.event_id) ?? [];
+    facts.push({
+      notified_at: row.notified_at,
+      confirmed_at: row.confirmed_at,
+      start_time: row.start_time,
+      end_time: row.end_time,
+      timesheet_status: row.timesheet_status,
+    });
+    staffFactsByEvent.set(row.event_id, facts);
+
     const emp = unwrapOne<{ id?: string; first_name?: string; last_name?: string }>(row.employee);
-    const first = (emp?.first_name ?? (row.first_name as string | undefined) ?? "").trim();
-    const last = (emp?.last_name ?? (row.last_name as string | undefined) ?? "").trim();
+    const first = (emp?.first_name ?? "").trim();
+    const last = (emp?.last_name ?? "").trim();
     if (!first && !last) continue;
-    const member: EventListCrewMember = {
-      employeeId: (emp?.id as string | undefined) ?? (row.employee_id as string | null) ?? null,
+    const list = staffByEvent.get(row.event_id) ?? [];
+    list.push({
+      employeeId: emp?.id ?? row.employee_id ?? null,
       firstName: first,
       lastName: last,
       initials: initials(first, last),
-      notifiedAt: (row.notified_at as string | null) ?? null,
-    };
-    if (!staffByEvent.has(eventId)) staffByEvent.set(eventId, []);
-    staffByEvent.get(eventId)!.push(member);
+      notifiedAt: row.notified_at,
+    });
+    staffByEvent.set(row.event_id, list);
   }
 
   const paidByEvent = new Map<string, number>();
-  for (const p of payRes.data ?? []) {
+  for (const p of payRows) {
     if (!p.event_id) continue;
     paidByEvent.set(p.event_id, (paidByEvent.get(p.event_id) ?? 0) + Number(p.amount));
   }
 
   const addonTotalByEvent = new Map<string, number>();
-  for (const a of (addonRes.data ?? []) as Array<{
-    event_id: string;
-    quantity: number;
-    price_override?: number | null;
-    price_locked?: number | null;
-    addon?: unknown;
-  }>) {
+  for (const a of addonRows) {
     const ad = unwrapOne<{ default_price?: number }>(a.addon);
-    const line =
-      (a.quantity ?? 1) * Number(a.price_override ?? a.price_locked ?? ad?.default_price ?? 0);
+    const line = (a.quantity ?? 1) * Number(a.price_override ?? a.price_locked ?? ad?.default_price ?? 0);
     addonTotalByEvent.set(a.event_id, (addonTotalByEvent.get(a.event_id) ?? 0) + line);
   }
 
-  const rosDone = new Set((rosRes.data ?? []).map((r) => r.event_id as string));
+  const statusesByEventId = new Map<string, EventStepStatusRow[]>();
+  for (const row of stepRows) {
+    const list = statusesByEventId.get(row.event_id) ?? [];
+    list.push(row);
+    statusesByEventId.set(row.event_id, list);
+  }
 
-  return { staffByEvent, paidByEvent, addonTotalByEvent, rosDone };
+  return {
+    staffByEvent,
+    staffFactsByEvent,
+    paidByEvent,
+    addonTotalByEvent,
+    rosDone: new Set(rosRows.map((r) => r.event_id)),
+    statusesByEventId,
+  };
 }
 
-async function loadWorkflowCatalog(supabase: Sb, enabled: boolean) {
-  if (!enabled) {
-    return {
-      workflows: [] as WorkflowRow[],
-      steps: [] as WorkflowStepRow[],
-      rules: [] as WorkflowRuleRow[],
-      stages: [] as { id: string; workflow_id: string }[],
-    };
-  }
+type WorkflowCatalog = {
+  workflows: WorkflowRow[];
+  stages: WorkflowStageRow[];
+  steps: WorkflowStepRow[];
+  rules: WorkflowRuleRow[];
+};
+
+async function loadWorkflowCatalog(supabase: Sb, enabled: boolean): Promise<WorkflowCatalog | null> {
+  if (!enabled) return null;
   const [wf, stages, steps, rules] = await Promise.all([
     supabase.from("workflows").select("*").eq("is_active", true).order("sort_order"),
-    supabase.from("workflow_stages").select("id, workflow_id").eq("is_active", true),
+    supabase.from("workflow_stages").select("*").order("position"),
     supabase.from("workflow_steps").select("*").eq("is_active", true).order("position"),
     supabase.from("workflow_rules").select("*").eq("is_active", true).order("priority"),
   ]);
+  // Same fallback as the event page: any workflow read failure → basic checks only.
+  if (wf.error || stages.error || steps.error || rules.error) return null;
   return {
     workflows: (wf.data ?? []) as WorkflowRow[],
-    stages: (stages.data ?? []) as { id: string; workflow_id: string }[],
+    stages: (stages.data ?? []) as WorkflowStageRow[],
     steps: (steps.data ?? []) as WorkflowStepRow[],
     rules: (rules.data ?? []) as WorkflowRuleRow[],
   };
 }
 
-function resolveStepsForEvent(
+/** Current-stage steps (what the event page checklist shows) + every auto check in the workflow. */
+function workflowStepsForEvent(
   event: LightEvent,
-  catalog: Awaited<ReturnType<typeof loadWorkflowCatalog>>,
-): WorkflowStepRow[] {
+  catalog: WorkflowCatalog,
+  todayYmd: string,
+): { currentSteps: WorkflowStepRow[]; autoChecks: Set<string> } {
+  const empty = { currentSteps: [], autoChecks: new Set<string>() };
   const defaultWf = catalog.workflows.find((w) => w.is_default) ?? null;
   const workflowId = resolveWorkflowIdForEvent({
     eventWorkflowId: event.workflow_id,
@@ -343,37 +423,43 @@ function resolveStepsForEvent(
     },
     defaultWorkflowId: defaultWf?.id ?? null,
   });
-  if (!workflowId) return [];
-  const stageIds = new Set(
-    catalog.stages.filter((s) => s.workflow_id === workflowId).map((s) => s.id),
+  if (!workflowId || !catalog.workflows.some((w) => w.id === workflowId)) return empty;
+
+  const stages = catalog.stages.filter((s) => s.workflow_id === workflowId);
+  const stageIds = new Set(stages.filter((s) => s.is_active).map((s) => s.id));
+  const autoChecks = new Set(
+    catalog.steps.filter((s) => stageIds.has(s.stage_id) && s.auto_check).map((s) => s.auto_check as string),
   );
-  return catalog.steps.filter((s) => stageIds.has(s.stage_id));
+  const current = resolveCurrentStage(
+    stages,
+    {
+      status_group: statusGroupFromFlags(event.status),
+      event_date: event.event_date,
+      booked_date: event.booked_date ?? event.contract_signed_date,
+    },
+    todayYmd,
+  );
+  const currentSteps = current ? catalog.steps.filter((s) => s.stage_id === current.id) : [];
+  return { currentSteps, autoChecks };
 }
 
-function moneyInputFor(
-  event: LightEvent,
-  paid: number,
-  addonTotal: number,
-  moneyFree: boolean,
-): ListMoneyInput {
-  const pkgPrice = Number(
-    event.package_price_override ?? event.package_price_locked ?? event.package?.default_price ?? 0,
+function eventTotal(event: LightEvent, addonTotal: number): number {
+  const pkgPrice = Number(event.package_price_override ?? event.package_price_locked ?? event.package?.default_price ?? 0);
+  return (
+    pkgPrice +
+    addonTotal +
+    Number(event.overtime_fee ?? 0) +
+    Number(event.travel_fee ?? 0) +
+    Number(event.venue?.setup_fee ?? 0) -
+    Number(event.discount1_amount ?? 0) -
+    Number(event.discount2_amount ?? 0)
   );
-  const total = moneyFree
-    ? 0
-    : eventTotal({
-        packagePrice: pkgPrice,
-        addonTotal,
-        overtime: Number(event.overtime_fee ?? 0),
-        travel: Number(event.travel_fee ?? 0),
-        setupFee: Number(event.venue?.setup_fee ?? 0),
-        discount1: Number(event.discount1_amount ?? 0),
-        discount2: Number(event.discount2_amount ?? 0),
-      });
+}
+
+function moneyInputFor(event: LightEvent, related: RelatedBundles): ListMoneyInput {
   return {
-    moneyFree,
-    paid: moneyFree ? 0 : paid,
-    total,
+    paid: related.paidByEvent.get(event.id) ?? 0,
+    total: eventTotal(event, related.addonTotalByEvent.get(event.id) ?? 0),
     hide_financials: event.hide_financials,
     package: event.package,
     status: event.status,
@@ -381,209 +467,37 @@ function moneyInputFor(
   };
 }
 
-function toListRow(
-  event: LightEvent,
-  args: {
-    todayYmd: string;
-    moneyFree: boolean;
-    crew: EventListCrewMember[];
-    paid: number;
-    addonTotal: number;
-    chips: ReturnType<typeof attentionChipsForEvents> extends Map<string, infer V> ? V : never;
-  },
-): EventListRow {
-  const client = event.client;
-  const money = listMoneyColumn(moneyInputFor(event, args.paid, args.addonTotal, args.moneyFree));
-  return {
-    id: event.id,
-    eventNumber: event.event_number,
-    name: event.name?.trim() || "(unnamed)",
-    eventDate: event.event_date,
-    dateLabel: formatEventDateLabel(event.event_date),
-    relativeLabel: formatRelativeEventDate(event.event_date, args.todayYmd),
-    eventType: event.event_type?.name ?? null,
-    clientName: client ? `${client.first_name} ${client.last_name}`.trim() : null,
-    clientPhone: displayPhone(client?.cell_phone) || null,
-    venueName: event.venue?.name ?? null,
-    statusName: event.status?.name ?? null,
-    statusColor: event.status?.color ?? null,
-    statusFg: event.status?.text_color ?? null,
-    statusIsLeads: !!event.status?.is_leads_group,
-    money,
-    crew: args.crew,
-    attentionChips: args.chips,
-    needsAttention: eventNeedsAttention(args.chips),
-  };
-}
-
-function applyDropdownFilters(events: LightEvent[], query: EventListQuery, staffByEvent: Map<string, EventListCrewMember[]>): LightEvent[] {
-  return events.filter((e) => {
-    if (query.statusId && e.status_id !== query.statusId) return false;
-    if (query.venueId && e.venue_id !== query.venueId) return false;
-    if (query.typeId && e.event_type_id !== query.typeId) return false;
-    if (query.crewId) {
-      const crew = staffByEvent.get(e.id) ?? [];
-      if (!crew.some((c) => c.employeeId === query.crewId)) return false;
-    }
-    if (query.from && (!e.event_date || e.event_date.slice(0, 10) < query.from)) return false;
-    if (query.to && (!e.event_date || e.event_date.slice(0, 10) > query.to)) return false;
-    if (query.q) {
-      const needle = query.q.toLowerCase();
-      const hay = [
-        e.name,
-        e.client ? `${e.client.first_name} ${e.client.last_name}` : "",
-        e.venue?.name,
-        e.event_type?.name,
-        e.status?.name,
-        ...(staffByEvent.get(e.id) ?? []).map((c) => `${c.firstName} ${c.lastName}`),
-      ]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase();
-      if (!hay.includes(needle)) return false;
-    }
-    return true;
-  });
-}
-
-function sortEvents(events: LightEvent[], sort: EventListQuery["sort"]): LightEvent[] {
-  const copy = [...events];
-  copy.sort((a, b) => {
-    if (sort === "name") {
-      return (a.name ?? "").localeCompare(b.name ?? "", undefined, { sensitivity: "base" });
-    }
-    const ad = a.event_date ?? "";
-    const bd = b.event_date ?? "";
-    const cmp = ad.localeCompare(bd);
-    return sort === "date_desc" ? -cmp : cmp;
-  });
-  return copy;
-}
-
-export async function loadEventListV2(args: {
-  supabase: Sb;
-  fieldStaff: boolean;
-  userId: string;
-  role: string;
-  searchParams: Record<string, string | string[] | undefined>;
-}): Promise<EventListPageData> {
-  const { supabase, fieldStaff } = args;
-  const moneyFree = fieldStaff;
-  const src = eventSource(fieldStaff);
-  const canShareViews = args.role === "master_admin" || args.role === "admin";
-
-  const settingsRes = await supabase
-    .from("company_settings")
-    .select("timezone, workflows_enabled, event_page_v2")
-    .eq("id", true)
-    .maybeSingle();
-  const settings = settingsRes.data as {
-    timezone?: string | null;
-    workflows_enabled?: boolean | null;
-  } | null;
-  const todayYmd = todayYmdInTz(settings?.timezone || DEFAULT_COMPANY_TZ);
-  const workflowsEnabled = !!settings?.workflows_enabled;
-
-  let query = parseEventListSearchParams(args.searchParams);
-
-  const [savedViews, filterOptions, catalog] = await Promise.all([
-    loadSavedViews(supabase, args.userId).catch(() => []),
-    loadFilterOptions(supabase, src),
-    loadWorkflowCatalog(supabase, workflowsEnabled),
-  ]);
-
-  if (query.savedViewId) {
-    const saved = savedViews.find((v) => v.id === query.savedViewId);
-    if (saved) {
-      query = {
-        ...queryFromSavedFilters(saved.filters ?? {}, query),
-        savedViewId: saved.id,
-        page: query.page,
-        pageSize: query.pageSize,
-        showArchived: query.showArchived,
-      };
-    }
-  }
-
-  // Broad candidate pull with SQL date bounds for the active view (+ archived flag).
-  // Cap keeps memory bounded; in-memory view filters + pagination follow.
-  const bounds = sqlDateBoundsForView(query.view, todayYmd);
-  const fromBound = query.from ?? bounds.from;
-  const toBound = query.to ?? bounds.to;
-
-  let eventsQuery = supabase
-    .from(src.events)
-    .select(listSelect(fieldStaff))
-    .order("event_date", { ascending: query.sort !== "date_desc" })
-    .limit(800);
-
-  if (query.showArchived) eventsQuery = eventsQuery.not("archived_at", "is", null);
-  else eventsQuery = eventsQuery.is("archived_at", null);
-  if (fromBound) eventsQuery = eventsQuery.gte("event_date", fromBound);
-  if (toBound) eventsQuery = eventsQuery.lte("event_date", toBound);
-  if (query.statusId) eventsQuery = eventsQuery.eq("status_id", query.statusId);
-  if (query.venueId) eventsQuery = eventsQuery.eq("venue_id", query.venueId);
-  if (query.typeId) eventsQuery = eventsQuery.eq("event_type_id", query.typeId);
-
-  // For leads view, prefer status group via a second path when no status filter set:
-  // we filter in memory from embedded flags (avoids needing a join filter).
-
-  // Count candidates for "All" / upcoming-ish also need a wider set for chip counts.
-  // Load a parallel light set for counts without heavy embeds when possible.
-  const countSelect = listSelect(fieldStaff);
-  let countQuery = supabase
-    .from(src.events)
-    .select(countSelect)
-    .order("event_date", { ascending: true })
-    .limit(800);
-  if (query.showArchived) countQuery = countQuery.not("archived_at", "is", null);
-  else countQuery = countQuery.is("archived_at", null);
-
-  const [{ data: eventRows }, { data: countRows }] = await Promise.all([eventsQuery, countQuery]);
-
-  const pageEvents = ((eventRows ?? []) as unknown as Record<string, unknown>[]).map(normalizeEvent);
-  const allForCounts = ((countRows ?? []) as unknown as Record<string, unknown>[]).map(normalizeEvent);
-
-  // Merge ids so related bundles cover both page candidates and count set.
-  const idSet = new Set<string>([...pageEvents, ...allForCounts].map((e) => e.id));
-  // Prefer the richer pageEvents map when duplicate.
-  const byId = new Map<string, LightEvent>();
-  for (const e of allForCounts) byId.set(e.id, e);
-  for (const e of pageEvents) byId.set(e.id, e);
-  const universe = [...byId.values()];
-  const eventIds = [...idSet];
-
-  const related = await loadRelatedBundles(supabase, src, eventIds, moneyFree);
-
-  // Workflow step statuses for the universe (one query).
-  let statusesByEventId = new Map<string, EventStepStatusRow[]>();
-  if (workflowsEnabled && eventIds.length) {
-    const { data: stepStatuses } = await supabase
-      .from("event_step_status")
-      .select("event_id, step_id, done_at, done_by, source, note")
-      .in("event_id", eventIds);
-    statusesByEventId = new Map();
-    for (const row of (stepStatuses ?? []) as EventStepStatusRow[]) {
-      const list = statusesByEventId.get(row.event_id) ?? [];
-      list.push(row);
-      statusesByEventId.set(row.event_id, list);
-    }
-  }
-
+function computeAttention(
+  events: LightEvent[],
+  related: RelatedBundles,
+  catalog: WorkflowCatalog | null,
+  todayYmd: string,
+): Map<string, AttentionChip[]> {
   const stepsByEventId = new Map<string, WorkflowStepRow[]>();
-  const attentionFacts: ListAttentionFacts[] = universe.map((e) => {
-    const crew = related.staffByEvent.get(e.id) ?? [];
-    if (workflowsEnabled) stepsByEventId.set(e.id, resolveStepsForEvent(e, catalog));
+  const workflowChecksByEventId = new Map<string, ReadonlySet<string>>();
+  const facts: ListAttentionFacts[] = events.map((e) => {
+    if (catalog) {
+      const wf = workflowStepsForEvent(e, catalog, todayYmd);
+      stepsByEventId.set(e.id, wf.currentSteps);
+      workflowChecksByEventId.set(e.id, wf.autoChecks);
+    }
+    const money = moneyInputFor(e, related);
+    const venuePaid = eventFinancialsHidden(money);
     return {
       id: e.id,
       event_date: e.event_date,
-      booked_date: e.booked_date,
+      booked_date: e.booked_date ?? e.contract_signed_date,
       status_id: e.status_id,
       status_name: e.status?.name ?? null,
+      status_group: statusGroupFromFlags(e.status),
+      venue_paid: venuePaid,
       has_package: !!e.package_id,
       has_run_of_show: related.rosDone.has(e.id),
-      staff: crew.map((c) => ({ notified_at: c.notifiedAt })),
+      staff: related.staffFactsByEvent.get(e.id) ?? [],
       workflowFacts: {
+        quote_sent_date: e.quote_sent_date,
+        contract_sent_date: e.contract_sent_date,
+        contract_signed_date: e.contract_signed_date,
         status_group: statusGroupFromFlags(e.status),
         venue_id: e.venue_id,
         event_type_id: e.event_type_id,
@@ -593,103 +507,322 @@ export async function loadEventListV2(args: {
         journey_type_id: e.journey_type_id,
         workflow_id: e.workflow_id,
         workflow_override: !!e.workflow_override,
-        has_package: !!e.package_id,
-        has_run_of_show: related.rosDone.has(e.id),
-        deposit_value: Number(e.deposit_value ?? e.package?.deposit_value ?? 0),
-        payments_approved_total: related.paidByEvent.get(e.id) ?? 0,
-        balance_due: moneyInputFor(
-          e,
-          related.paidByEvent.get(e.id) ?? 0,
-          related.addonTotalByEvent.get(e.id) ?? 0,
-          moneyFree,
-        ).total - (related.paidByEvent.get(e.id) ?? 0),
+        client: e.client,
+        deposit_value: Number(e.deposit_value || e.package?.deposit_value || 0),
+        payments_approved_total: money.paid,
+        balance_due: money.total - money.paid,
       },
     };
   });
-
-  const chipsByEvent = attentionChipsForEvents({
-    events: attentionFacts,
+  return attentionChipsForEvents({
+    events: facts,
     todayYmd,
-    workflowsEnabled,
+    workflowsEnabled: !!catalog,
     stepsByEventId,
-    statusesByEventId,
+    workflowChecksByEventId,
+    statusesByEventId: related.statusesByEventId,
   });
+}
 
-  const matchInput = (e: LightEvent) => {
-    const crew = related.staffByEvent.get(e.id) ?? [];
-    const money = moneyInputFor(
-      e,
-      related.paidByEvent.get(e.id) ?? 0,
-      related.addonTotalByEvent.get(e.id) ?? 0,
-      moneyFree,
+type ListFilters = Pick<
+  EventListQuery,
+  "q" | "statusId" | "venueId" | "crewId" | "typeId" | "from" | "to" | "showArchived"
+>;
+
+/** In-memory twin of applySqlFilters() for the upcoming set. */
+function matchesFilters(e: LightEvent, f: ListFilters, related: RelatedBundles): boolean {
+  if (f.statusId && e.status_id !== f.statusId) return false;
+  if (f.venueId && e.venue_id !== f.venueId) return false;
+  if (f.typeId && e.event_type_id !== f.typeId) return false;
+  if (f.crewId && !(related.staffByEvent.get(e.id) ?? []).some((c) => c.employeeId === f.crewId)) return false;
+  const date = e.event_date?.slice(0, 10) ?? null;
+  if (f.from && (!date || date < f.from)) return false;
+  if (f.to && (!date || date > f.to)) return false;
+  return eventMatchesSearch(e, f.q);
+}
+
+type SearchIds = { clientIds: string[]; venueIds: string[] };
+
+async function resolveSearchIds(supabase: Sb, q: string): Promise<SearchIds> {
+  const [clients, venues] = await Promise.all([
+    supabase.from("clients").select("id, first_name, last_name, email").or(clientCandidateOrFilter(q)).limit(1000),
+    supabase.from("venues").select("id").ilike("name", `%${q}%`).limit(SEARCH_VENUE_ID_CAP),
+  ]);
+  const clientIds = ((clients.data ?? []) as Array<{ id: string; first_name: string | null; last_name: string | null; email: string | null }>)
+    .filter((c) => clientMatchesSearch(c, q))
+    .slice(0, SEARCH_CLIENT_ID_CAP)
+    .map((c) => c.id);
+  return { clientIds, venueIds: ((venues.data ?? []) as Array<{ id: string }>).map((v) => v.id) };
+}
+
+type SqlView = Extract<BuiltinViewId, "past" | "leads" | "all">;
+
+/** The slice of PostgREST's filter builder this loader uses (avoids deep generic types). */
+type EventsFilterBuilder = PromiseLike<{
+  data: unknown[] | null;
+  error: { message: string } | null;
+  count: number | null;
+}> & {
+  is(col: string, v: null): EventsFilterBuilder;
+  not(col: string, op: string, v: null): EventsFilterBuilder;
+  eq(col: string, v: string): EventsFilterBuilder;
+  gte(col: string, v: string): EventsFilterBuilder;
+  lte(col: string, v: string): EventsFilterBuilder;
+  lt(col: string, v: string): EventsFilterBuilder;
+  in(col: string, v: string[]): EventsFilterBuilder;
+  or(filter: string): EventsFilterBuilder;
+  order(col: string, opts?: { ascending?: boolean }): EventsFilterBuilder;
+  range(from: number, to: number): EventsFilterBuilder;
+};
+
+function eventsBuilder(supabase: Sb, select: string, head = false): EventsFilterBuilder {
+  return supabase
+    .from("events")
+    .select(select, head ? { count: "exact", head: true } : undefined) as unknown as EventsFilterBuilder;
+}
+
+/** Filters, archived toggle, and the view's own predicate, applied to a PostgREST builder. */
+function applySqlFilters(
+  b: EventsFilterBuilder,
+  view: SqlView,
+  f: ListFilters,
+  ctx: { todayYmd: string; leadStatusIds: string[]; searchIds: SearchIds | null },
+): EventsFilterBuilder {
+  let q = f.showArchived ? b.not("archived_at", "is", null) : b.is("archived_at", null);
+  if (view === "past") q = q.lt("event_date", ctx.todayYmd);
+  if (view === "leads") q = q.in("status_id", ctx.leadStatusIds.length ? ctx.leadStatusIds : ["00000000-0000-0000-0000-000000000000"]);
+  if (f.statusId) q = q.eq("status_id", f.statusId);
+  if (f.venueId) q = q.eq("venue_id", f.venueId);
+  if (f.typeId) q = q.eq("event_type_id", f.typeId);
+  if (f.crewId) q = q.eq("event_staff.employee_id", f.crewId);
+  if (f.from) q = q.gte("event_date", f.from);
+  if (f.to) q = q.lte("event_date", f.to);
+  if (f.q && ctx.searchIds) q = q.or(eventSearchOrFilter(f.q, ctx.searchIds));
+  return q;
+}
+
+/** Crew filter needs an inner embed so PostgREST can filter parents by it. */
+function selectWithCrew(base: string, f: ListFilters): string {
+  return f.crewId ? `${base}, event_staff!inner(employee_id)` : base;
+}
+
+/** Past browses newest first unless the user picks another order. */
+function effectiveSort(view: BuiltinViewId, sort: EventListQuery["sort"]): EventListQuery["sort"] {
+  return view === "past" && sort === "date" ? "date_desc" : sort;
+}
+
+function sortEvents(events: LightEvent[], sort: EventListQuery["sort"]): LightEvent[] {
+  return [...events].sort((a, b) => {
+    if (sort === "name") {
+      const c = (a.name ?? "").localeCompare(b.name ?? "", undefined, { sensitivity: "base" });
+      if (c) return c;
+    } else {
+      const c = (a.event_date ?? "").localeCompare(b.event_date ?? "");
+      if (c) return sort === "date_desc" ? -c : c;
+    }
+    return a.id.localeCompare(b.id);
+  });
+}
+
+function clampPage(page: number, pageSize: number, total: number): number {
+  const last = Math.max(1, Math.ceil(total / pageSize));
+  return Math.min(Math.max(1, page), last);
+}
+
+function toListRow(event: LightEvent, related: RelatedBundles, chips: AttentionChip[], todayYmd: string): EventListRow {
+  const client = event.client;
+  return {
+    id: event.id,
+    eventNumber: event.event_number,
+    name: event.name?.trim() || "(unnamed)",
+    eventDate: event.event_date,
+    dateLabel: formatEventDateLabel(event.event_date),
+    relativeLabel: formatRelativeEventDate(event.event_date, todayYmd),
+    eventType: event.event_type?.name ?? null,
+    clientName: client ? `${client.first_name ?? ""} ${client.last_name ?? ""}`.trim() || null : null,
+    clientPhone: displayPhone(client?.cell_phone) || null,
+    venueName: event.venue?.name ?? null,
+    statusName: event.status?.name ?? null,
+    statusColor: event.status?.color ?? null,
+    statusFg: event.status?.text_color ?? null,
+    statusIsLeads: !!event.status?.is_leads_group,
+    money: listMoneyColumn(moneyInputFor(event, related)),
+    crew: related.staffByEvent.get(event.id) ?? [],
+    attentionChips: chips,
+    needsAttention: eventNeedsAttention(chips),
+  };
+}
+
+export async function loadEventListV2(args: {
+  supabase: Sb;
+  canShareViews: boolean;
+  userId: string;
+  searchParams: Record<string, string | string[] | undefined>;
+}): Promise<EventListPageData> {
+  const { supabase } = args;
+
+  const settingsRes = await supabase
+    .from("company_settings")
+    .select("timezone, workflows_enabled")
+    .eq("id", true)
+    .maybeSingle();
+  const settings = (settingsRes.error ? null : settingsRes.data) as {
+    timezone?: string | null;
+    workflows_enabled?: boolean | null;
+  } | null;
+  const timeZone = settings?.timezone || DEFAULT_COMPANY_TZ;
+  const todayYmd = todayYmdInTz(timeZone);
+
+  let query = parseEventListSearchParams(args.searchParams);
+
+  const [savedViews, filterOptions, catalog] = await Promise.all([
+    loadSavedViews(supabase),
+    loadFilterOptions(supabase),
+    loadWorkflowCatalog(supabase, !!settings?.workflows_enabled),
+  ]);
+
+  if (query.savedViewId) {
+    const saved = savedViews.find((v) => v.id === query.savedViewId);
+    query = saved
+      ? {
+          ...queryFromSavedFilters(saved.filters ?? {}),
+          savedViewId: saved.id,
+          page: query.page,
+          pageSize: query.pageSize,
+          showArchived: query.showArchived,
+        }
+      : parseEventListSearchParams({ show: query.showArchived ? "archived" : undefined });
+  }
+  const savedQueries = savedViews.map((v) => ({
+    row: v,
+    query: queryFromSavedFilters(v.filters ?? {}, { showArchived: query.showArchived }),
+  }));
+
+  // --- Upcoming set: every upcoming event, unfiltered, so all chip counts come from one load.
+  const upcomingRaw = await fetchAllPages<Record<string, unknown>>(() => {
+    const b = eventsBuilder(supabase, EVENT_SELECT).gte("event_date", todayYmd);
+    return (query.showArchived ? b.not("archived_at", "is", null) : b.is("archived_at", null))
+      .order("event_date")
+      .order("id") as unknown as RangeQuery<Record<string, unknown>>;
+  }, "upcoming events");
+  const upcoming = upcomingRaw.map(normalizeEvent);
+  const upcomingRelated = await loadRelatedBundles(
+    supabase,
+    upcoming.map((e) => e.id),
+    !!catalog,
+  );
+  const upcomingChips = computeAttention(upcoming, upcomingRelated, catalog, todayYmd);
+
+  const matchInput = (e: LightEvent, related: RelatedBundles, chips: Map<string, AttentionChip[]>) => ({
+    event_date: e.event_date,
+    status_is_leads: !!e.status?.is_leads_group,
+    status_group: statusGroupFromFlags(e.status),
+    staff_count: (related.staffByEvent.get(e.id) ?? []).length,
+    attentionChips: chips.get(e.id) ?? [],
+    money: moneyInputFor(e, related),
+    todayYmd,
+  });
+  const upcomingMatches = (view: BuiltinViewId, f: ListFilters) =>
+    upcoming.filter(
+      (e) =>
+        matchesFilters(e, f, upcomingRelated) &&
+        matchesBuiltinView(view, matchInput(e, upcomingRelated, upcomingChips)),
     );
-    return {
-      event_date: e.event_date,
-      status_is_leads: !!e.status?.is_leads_group,
-      staff_count: crew.length,
-      attentionChips: chipsByEvent.get(e.id) ?? [],
-      money,
+
+  // --- SQL counts for past / leads / all (current filters) and for SQL-backed saved views.
+  const searchIdCache = new Map<string, Promise<SearchIds>>();
+  const searchIdsFor = (q: string): Promise<SearchIds | null> => {
+    if (!q) return Promise.resolve(null);
+    if (!searchIdCache.has(q)) searchIdCache.set(q, resolveSearchIds(supabase, q));
+    return searchIdCache.get(q)!;
+  };
+  const sqlCount = async (view: SqlView, f: ListFilters): Promise<number> => {
+    const searchIds = await searchIdsFor(f.q);
+    const b = eventsBuilder(supabase, selectWithCrew("id", f), true);
+    const { count, error } = await applySqlFilters(b, view, f, {
       todayYmd,
-    };
+      leadStatusIds: filterOptions.leadStatusIds,
+      searchIds,
+    });
+    if (error) throw new Error(`Events list: count ${view}: ${error.message}`);
+    return count ?? 0;
   };
 
-  // Chip counts from the wide universe (respect dropdown filters except the view itself).
-  const filteredForCounts = applyDropdownFilters(universe, { ...query, view: "all" }, related.staffByEvent);
-  const viewCounts: EventListPageData["viewCounts"] = BUILTIN_VIEWS.map((v) => {
-    const count = filteredForCounts.filter((e) => matchesBuiltinView(v.id, matchInput(e))).length;
-    return {
-      id: v.id,
-      label: v.label,
-      count,
-      href: `/events${eventListQueryString({ ...query, view: v.id, savedViewId: null, page: 1 })}`,
-      active: !query.savedViewId && query.view === v.id,
-    };
+  const SQL_VIEWS: SqlView[] = ["past", "leads", "all"];
+  const [sqlCounts, savedSqlCounts] = await Promise.all([
+    Promise.all(SQL_VIEWS.map((v) => sqlCount(v, query))),
+    Promise.all(
+      savedQueries.map((s) => (isUpcomingView(s.query.view) ? Promise.resolve(null) : sqlCount(s.query.view as SqlView, s.query))),
+    ),
+  ]);
+  const sqlCountByView = new Map(SQL_VIEWS.map((v, i) => [v, sqlCounts[i]]));
+
+  const viewCounts: EventListPageData["viewCounts"] = BUILTIN_VIEWS.map((v) => ({
+    id: v.id,
+    label: v.label,
+    count: isUpcomingView(v.id) ? upcomingMatches(v.id, query).length : sqlCountByView.get(v.id as SqlView) ?? 0,
+    href: `/events${eventListQueryString({ ...query, view: v.id, savedViewId: null, page: 1 })}`,
+    active: !query.savedViewId && query.view === v.id,
+  }));
+  savedQueries.forEach((s, i) => {
+    viewCounts.push({
+      id: `saved:${s.row.id}`,
+      label: s.row.name,
+      count: isUpcomingView(s.query.view) ? upcomingMatches(s.query.view, s.query).length : savedSqlCounts[i],
+      href: `/events${eventListQueryString({ savedViewId: s.row.id, showArchived: query.showArchived })}`,
+      active: query.savedViewId === s.row.id,
+      isSaved: true,
+      isShared: s.row.is_shared,
+      isOwn: s.row.user_id === args.userId,
+    });
   });
 
-  for (const saved of savedViews) {
-    const savedQuery = queryFromSavedFilters(saved.filters ?? {}, { showArchived: query.showArchived });
-    const count = filteredForCounts.filter((e) => {
-      if (savedQuery.view && !matchesBuiltinView(savedQuery.view, matchInput(e))) return false;
-      return applyDropdownFilters([e], savedQuery, related.staffByEvent).length > 0;
-    }).length;
-    viewCounts.push({
-      id: `saved:${saved.id}`,
-      label: saved.name,
-      count,
-      href: `/events${eventListQueryString({ ...query, savedViewId: saved.id, page: 1 })}`,
-      active: query.savedViewId === saved.id,
-      isSaved: true,
-      isShared: saved.is_shared,
-    });
+  // --- Active page.
+  let rows: EventListRow[];
+  let totalMatched: number;
+  const sort = effectiveSort(query.view, query.sort);
+
+  if (isUpcomingView(query.view)) {
+    const matched = sortEvents(upcomingMatches(query.view, query), sort);
+    totalMatched = matched.length;
+    query = { ...query, page: clampPage(query.page, query.pageSize, totalMatched) };
+    const start = (query.page - 1) * query.pageSize;
+    rows = matched
+      .slice(start, start + query.pageSize)
+      .map((e) => toListRow(e, upcomingRelated, upcomingChips.get(e.id) ?? [], todayYmd));
+  } else {
+    const view = query.view as SqlView;
+    totalMatched = sqlCountByView.get(view) ?? 0;
+    query = { ...query, page: clampPage(query.page, query.pageSize, totalMatched) };
+    const start = (query.page - 1) * query.pageSize;
+    const searchIds = await searchIdsFor(query.q);
+    let b = applySqlFilters(
+      eventsBuilder(supabase, selectWithCrew(EVENT_SELECT, query)),
+      view,
+      query,
+      { todayYmd, leadStatusIds: filterOptions.leadStatusIds, searchIds },
+    );
+    b = sort === "name" ? b.order("name") : b.order("event_date", { ascending: sort !== "date_desc" });
+    const { data, error } = totalMatched
+      ? await b.order("id").range(start, start + query.pageSize - 1)
+      : { data: [], error: null };
+    if (error) throw new Error(`Events list: ${view}: ${error.message}`);
+    const pageEvents = ((data ?? []) as unknown as Record<string, unknown>[]).map(normalizeEvent);
+    const related = await loadRelatedBundles(
+      supabase,
+      pageEvents.map((e) => e.id),
+      !!catalog,
+    );
+    const chips = computeAttention(pageEvents, related, catalog, todayYmd);
+    rows = pageEvents.map((e) => toListRow(e, related, chips.get(e.id) ?? [], todayYmd));
   }
-
-  // Active result set
-  let matched = applyDropdownFilters(universe, query, related.staffByEvent).filter((e) =>
-    matchesBuiltinView(query.view, matchInput(e)),
-  );
-  matched = sortEvents(matched, query.sort);
-
-  const totalMatched = matched.length;
-  const start = (query.page - 1) * query.pageSize;
-  const pageSlice = matched.slice(start, start + query.pageSize);
-
-  const rows: EventListRow[] = pageSlice.map((e) =>
-    toListRow(e, {
-      todayYmd,
-      moneyFree,
-      crew: related.staffByEvent.get(e.id) ?? [],
-      paid: related.paidByEvent.get(e.id) ?? 0,
-      addonTotal: related.addonTotalByEvent.get(e.id) ?? 0,
-      chips: chipsByEvent.get(e.id) ?? [],
-    }),
-  );
 
   const todayLabel = new Intl.DateTimeFormat("en-US", {
     weekday: "short",
     month: "short",
     day: "numeric",
     year: "numeric",
-    timeZone: settings?.timezone || DEFAULT_COMPANY_TZ,
+    timeZone,
   }).format(new Date());
 
   return {
@@ -699,14 +832,18 @@ export async function loadEventListV2(args: {
     rows,
     totalMatched,
     viewCounts,
-    ...filterOptions,
-    moneyFree,
-    workflowsEnabled,
-    canShareViews,
+    statusOptions: filterOptions.statusOptions,
+    venueOptions: filterOptions.venueOptions,
+    crewOptions: filterOptions.crewOptions,
+    typeOptions: filterOptions.typeOptions,
+    moneyFree: false,
+    workflowsEnabled: !!catalog,
+    canShareViews: args.canShareViews,
     savedViews: savedViews.map((v) => ({
       id: v.id,
       name: v.name,
       isShared: v.is_shared,
+      isOwn: v.user_id === args.userId,
       filters: (v.filters ?? {}) as Record<string, unknown>,
     })),
   };

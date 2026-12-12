@@ -33,7 +33,22 @@ function cleanId(value: string | null | undefined): string | null {
 function cleanYmd(value: string | null | undefined): string | null {
   if (!value) return null;
   const v = value.trim();
-  return YMD.test(v) ? v : null;
+  if (!YMD.test(v)) return null;
+  const d = new Date(`${v}T00:00:00Z`);
+  return Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== v ? null : v;
+}
+
+/**
+ * Search text as typed, minus characters that carry meaning inside a PostgREST
+ * `or=(...)` filter or an ILIKE pattern (`, ( ) * % \ "`), so the term can be
+ * interpolated into filters without changing their structure.
+ */
+export function sanitizeSearch(value: string | null | undefined): string {
+  return (value ?? "")
+    .replace(/[,()*%\\"]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 120);
 }
 
 export function parseEventListSearchParams(
@@ -67,7 +82,7 @@ export function parseEventListSearchParams(
   return {
     view,
     savedViewId,
-    q: (get("q") ?? "").trim().slice(0, 120),
+    q: sanitizeSearch(get("q")),
     statusId: cleanId(get("status")),
     venueId: cleanId(get("venue")),
     crewId: cleanId(get("crew")),
@@ -81,12 +96,22 @@ export function parseEventListSearchParams(
   };
 }
 
-/** Build a shareable query string from list state (omits defaults). */
+/**
+ * Build a shareable query string from list state (omits defaults).
+ * A saved view is just `?saved=<id>`: its filters live in the saved row, so
+ * any other filter in the URL would be ignored anyway.
+ */
 export function eventListQueryString(query: Partial<EventListQuery> & { view?: string }): string {
   const params = new URLSearchParams();
   const view = query.view ?? DEFAULT_VIEW;
-  if (query.savedViewId) params.set("saved", query.savedViewId);
-  else if (view !== DEFAULT_VIEW) params.set("view", view);
+  if (query.savedViewId) {
+    params.set("saved", query.savedViewId);
+    if (query.page && query.page > 1) params.set("page", String(query.page));
+    if (query.pageSize && query.pageSize !== DEFAULT_PAGE_SIZE) params.set("pageSize", String(query.pageSize));
+    if (query.showArchived) params.set("show", "archived");
+    return `?${params.toString()}`;
+  }
+  if (view !== DEFAULT_VIEW) params.set("view", view);
 
   if (query.q) params.set("q", query.q);
   if (query.statusId) params.set("status", query.statusId);

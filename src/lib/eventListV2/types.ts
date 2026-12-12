@@ -41,6 +41,8 @@ export type EventListViewCount = {
   active: boolean;
   isSaved?: boolean;
   isShared?: boolean;
+  /** Saved view owned by the viewer (they may delete it). */
+  isOwn?: boolean;
 };
 
 export type EventListFilterOption = { id: string; label: string };
@@ -59,5 +61,5 @@ export type EventListPageData = {
   moneyFree: boolean;
   workflowsEnabled: boolean;
   canShareViews: boolean;
-  savedViews: Array<{ id: string; name: string; isShared: boolean; filters: Record<string, unknown> }>;
+  savedViews: Array<{ id: string; name: string; isShared: boolean; isOwn: boolean; filters: Record<string, unknown> }>;
 };
