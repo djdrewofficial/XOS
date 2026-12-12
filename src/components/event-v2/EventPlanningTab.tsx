@@ -2,10 +2,7 @@ import type { ReactNode } from "react";
 import Link from "next/link";
 import { setEventPlanningSource } from "@/app/(app)/events/actions";
 import SaveButton from "@/components/SaveButton";
-import PlanningAppAccessCard, {
-  type MaskedJoinLink,
-  type PlanningMemberStatus,
-} from "@/components/event-v2/PlanningAppAccessCard";
+import PlanningAppAccessCard, { type PlanningAppAccessData } from "@/components/event-v2/PlanningAppAccessCard";
 import type { PlanningSource } from "@/lib/eventPageV2/planningSource";
 import type { DayOfMoment, ReadinessItem } from "@/lib/eventPageV2/readiness";
 import { staffOfficeName, type StaffNameFields } from "@/lib/staffDisplayName";
@@ -32,12 +29,16 @@ function OfficeStaffName({ employee }: { employee: StaffNameFields }) {
 export default function EventPlanningTab({
   eventId,
   source,
+  sourceColumnReady = true,
   canEdit,
   canManageAppAccess,
   readiness,
   dayOf,
   crew,
+  snapshot,
   sourceTools,
+  doNotPlay,
+  runOfShow,
   otherSourceLink,
   appAccess,
   guestReports,
@@ -46,22 +47,21 @@ export default function EventPlanningTab({
 }: {
   eventId: string;
   source: PlanningSource | null;
+  /** False until migration 00265 adds events.planning_source. */
+  sourceColumnReady?: boolean;
   canEdit: boolean;
   canManageAppAccess: boolean;
   readiness: ReadinessItem[];
   dayOf: DayOfMoment[];
   crew: Array<{ role: string; employee: StaffNameFields }>;
+  snapshot: { packageName: string | null; addons: Array<{ name: string; qty: number }> };
   /** Active source tools (planner card / vibo tools). */
   sourceTools: ReactNode;
+  doNotPlay: ReactNode;
+  runOfShow: ReactNode;
   /** Small link to the other source when one is chosen. */
   otherSourceLink: ReactNode;
-  appAccess: {
-    members: PlanningMemberStatus[];
-    invites: Array<{ id: string; name: string | null; role: string; status: "pending" | "expired" }>;
-    maskedLinks: MaskedJoinLink[];
-    linksError: string | null;
-    demoMode: boolean;
-  };
+  appAccess: PlanningAppAccessData;
   guestReports: ReactNode;
   planningCall: ReactNode;
   internalNotes: ReactNode;
@@ -93,7 +93,12 @@ export default function EventPlanningTab({
           )}
         </div>
 
-        {canEdit ? (
+        {canEdit && !sourceColumnReady ? (
+          <p className="mt-3 text-sm text-zinc-500">
+            {source === "xos" ? "Using XOS Planner (auto)." : source === "vibo" ? "Using Vibo (auto)." : "No planning source yet."}{" "}
+            Switching needs a one-time setup: apply migration <code>00265_planning_source.sql</code>.
+          </p>
+        ) : canEdit ? (
           <form action={setEventPlanningSource.bind(null, eventId)} className="mt-4 flex flex-wrap items-end gap-2">
             <div className="min-w-40 flex-1">
               <label className="mb-1 block text-xs font-medium text-zinc-500">Source</label>
@@ -117,6 +122,7 @@ export default function EventPlanningTab({
       </div>
 
       {sourceTools}
+      {doNotPlay}
 
       {/* Readiness */}
       <div className="card p-4 sm:p-5" id="readiness">
@@ -166,27 +172,46 @@ export default function EventPlanningTab({
               </div>
             </li>
           ))}
-          {readiness.length === 0 && <li className="text-sm text-zinc-500">Pick a planning source to see the checklist.</li>}
+          {readiness.length === 0 && <li className="text-sm text-zinc-500">Checklist unavailable.</li>}
         </ul>
+        {runOfShow && <div className="mt-4">{runOfShow}</div>}
       </div>
 
       {/* Day-of preview */}
       <div className="card p-4 sm:p-5" id="day-of">
         <h2 className="card-title">Day-of preview</h2>
         <p className="mt-1 text-sm text-zinc-500">Read-only run of show the DJ will see on site.</p>
-        {crew.length > 0 && (
-          <div className="mt-3">
+        <div className="mt-3 grid gap-4 text-sm sm:grid-cols-2">
+          <div className="min-w-0">
             <div className="label-xs">Crew</div>
-            <ul className="mt-1 space-y-0.5 text-sm">
-              {crew.map((c, i) => (
-                <li key={i}>
-                  <OfficeStaffName employee={c.employee} />
-                  <span className="text-zinc-400"> · {c.role}</span>
-                </li>
-              ))}
-            </ul>
+            {crew.length > 0 ? (
+              <ul className="mt-1 space-y-0.5">
+                {crew.map((c, i) => (
+                  <li key={i} className="break-words">
+                    <OfficeStaffName employee={c.employee} />
+                    <span className="text-zinc-400"> · {c.role}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="mt-1 text-zinc-500">None assigned yet</p>
+            )}
           </div>
-        )}
+          <div className="min-w-0">
+            <div className="label-xs">Package &amp; add-ons</div>
+            <p className="mt-1">{snapshot.packageName ?? "No package"}</p>
+            {snapshot.addons.length > 0 && (
+              <ul className="mt-1 text-zinc-500">
+                {snapshot.addons.map((a, i) => (
+                  <li key={i}>
+                    + {a.name}
+                    {a.qty > 1 ? ` ×${a.qty}` : ""}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
         {dayOf.length === 0 ? (
           <p className="mt-3 text-sm text-zinc-500">
             {source === "vibo"
@@ -218,15 +243,7 @@ export default function EventPlanningTab({
         )}
       </div>
 
-      <PlanningAppAccessCard
-        eventId={eventId}
-        members={appAccess.members}
-        invites={appAccess.invites}
-        maskedLinks={appAccess.maskedLinks}
-        linksError={appAccess.linksError}
-        demoMode={appAccess.demoMode}
-        canManage={canManageAppAccess}
-      />
+      <PlanningAppAccessCard eventId={eventId} data={appAccess} canManage={canManageAppAccess} />
 
       {guestReports}
 

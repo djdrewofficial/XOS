@@ -36,7 +36,7 @@ describe("event page v2: Overview stays light", () => {
 
   it("loads join links and app invites only where App Access renders", () => {
     assert.match(page, /wantAppAccess = eventPageV2 \? activeTab === "planning" : want\("client"\)/);
-    assert.match(page, /joinLinkState = wantAppAccess \?/);
+    assert.match(page, /wantAppAccess \? loadJoinLinks\(id\) :/);
   });
 });
 
