@@ -6,11 +6,13 @@
 -- (owner/admin may override with a logged reason), and exposes availability /
 -- shortage helpers for the Crew & Gear tab and Gear board.
 --
--- Additive only. Does not modify existing equipment_items / equipment_systems
--- rows (no gear_type_id backfill). Seeds gear types by fixed id.
+-- Additive only. Does not modify existing equipment_items / equipment_systems /
+-- event rows (no gear_type_id or status backfill; null status reads as active).
+-- Seeds gear types by fixed id.
 --
--- Behind company_settings.event_page_v2 in the app. Flag-off equipment paths
--- stay as they are today.
+-- Behind company_settings.event_page_v2: the double-book guard, the add-on /
+-- package sync triggers and the sync RPC all return immediately while the flag
+-- is off, so classic Crew / Equipment behave exactly as today.
 --
 -- DO NOT apply to production without Drew's explicit OK.
 
@@ -95,11 +97,6 @@ alter table public.equipment_systems
 
 alter table public.equipment_systems
   alter column status set default 'active';
-
--- Backfill status for rows that still have null (additive; does not invent gear_type_id).
-update public.equipment_systems
-set status = 'active'
-where status is null;
 
 do $$
 begin
@@ -269,7 +266,26 @@ comment on column public.event_equipment.double_book_override_reason is
   'When set by owner/admin, allows the same case on two events the same day. Logged in event_logs.';
 
 -- ---------------------------------------------------------------------------
+-- Flag helper: every gear trigger / RPC below is a no-op while this is false.
+-- ---------------------------------------------------------------------------
+create or replace function public.xos_gear_v2_enabled()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select coalesce((select cs.event_page_v2 from public.company_settings cs where cs.id = true), false);
+$$;
+revoke all on function public.xos_gear_v2_enabled() from public, anon;
+grant execute on function public.xos_gear_v2_enabled() to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
 -- Same-case / same-date conflict (allow owner/admin override with reason)
+--
+-- Compares events.event_date (a local calendar date), never timestamps. Only
+-- other events that hold gear count: not archived, and no status yet or a
+-- status that counts toward availability (leads / cancelled do not block).
 -- ---------------------------------------------------------------------------
 create or replace function public.xos_case_on_other_event(
   p_system_id uuid,
@@ -289,14 +305,17 @@ as $$
   select ee.id, e.id, e.name
   from public.event_equipment ee
   join public.events e on e.id = ee.event_id
+  left join public.event_statuses es on es.id = e.status_id
   where ee.system_id = p_system_id
     and ee.event_id is distinct from p_event_id
     and e.event_date = p_event_date
     and e.archived_at is null
+    and (e.status_id is null or coalesce(es.counts_availability, false))
   limit 5;
 $$;
-revoke all on function public.xos_case_on_other_event(uuid, uuid, date) from public, anon;
-grant execute on function public.xos_case_on_other_event(uuid, uuid, date) to authenticated, service_role;
+-- Internal to the trigger below; returns other events' names, so not exposed.
+revoke all on function public.xos_case_on_other_event(uuid, uuid, date) from public, anon, authenticated;
+grant execute on function public.xos_case_on_other_event(uuid, uuid, date) to service_role;
 
 create or replace function public.trg_event_equipment_case_date_conflict()
 returns trigger
@@ -310,6 +329,18 @@ declare
   v_reason text;
 begin
   if new.system_id is null then
+    return new;
+  end if;
+
+  -- Classic equipment (flag off) keeps today's behavior: no blocking.
+  if not public.xos_gear_v2_enabled() then
+    return new;
+  end if;
+
+  -- Only a new placement (insert, or a changed case/event) is checked.
+  if tg_op = 'UPDATE'
+     and new.system_id is not distinct from old.system_id
+     and new.event_id is not distinct from old.event_id then
     return new;
   end if;
 
@@ -338,10 +369,11 @@ begin
       using errcode = '42501';
   end if;
 
+  -- Actor comes from the session (auth.uid()), never from the client payload.
   insert into public.event_logs (event_id, actor, action)
   values (
     new.event_id,
-    public.xos_session_actor(),
+    coalesce(public.xos_session_actor(), 'system'),
     format(
       'Case double-book override: system %s also on event %s (%s). Reason: %s',
       new.system_id,
@@ -354,6 +386,7 @@ begin
   return new;
 end;
 $$;
+revoke all on function public.trg_event_equipment_case_date_conflict() from public, anon;
 
 drop trigger if exists event_equipment_case_date_conflict on public.event_equipment;
 create trigger event_equipment_case_date_conflict
@@ -363,109 +396,91 @@ create trigger event_equipment_case_date_conflict
 
 -- ---------------------------------------------------------------------------
 -- Sync requirements from package + addon defaults (flag-gated, keeps manuals)
+--
+-- Upserts one auto row per (event, gear type, source) and deletes only auto
+-- rows whose type is no longer wanted. Manual rows are never touched; kept
+-- auto rows keep their id (so event_equipment.requirement_id links survive)
+-- and their venue_provides flag. ON CONFLICT on the partial unique index
+-- makes concurrent syncs safe.
 -- ---------------------------------------------------------------------------
-create or replace function public.sync_event_gear_requirements(p_event_id uuid)
+create or replace function public.xos_sync_event_gear_requirements(p_event_id uuid)
 returns jsonb
 language plpgsql
 security definer
 set search_path = public
 as $$
 declare
-  v_flag boolean := false;
   v_pkg uuid;
-  v_upserted int := 0;
+  v_changed int := 0;
+  v_removed int := 0;
   v_kept_manual int := 0;
 begin
-  if auth.uid() is not null
-     and not public.xos_is_office_staff()
-     and coalesce(auth.role(), '') <> 'service_role'
-     and coalesce(current_setting('role', true), 'none') not in ('service_role', 'none') then
-    raise exception 'sync_event_gear_requirements: office staff only'
-      using errcode = '42501';
-  end if;
-
-  select coalesce(cs.event_page_v2, false) into v_flag
-  from public.company_settings cs
-  where cs.id = true;
-
-  if not coalesce(v_flag, false) then
+  if not public.xos_gear_v2_enabled() then
     return jsonb_build_object('skipped', true, 'reason', 'event_page_v2_off');
   end if;
 
   select package_id into v_pkg from public.events where id = p_event_id;
   if not found then
-    raise exception 'sync_event_gear_requirements: event not found';
+    -- e.g. event_addons cascade while the event itself is being deleted
+    return jsonb_build_object('skipped', true, 'reason', 'event_not_found');
   end if;
 
-  -- Snapshot venue_provides for auto rows, replace those rows, restore the flag.
-  -- Manual rows are never deleted.
-  with preserved as (
-    select gear_type_id, source, venue_provides
-    from public.event_gear_requirements
-    where event_id = p_event_id and source in ('package', 'addon')
-  ),
-  del as (
-    delete from public.event_gear_requirements
-    where event_id = p_event_id and source in ('package', 'addon')
-    returning 1
-  ),
-  pkg_ins as (
-    insert into public.event_gear_requirements (
-      event_id, gear_type_id, quantity, service_category_id, source, venue_provides, updated_at
-    )
+  with desired as (
     select
-      p_event_id,
+      'package'::text as source,
       ped.gear_type_id,
-      greatest(sum(ped.quantity)::int, 1),
-      coalesce(
-        (array_agg(ped.service_category_id) filter (where ped.service_category_id is not null))[1],
-        (select gt.service_category_id from public.gear_types gt where gt.id = ped.gear_type_id)
-      ),
-      'package',
-      coalesce((
-        select p.venue_provides from preserved p
-        where p.gear_type_id = ped.gear_type_id and p.source = 'package'
-        limit 1
-      ), false),
-      now()
+      greatest(sum(ped.quantity), 1)::int as quantity,
+      (array_agg(ped.service_category_id) filter (where ped.service_category_id is not null))[1] as cat
     from public.package_equipment_defaults ped
     where v_pkg is not null
       and ped.package_id = v_pkg
       and ped.gear_type_id is not null
     group by ped.gear_type_id
-    returning id
-  ),
-  addon_ins as (
-    insert into public.event_gear_requirements (
-      event_id, gear_type_id, quantity, service_category_id, source, venue_provides, updated_at
-    )
+    union all
     select
-      p_event_id,
+      'addon'::text,
       aed.gear_type_id,
-      greatest(sum(aed.quantity * coalesce(ea.quantity, 1))::int, 1),
-      coalesce(
-        (array_agg(aed.service_category_id) filter (where aed.service_category_id is not null))[1],
-        (select gt.service_category_id from public.gear_types gt where gt.id = aed.gear_type_id)
-      ),
-      'addon',
-      coalesce((
-        select p.venue_provides from preserved p
-        where p.gear_type_id = aed.gear_type_id and p.source = 'addon'
-        limit 1
-      ), false),
-      now()
+      greatest(sum(aed.quantity * greatest(coalesce(ea.quantity, 1), 1)), 1)::int,
+      (array_agg(aed.service_category_id) filter (where aed.service_category_id is not null))[1]
     from public.event_addons ea
     join public.addon_equipment_defaults aed on aed.addon_id = ea.addon_id
     where ea.event_id = p_event_id
       and aed.gear_type_id is not null
     group by aed.gear_type_id
-    returning id
+  ),
+  resolved as (
+    select d.source, d.gear_type_id, d.quantity,
+           coalesce(d.cat, gt.service_category_id) as service_category_id
+    from desired d
+    join public.gear_types gt on gt.id = d.gear_type_id
+  ),
+  up as (
+    insert into public.event_gear_requirements as r (
+      event_id, gear_type_id, quantity, service_category_id, source
+    )
+    select p_event_id, x.gear_type_id, x.quantity, x.service_category_id, x.source
+    from resolved x
+    on conflict (event_id, gear_type_id, source) where source in ('package', 'addon')
+    do update set
+      quantity = excluded.quantity,
+      service_category_id = excluded.service_category_id,
+      updated_at = now()
+    where (r.quantity, r.service_category_id)
+          is distinct from (excluded.quantity, excluded.service_category_id)
+    returning 1
+  ),
+  gone as (
+    delete from public.event_gear_requirements r
+    where r.event_id = p_event_id
+      and r.source in ('package', 'addon')
+      and not exists (
+        select 1 from resolved x
+        where x.source = r.source and x.gear_type_id = r.gear_type_id
+      )
+    returning 1
   )
-  select
-    (select count(*)::int from del) * 0
-    + (select count(*)::int from pkg_ins)
-    + (select count(*)::int from addon_ins)
-  into v_upserted;
+  select (select count(*) from up)::int, (select count(*) from gone)::int
+  into v_changed, v_removed;
 
   select count(*)::int into v_kept_manual
   from public.event_gear_requirements
@@ -473,16 +488,99 @@ begin
 
   return jsonb_build_object(
     'skipped', false,
-    'upserted', v_upserted,
+    'upserted', v_changed,
+    'removed', v_removed,
     'manual_kept', v_kept_manual
   );
+end;
+$$;
+revoke all on function public.xos_sync_event_gear_requirements(uuid) from public, anon, authenticated;
+grant execute on function public.xos_sync_event_gear_requirements(uuid) to service_role;
+
+-- RPC for the "Resync" button and server code: office staff (or service role).
+create or replace function public.sync_event_gear_requirements(p_event_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if not public.xos_gear_v2_enabled() then
+    return jsonb_build_object('skipped', true, 'reason', 'event_page_v2_off');
+  end if;
+
+  if auth.uid() is not null and not public.xos_is_office_staff() then
+    raise exception 'sync_event_gear_requirements: office staff only'
+      using errcode = '42501';
+  end if;
+
+  return public.xos_sync_event_gear_requirements(p_event_id);
 end;
 $$;
 revoke all on function public.sync_event_gear_requirements(uuid) from public, anon;
 grant execute on function public.sync_event_gear_requirements(uuid) to authenticated, service_role;
 
+-- Keep requirements in step with every add-on / package write path (UI, mobile,
+-- MCP, payer tools). Each trigger returns immediately while the flag is off.
+create or replace function public.trg_event_addons_gear_sync()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if not public.xos_gear_v2_enabled() then
+    return null;
+  end if;
+  if tg_op in ('INSERT', 'UPDATE') then
+    perform public.xos_sync_event_gear_requirements(new.event_id);
+  end if;
+  if tg_op = 'DELETE' or (tg_op = 'UPDATE' and old.event_id is distinct from new.event_id) then
+    perform public.xos_sync_event_gear_requirements(old.event_id);
+  end if;
+  return null;
+end;
+$$;
+revoke all on function public.trg_event_addons_gear_sync() from public, anon;
+
+drop trigger if exists event_addons_gear_sync on public.event_addons;
+create trigger event_addons_gear_sync
+  after insert or delete or update of addon_id, quantity, event_id
+  on public.event_addons
+  for each row execute function public.trg_event_addons_gear_sync();
+
+create or replace function public.trg_events_package_gear_sync()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if not public.xos_gear_v2_enabled() then
+    return null;
+  end if;
+  perform public.xos_sync_event_gear_requirements(new.id);
+  return null;
+end;
+$$;
+revoke all on function public.trg_events_package_gear_sync() from public, anon;
+
+drop trigger if exists events_package_gear_sync on public.events;
+create trigger events_package_gear_sync
+  after update of package_id on public.events
+  for each row
+  when (old.package_id is distinct from new.package_id)
+  execute function public.trg_events_package_gear_sync();
+
+drop trigger if exists events_package_gear_sync_ins on public.events;
+create trigger events_package_gear_sync_ins
+  after insert on public.events
+  for each row
+  when (new.package_id is not null)
+  execute function public.trg_events_package_gear_sync();
+
 -- ---------------------------------------------------------------------------
--- Availability + shortages
+-- Availability + shortages (same "holds gear" rule as the double-book guard)
 -- ---------------------------------------------------------------------------
 create or replace function public.gear_availability(p_date date)
 returns table (
@@ -500,8 +598,7 @@ security definer
 set search_path = public
 as $$
 begin
-  if auth.uid() is not null and not public.xos_is_office_staff()
-     and coalesce(auth.role(), '') <> 'service_role' then
+  if auth.uid() is not null and not public.xos_is_office_staff() then
     raise exception 'gear_availability: office staff only' using errcode = '42501';
   end if;
 
@@ -522,12 +619,15 @@ begin
       coalesce(sum(coalesce(s.contents_qty, 1)), 0)::int as assigned
     from public.event_equipment ee
     join public.events e on e.id = ee.event_id
+    left join public.event_statuses es on es.id = e.status_id
     join public.equipment_systems s on s.id = ee.system_id
     where e.event_date = p_date
       and e.archived_at is null
+      and (e.status_id is null or coalesce(es.counts_availability, false))
       and ee.system_id is not null
       and s.gear_type_id is not null
       and coalesce(s.status, 'active') = 'active'
+      and s.is_active
     group by s.gear_type_id
   )
   select
@@ -562,8 +662,7 @@ security definer
 set search_path = public
 as $$
 begin
-  if auth.uid() is not null and not public.xos_is_office_staff()
-     and coalesce(auth.role(), '') <> 'service_role' then
+  if auth.uid() is not null and not public.xos_is_office_staff() then
     raise exception 'gear_shortages: office staff only' using errcode = '42501';
   end if;
 
@@ -576,8 +675,10 @@ begin
       )::int as needed
     from public.event_gear_requirements egr
     join public.events e on e.id = egr.event_id
+    left join public.event_statuses es on es.id = e.status_id
     where e.event_date = p_date
       and e.archived_at is null
+      and (e.status_id is null or coalesce(es.counts_availability, false))
     group by egr.gear_type_id
   ),
   caps as (

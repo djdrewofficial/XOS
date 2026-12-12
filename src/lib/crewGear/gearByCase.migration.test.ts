@@ -99,6 +99,30 @@ describe("gear by case SQL (00264)", { timeout: 240_000 }, () => {
     assert.doesNotMatch(migrationSql, /\bdrop\s+(table|column)\b/i);
   });
 
+  it("applying 00264 over existing data leaves equipment / event rows untouched", async () => {
+    const old = await replayMigrations({ through: "00263" });
+    await old.exec(`
+      insert into equipment_systems (id, name, qr_code, is_active) values ('${SYS_A}', 'Old Case', 'XS-OLD1', true);
+      insert into events (id, name, event_date) values ('${EV_A}', 'Old A', '${EVENT_DATE}'), ('${EV_B}', 'Old B', '${EVENT_DATE}');
+      insert into event_equipment (event_id, system_id, quantity) values ('${EV_A}', '${SYS_A}', 1), ('${EV_B}', '${SYS_A}', 1);
+    `);
+    const snapshot = async () =>
+      JSON.stringify([
+        await q(old, "select id, name, qr_code, is_active from equipment_systems order by id"),
+        await q(old, "select id, event_id, system_id, quantity, packed from event_equipment order by id"),
+        await q(old, "select id, name, event_date, package_id from events order by id"),
+      ]);
+    const before = await snapshot();
+    await old.exec(migrationSql);
+    assert.equal(await snapshot(), before);
+    const sys = await one(old, "select gear_type_id, status, contents_qty from equipment_systems where id = $1", [SYS_A]);
+    assert.deepEqual([sys?.gear_type_id, sys?.status, sys?.contents_qty], [null, null, null]);
+    // A pre-existing same-day pair is not rewritten, and can still be edited.
+    await old.exec("update company_settings set event_page_v2 = true where id = true");
+    assert.equal(await errorOf(() => old.exec(`update event_equipment set packed = true where system_id = '${SYS_A}'`)), null);
+    await old.close();
+  });
+
   it("seeds 8 gear types by fixed GEAR_TYPE_IDS", async () => {
     const rows = await q(db, "select id, name, unit, sort_order from gear_types order by sort_order");
     assert.equal(rows.length, 8);
@@ -126,8 +150,6 @@ describe("gear by case SQL (00264)", { timeout: 240_000 }, () => {
     );
     assert.equal(systems.length, 3);
     assert.ok(systems.every((r) => r.gear_type_id === null));
-    // Status backfill only — still additive, no type invention.
-    assert.ok(systems.every((r) => r.status === "active"));
     const item = await one(db, "select gear_type_id from equipment_items where id = $1", [ITEM_OLD]);
     assert.equal(item?.gear_type_id, null);
   });
@@ -178,7 +200,8 @@ describe("gear by case SQL (00264)", { timeout: 240_000 }, () => {
       one(db, "select sync_event_gear_requirements($1) as j", [EV_A]),
     );
     assert.equal(n((second?.j as { manual_kept?: number })?.manual_kept), 1);
-    assert.equal(n((second?.j as { upserted?: number })?.upserted), 2);
+    // Only the package row changed (10 → 12); the addon row is left as is.
+    assert.equal(n((second?.j as { upserted?: number })?.upserted), 1);
 
     const rows = await q(
       db,
@@ -213,10 +236,11 @@ describe("gear by case SQL (00264)", { timeout: 240_000 }, () => {
        from event_gear_requirements where event_id = $1 order by id`,
       [EV_A],
     );
-    // Idempotent: same logical rows (ids may rotate on delete+insert of auto rows).
+    // Idempotent: identical rows, ids included (auto rows are upserted, not recreated).
+    assert.equal(n((third?.j as { upserted?: number })?.upserted), 0);
     assert.deepEqual(
-      snap2.map((r) => [r.gear_type_id, n(r.quantity), r.source, r.venue_provides]).sort(),
-      snap.map((r) => [r.gear_type_id, n(r.quantity), r.source, r.venue_provides]).sort(),
+      snap2.map((r) => [r.id, r.gear_type_id, n(r.quantity), r.source, r.venue_provides]),
+      snap.map((r) => [r.id, r.gear_type_id, n(r.quantity), r.source, r.venue_provides]),
     );
   });
 
@@ -409,5 +433,180 @@ describe("gear by case SQL (00264)", { timeout: 240_000 }, () => {
       asUser(db, field, () => one(db, "select sync_event_gear_requirements($1) as j", [EV_A])),
     );
     assert.match(syncField ?? "", /office staff only|42501|permission/i);
+
+    const coupleAvail = await errorOf(() =>
+      asUser(db, couple, () => q(db, "select * from gear_availability($1::date)", [EVENT_DATE])),
+    );
+    assert.match(coupleAvail ?? "", /office staff only|42501|permission/i);
+    const coupleSync = await errorOf(() =>
+      asUser(db, couple, () => one(db, "select sync_event_gear_requirements($1) as j", [EV_A])),
+    );
+    assert.match(coupleSync ?? "", /office staff only|42501|permission/i);
+
+    // Internal helpers are not callable from the API at all.
+    const peek = await errorOf(() =>
+      asUser(db, sales, () =>
+        q(db, "select * from xos_case_on_other_event($1, $2, $3::date)", [SYS_A, EV_B, EVENT_DATE]),
+      ),
+    );
+    assert.match(peek ?? "", /permission denied/i);
+    const internal = await errorOf(() =>
+      asUser(db, master, () => one(db, "select xos_sync_event_gear_requirements($1) as j", [EV_A])),
+    );
+    assert.match(internal ?? "", /permission denied/i);
+  });
+
+  it("resync keeps requirement links + venue_provides; add-on and package triggers drop only their auto rows", async () => {
+    const pkgReq = await one(
+      db,
+      "select id from event_gear_requirements where event_id = $1 and source = 'package'",
+      [EV_A],
+    );
+    await db.exec(`
+      update event_equipment set requirement_id = '${pkgReq?.id}'
+      where event_id = '${EV_A}' and system_id = '${SYS_A}';
+      update event_gear_requirements set venue_provides = true
+      where event_id = '${EV_A}' and source = 'addon';
+    `);
+    await asUser(db, sales, () => one(db, "select sync_event_gear_requirements($1) as j", [EV_A]));
+    const link = await one(
+      db,
+      "select requirement_id from event_equipment where event_id = $1 and system_id = $2",
+      [EV_A, SYS_A],
+    );
+    assert.equal(link?.requirement_id, pkgReq?.id);
+
+    // Add-on quantity edit (any write path) re-syncs via trigger, keeping venue_provides.
+    await asUser(db, master, () => db.exec(`update event_addons set quantity = 3 where event_id = '${EV_A}'`));
+    const addonRow = await one(
+      db,
+      "select quantity, venue_provides from event_gear_requirements where event_id = $1 and source = 'addon'",
+      [EV_A],
+    );
+    assert.equal(n(addonRow?.quantity), 3);
+    assert.equal(addonRow?.venue_provides, true);
+
+    // Add-on removal drops the addon row only.
+    await asUser(db, master, () => db.exec(`delete from event_addons where event_id = '${EV_A}'`));
+    const afterAddon = await q(
+      db,
+      "select source from event_gear_requirements where event_id = $1 order by source",
+      [EV_A],
+    );
+    assert.deepEqual(afterAddon.map((r) => r.source), ["manual", "package"]);
+
+    // Package cleared → package row removed, case link nulled, manual kept.
+    await asUser(db, master, () => db.exec(`update events set package_id = null where id = '${EV_A}'`));
+    const afterPkg = await q(db, "select source from event_gear_requirements where event_id = $1", [EV_A]);
+    assert.deepEqual(afterPkg.map((r) => r.source), ["manual"]);
+    const unlinked = await one(
+      db,
+      "select requirement_id from event_equipment where event_id = $1 and system_id = $2",
+      [EV_A, SYS_A],
+    );
+    assert.equal(unlinked?.requirement_id, null);
+
+    await asUser(db, master, () => db.exec(`update events set package_id = '${PKG}' where id = '${EV_A}'`));
+    const back = await one(
+      db,
+      "select quantity from event_gear_requirements where event_id = $1 and source = 'package'",
+      [EV_A],
+    );
+    assert.equal(n(back?.quantity), 12);
+  });
+
+  it("deleting an event with gear add-ons cascades cleanly while the flag is on", async () => {
+    const EV_DEL = "e7000000-0000-4000-8000-0000000000de";
+    await db.exec(`
+      insert into events (id, name, client_id, event_date, package_id)
+      values ('${EV_DEL}', 'Doomed', '${clientId}', '2027-11-01', '${PKG}');
+      insert into event_addons (event_id, addon_id, quantity) values ('${EV_DEL}', '${ADDON}', 1);
+    `);
+    const before = await one(db, "select count(*)::int as n from event_gear_requirements where event_id = $1", [EV_DEL]);
+    assert.equal(n(before?.n), 2);
+    assert.equal(await errorOf(() => db.exec(`delete from events where id = '${EV_DEL}'`)), null);
+    const after = await one(db, "select count(*)::int as n from event_gear_requirements where event_id = $1", [EV_DEL]);
+    assert.equal(n(after?.n), 0);
+  });
+
+  it("service-role override is allowed and logged as 'system' (event_logs.actor is not null)", async () => {
+    const EV_SVC = "e7000000-0000-4000-8000-0000000000c5";
+    await db.exec(`
+      insert into events (id, name, client_id, event_date) values ('${EV_SVC}', 'Svc', '${clientId}', '${EVENT_DATE}');
+    `);
+    const err = await errorOf(() =>
+      asServiceRole(db, () =>
+        db.exec(`
+          insert into event_equipment (event_id, system_id, quantity, double_book_override_reason)
+          values ('${EV_SVC}', '${SYS_A}', 1, 'svc override')
+        `),
+      ),
+    );
+    assert.equal(err, null);
+    const log = await one(db, "select actor from event_logs where event_id = $1 and action ilike '%svc override%'", [EV_SVC]);
+    assert.equal(log?.actor, "system");
+  });
+
+  it("leads / cancelled events neither block a case nor count toward shortages", async () => {
+    const D = "2027-10-02";
+    const EV_LEAD = "e7000000-0000-4000-8000-00000000001e";
+    const EV_BOOKED = "e7000000-0000-4000-8000-0000000000b0";
+    const st = await one(
+      db,
+      "insert into event_statuses (name, counts_availability) values ('Gear Lead Test', false) returning id",
+    );
+    await db.exec(`
+      insert into events (id, name, client_id, event_date, status_id)
+      values ('${EV_LEAD}', 'Lead', '${clientId}', '${D}', '${st?.id}'),
+             ('${EV_BOOKED}', 'Booked', '${clientId}', '${D}', null);
+      insert into event_equipment (event_id, system_id, quantity) values ('${EV_LEAD}', '${SYS_B}', 1);
+      insert into event_gear_requirements (event_id, gear_type_id, quantity, source)
+      values ('${EV_LEAD}', '${GEAR_TYPE_IDS.uplights}', 100, 'manual');
+    `);
+    const err = await errorOf(() =>
+      asUser(db, sales, () =>
+        db.exec(`insert into event_equipment (event_id, system_id, quantity) values ('${EV_BOOKED}', '${SYS_B}', 1)`),
+      ),
+    );
+    assert.equal(err, null);
+    const short = await asUser(db, sales, () => q(db, "select * from gear_shortages($1::date)", [D]));
+    assert.equal(short.length, 0);
+    const avail = await asUser(db, sales, () =>
+      q(db, "select assigned from gear_availability($1::date) where gear_type_id = $2", [D, GEAR_TYPE_IDS.uplights]),
+    );
+    assert.equal(n(avail[0]?.assigned), 10); // only the booked event's case
+  });
+
+  it("flag off: add-on / package triggers and the double-book guard are no-ops", async () => {
+    const D = "2027-12-05";
+    const EV_X = "e7000000-0000-4000-8000-0000000000f1";
+    const EV_Y = "e7000000-0000-4000-8000-0000000000f2";
+    await db.exec("update company_settings set event_page_v2 = false where id = true");
+    try {
+      await db.exec(`
+        insert into events (id, name, client_id, event_date, package_id)
+        values ('${EV_X}', 'Off X', '${clientId}', '${D}', '${PKG}'),
+               ('${EV_Y}', 'Off Y', '${clientId}', '${D}', null);
+        insert into event_addons (event_id, addon_id, quantity) values ('${EV_X}', '${ADDON}', 1);
+      `);
+      const reqs = await one(db, "select count(*)::int as n from event_gear_requirements where event_id = $1", [EV_X]);
+      assert.equal(n(reqs?.n), 0);
+
+      const dup = await errorOf(() =>
+        asUser(db, sales, () =>
+          db.exec(`
+            insert into event_equipment (event_id, system_id, quantity) values ('${EV_X}', '${SYS_A}', 1);
+            insert into event_equipment (event_id, system_id, quantity) values ('${EV_Y}', '${SYS_A}', 1);
+          `),
+        ),
+      );
+      assert.equal(dup, null);
+
+      // RPC answers "skipped" before any role check, so classic callers never error.
+      const skipped = await asUser(db, field, () => one(db, "select sync_event_gear_requirements($1) as j", [EV_X]));
+      assert.equal((skipped?.j as { skipped?: boolean })?.skipped, true);
+    } finally {
+      await db.exec("update company_settings set event_page_v2 = true where id = true");
+    }
   });
 });
