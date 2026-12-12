@@ -25,6 +25,9 @@ import type {
   WorkflowRow,
 } from "@/lib/workflows/types";
 import { attentionChipsForEvents, eventNeedsAttention, type AttentionChip, type ListAttentionFacts } from "./attention";
+import { clientMoneySplit, legacyHiddenForList } from "@/lib/payer/listMoney";
+import { readPayerModelFlag } from "@/lib/payer/flag";
+import type { Payer } from "@/lib/payer/types";
 import { listMoneyColumn, type ListMoneyInput } from "./money";
 import {
   eventListQueryString,
@@ -118,6 +121,8 @@ type LightEvent = {
   workflow_id: string | null;
   workflow_override: boolean | null;
   hide_financials: boolean | null;
+  package_payer: Payer | null;
+  fees_payer: Payer | null;
   package_price_override: number | null;
   package_price_locked: number | null;
   overtime_fee: number | null;
@@ -139,7 +144,7 @@ type LightEvent = {
   event_type: { name: string; hide_financials: boolean | null } | null;
 };
 
-const EVENT_SELECT = [
+const EVENT_SELECT_BASE = [
   "id, event_number, name, event_date, booked_date, quote_sent_date, contract_sent_date, contract_signed_date,",
   "status_id, venue_id, event_type_id, package_id, inquiry_source_id, journey_type_id, workflow_id, workflow_override,",
   "hide_financials, client_id,",
@@ -150,6 +155,14 @@ const EVENT_SELECT = [
   "venue:venues(name, setup_fee),",
   "event_type:event_types(name, hide_financials)",
 ].join(" ");
+
+/** Includes payer columns from migration 00261 — only when payer_model_enabled. */
+const EVENT_SELECT_PAYER = EVENT_SELECT_BASE.replace(
+  "hide_financials, client_id,",
+  "hide_financials, package_payer, fees_payer, client_id,",
+);
+
+const EVENT_SELECT = EVENT_SELECT_BASE;
 
 function normalizeEvent(raw: Record<string, unknown>): LightEvent {
   const s = (k: string) => (raw[k] as string | null | undefined) ?? null;
@@ -172,6 +185,8 @@ function normalizeEvent(raw: Record<string, unknown>): LightEvent {
     workflow_id: s("workflow_id"),
     workflow_override: (raw.workflow_override as boolean | null | undefined) ?? null,
     hide_financials: (raw.hide_financials as boolean | null | undefined) ?? null,
+    package_payer: (raw.package_payer as Payer | null | undefined) ?? null,
+    fees_payer: (raw.fees_payer as Payer | null | undefined) ?? null,
     package_price_override: n("package_price_override"),
     package_price_locked: n("package_price_locked"),
     overtime_fee: n("overtime_fee"),
@@ -241,11 +256,21 @@ type RelatedBundles = {
   staffFactsByEvent: Map<string, StaffFact[]>;
   paidByEvent: Map<string, number>;
   addonTotalByEvent: Map<string, number>;
+  /** Per-event add-on lines with optional payer (Phase 5). */
+  addonLinesByEvent: Map<string, Array<{ amount: number; payer: Payer | null }>>;
+  /** Approved payments with method + optional payer (Phase 5). */
+  paymentLinesByEvent: Map<string, Array<{ amount: number; method: string | null; payer: Payer | null }>>;
   rosDone: Set<string>;
   statusesByEventId: Map<string, EventStepStatusRow[]>;
+  payerModelEnabled: boolean;
 };
 
-async function loadRelatedBundles(supabase: Sb, eventIds: string[], workflowsEnabled: boolean): Promise<RelatedBundles> {
+async function loadRelatedBundles(
+  supabase: Sb,
+  eventIds: string[],
+  workflowsEnabled: boolean,
+  payerModelEnabled = false,
+): Promise<RelatedBundles> {
   type StaffRow = {
     event_id: string;
     employee_id: string | null;
@@ -256,7 +281,14 @@ async function loadRelatedBundles(supabase: Sb, eventIds: string[], workflowsEna
     timesheet_status: string | null;
     employee: unknown;
   };
-  type AddonRow = { event_id: string; quantity: number | null; price_override: number | null; price_locked: number | null; addon: unknown };
+  type AddonRow = {
+    event_id: string;
+    quantity: number | null;
+    price_override: number | null;
+    price_locked: number | null;
+    payer?: Payer | null;
+    addon: unknown;
+  };
 
   const [staffRows, payRows, addonRows, rosRows, stepRows] = await Promise.all([
     fetchByEventIds<StaffRow>(
@@ -271,16 +303,21 @@ async function loadRelatedBundles(supabase: Sb, eventIds: string[], workflowsEna
           .order("id") as unknown as RangeQuery<StaffRow>,
       "crew",
     ),
-    fetchByEventIds<{ event_id: string | null; amount: number }>(
+    fetchByEventIds<{ event_id: string | null; amount: number; method?: string | null; payer?: Payer | null }>(
       eventIds,
       (chunk) =>
         supabase
           .from("payments")
-          .select("id, event_id, amount")
+          .select(payerModelEnabled ? "id, event_id, amount, method, payer" : "id, event_id, amount, method")
           .eq("status", "approved")
           .is("deleted_at", null)
           .in("event_id", chunk)
-          .order("id") as unknown as RangeQuery<{ event_id: string | null; amount: number }>,
+          .order("id") as unknown as RangeQuery<{
+          event_id: string | null;
+          amount: number;
+          method?: string | null;
+          payer?: Payer | null;
+        }>,
       "payments",
     ),
     fetchByEventIds<AddonRow>(
@@ -288,7 +325,11 @@ async function loadRelatedBundles(supabase: Sb, eventIds: string[], workflowsEna
       (chunk) =>
         supabase
           .from("event_addons")
-          .select("id, event_id, quantity, price_override, price_locked, addon:addons(default_price)")
+          .select(
+            payerModelEnabled
+              ? "id, event_id, quantity, price_override, price_locked, payer, addon:addons(default_price)"
+              : "id, event_id, quantity, price_override, price_locked, addon:addons(default_price)",
+          )
           .in("event_id", chunk)
           .order("id") as unknown as RangeQuery<AddonRow>,
       "add-ons",
@@ -348,16 +389,28 @@ async function loadRelatedBundles(supabase: Sb, eventIds: string[], workflowsEna
   }
 
   const paidByEvent = new Map<string, number>();
+  const paymentLinesByEvent = new Map<string, Array<{ amount: number; method: string | null; payer: Payer | null }>>();
   for (const p of payRows) {
     if (!p.event_id) continue;
     paidByEvent.set(p.event_id, (paidByEvent.get(p.event_id) ?? 0) + Number(p.amount));
+    const list = paymentLinesByEvent.get(p.event_id) ?? [];
+    list.push({
+      amount: Number(p.amount),
+      method: (p.method as string | null | undefined) ?? null,
+      payer: (p.payer as Payer | null | undefined) ?? null,
+    });
+    paymentLinesByEvent.set(p.event_id, list);
   }
 
   const addonTotalByEvent = new Map<string, number>();
+  const addonLinesByEvent = new Map<string, Array<{ amount: number; payer: Payer | null }>>();
   for (const a of addonRows) {
     const ad = unwrapOne<{ default_price?: number }>(a.addon);
     const line = (a.quantity ?? 1) * Number(a.price_override ?? a.price_locked ?? ad?.default_price ?? 0);
     addonTotalByEvent.set(a.event_id, (addonTotalByEvent.get(a.event_id) ?? 0) + line);
+    const list = addonLinesByEvent.get(a.event_id) ?? [];
+    list.push({ amount: line, payer: (a.payer as Payer | null | undefined) ?? null });
+    addonLinesByEvent.set(a.event_id, list);
   }
 
   const statusesByEventId = new Map<string, EventStepStatusRow[]>();
@@ -372,8 +425,11 @@ async function loadRelatedBundles(supabase: Sb, eventIds: string[], workflowsEna
     staffFactsByEvent,
     paidByEvent,
     addonTotalByEvent,
+    addonLinesByEvent,
+    paymentLinesByEvent,
     rosDone: new Set(rosRows.map((r) => r.event_id)),
     statusesByEventId,
+    payerModelEnabled,
   };
 }
 
@@ -457,13 +513,41 @@ function eventTotal(event: LightEvent, addonTotal: number): number {
 }
 
 function moneyInputFor(event: LightEvent, related: RelatedBundles): ListMoneyInput {
-  return {
-    paid: related.paidByEvent.get(event.id) ?? 0,
-    total: eventTotal(event, related.addonTotalByEvent.get(event.id) ?? 0),
+  const paid = related.paidByEvent.get(event.id) ?? 0;
+  const total = eventTotal(event, related.addonTotalByEvent.get(event.id) ?? 0);
+  const base: ListMoneyInput = {
+    paid,
+    total,
     hide_financials: event.hide_financials,
     package: event.package,
     status: event.status,
     event_type: event.event_type,
+  };
+  if (!related.payerModelEnabled) return base;
+
+  const pkgAmount =
+    Number(event.package_price_override ?? event.package_price_locked ?? event.package?.default_price ?? 0);
+  const feeAmount =
+    Number(event.overtime_fee ?? 0) +
+    Number(event.travel_fee ?? 0) +
+    Number(event.venue?.setup_fee ?? 0);
+  const discountAmount = Number(event.discount1_amount ?? 0) + Number(event.discount2_amount ?? 0);
+  const split = clientMoneySplit({
+    packageAmount: pkgAmount,
+    packagePayer: event.package_payer,
+    feeAmount,
+    feesPayer: event.fees_payer,
+    discountAmount,
+    addons: related.addonLinesByEvent.get(event.id) ?? [],
+    payments: related.paymentLinesByEvent.get(event.id) ?? [],
+    legacyHidden: legacyHiddenForList(event),
+  });
+  return {
+    ...base,
+    payerModelEnabled: true,
+    clientPaid: split.clientPaid,
+    clientTotal: split.clientTotal,
+    clientBalance: split.clientBalance,
   };
 }
 
@@ -661,17 +745,27 @@ export async function loadEventListV2(args: {
 }): Promise<EventListPageData> {
   const { supabase } = args;
 
-  const settingsRes = await supabase
+  let settingsRes = await supabase
     .from("company_settings")
-    .select("timezone, workflows_enabled")
+    .select("timezone, workflows_enabled, payer_model_enabled")
     .eq("id", true)
     .maybeSingle();
+  if (settingsRes.error && /payer_model_enabled/i.test(settingsRes.error.message ?? "")) {
+    settingsRes = await supabase
+      .from("company_settings")
+      .select("timezone, workflows_enabled")
+      .eq("id", true)
+      .maybeSingle();
+  }
   const settings = (settingsRes.error ? null : settingsRes.data) as {
     timezone?: string | null;
     workflows_enabled?: boolean | null;
+    payer_model_enabled?: boolean | null;
   } | null;
   const timeZone = settings?.timezone || DEFAULT_COMPANY_TZ;
   const todayYmd = todayYmdInTz(timeZone);
+  const payerModelEnabled = readPayerModelFlag(settings, settingsRes.error);
+  const eventSelect = payerModelEnabled ? EVENT_SELECT_PAYER : EVENT_SELECT;
 
   let query = parseEventListSearchParams(args.searchParams);
 
@@ -700,7 +794,7 @@ export async function loadEventListV2(args: {
 
   // --- Upcoming set: every upcoming event, unfiltered, so all chip counts come from one load.
   const upcomingRaw = await fetchAllPages<Record<string, unknown>>(() => {
-    const b = eventsBuilder(supabase, EVENT_SELECT).gte("event_date", todayYmd);
+    const b = eventsBuilder(supabase, eventSelect).gte("event_date", todayYmd);
     return (query.showArchived ? b.not("archived_at", "is", null) : b.is("archived_at", null))
       .order("event_date")
       .order("id") as unknown as RangeQuery<Record<string, unknown>>;
@@ -710,6 +804,7 @@ export async function loadEventListV2(args: {
     supabase,
     upcoming.map((e) => e.id),
     !!catalog,
+    payerModelEnabled,
   );
   const upcomingChips = computeAttention(upcoming, upcomingRelated, catalog, todayYmd);
 
@@ -797,7 +892,7 @@ export async function loadEventListV2(args: {
     const start = (query.page - 1) * query.pageSize;
     const searchIds = await searchIdsFor(query.q);
     let b = applySqlFilters(
-      eventsBuilder(supabase, selectWithCrew(EVENT_SELECT, query)),
+      eventsBuilder(supabase, selectWithCrew(eventSelect, query)),
       view,
       query,
       { todayYmd, leadStatusIds: filterOptions.leadStatusIds, searchIds },
@@ -812,6 +907,7 @@ export async function loadEventListV2(args: {
       supabase,
       pageEvents.map((e) => e.id),
       !!catalog,
+      payerModelEnabled,
     );
     const chips = computeAttention(pageEvents, related, catalog, todayYmd);
     rows = pageEvents.map((e) => toListRow(e, related, chips.get(e.id) ?? [], todayYmd));

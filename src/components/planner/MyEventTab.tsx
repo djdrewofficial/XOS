@@ -42,7 +42,11 @@ export default function MyEventTab({
               {account.addons.map((a, i) => (
                 <li key={i} className="flex items-center justify-between gap-3 text-sm">
                   <span className="text-zinc-700 dark:text-zinc-200">{a.qty > 1 ? `${a.qty}× ` : ""}{a.name}</span>
-                  {fin && <span className="shrink-0 text-zinc-500 dark:text-zinc-400">{money(a.price)}</span>}
+                  {fin && (
+                    <span className="shrink-0 text-zinc-500 dark:text-zinc-400">
+                      {a.includedBy ? a.includedBy : a.price != null ? money(a.price) : ""}
+                    </span>
+                  )}
                 </li>
               ))}
             </ul>
@@ -54,10 +58,35 @@ export default function MyEventTab({
       {fin ? (
         <Card icon={faMoneyBillWave} title="Your investment">
           <div className="space-y-1.5 text-sm">
-            <Row label="Package" value={money(account.packagePrice)} />
-            {account.addons.length > 0 && <Row label="Add-ons" value={money(account.addons.reduce((s, a) => s + a.price, 0))} />}
+            <Row
+              label="Package"
+              value={
+                account.packageIncludedBy
+                  ? account.packageIncludedBy
+                  : account.packagePrice != null
+                    ? money(account.packagePrice)
+                    : "—"
+              }
+            />
+            {account.addons.filter((a) => a.price != null && a.price > 0).length > 0 && (
+              <Row
+                label="Add-ons"
+                value={money(
+                  account.addons.reduce((s, a) => s + (a.price ?? 0), 0),
+                )}
+              />
+            )}
+            {account.addons
+              .filter((a) => a.includedBy)
+              .map((a, i) => (
+                <Row key={`inc-${i}`} label={a.name} value={a.includedBy!} accent="text-zinc-400" />
+              ))}
             {account.travelFee > 0 && <Row label="Travel" value={money(account.travelFee)} />}
+            {account.travelIncludedBy && <Row label="Travel" value={account.travelIncludedBy} accent="text-zinc-400" />}
             {account.overtimeFee > 0 && <Row label="Overtime" value={money(account.overtimeFee)} />}
+            {account.overtimeIncludedBy && (
+              <Row label="Overtime" value={account.overtimeIncludedBy} accent="text-zinc-400" />
+            )}
             {account.discounts.map((d, i) => <Row key={i} label={d.label} value={`– ${money(d.amount)}`} accent="text-emerald-600 dark:text-emerald-400" />)}
           </div>
           <div className="mt-4 grid grid-cols-3 gap-2 border-t border-zinc-200 pt-4 dark:border-white/10">

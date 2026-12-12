@@ -46,4 +46,45 @@ describe("listMoneyColumn", () => {
     assert.equal(d.kind, "hidden");
     assert.equal(d.label, "");
   });
+
+  it("with payer model on, uses client balance only (never venue overdue)", () => {
+    const d = listMoneyColumn({
+      payerModelEnabled: true,
+      paid: 450,
+      total: 1850,
+      clientPaid: 450,
+      clientTotal: 450,
+      clientBalance: 0,
+      status: { hide_financials: true },
+    });
+    assert.equal(d.kind, "client_paid");
+    assert.equal(d.label, "Paid in full");
+    assert.equal(d.emphasize, false);
+    assert.equal(
+      hasClientBalanceDue({
+        payerModelEnabled: true,
+        paid: 450,
+        total: 1850,
+        clientPaid: 450,
+        clientTotal: 450,
+        clientBalance: 0,
+        status: { hide_financials: true },
+      }),
+      false,
+    );
+  });
+
+  it("with payer model on, amber-emphasizes a client add-on balance", () => {
+    const d = listMoneyColumn({
+      payerModelEnabled: true,
+      paid: 0,
+      total: 1850,
+      clientPaid: 0,
+      clientTotal: 450,
+      clientBalance: 450,
+    });
+    assert.equal(d.kind, "client_paid");
+    assert.equal(d.label, "$450");
+    assert.equal(d.emphasize, true);
+  });
 });

@@ -9,27 +9,41 @@ export function assertPaymentAmount(amount: number) {
   if (!(amount > 0)) throw new Error("Enter a payment amount greater than $0.");
 }
 
+export type RecordPaymentInput = {
+  eventId: string;
+  amount: number;
+  method: string;
+  reason: string | null;
+  paidAt: string | null;
+  notes: string | null;
+  /** Who pays — set when payer_model_enabled; omit for classic. */
+  payer?: "client" | "venue" | null;
+  billingPartnerId?: string | null;
+};
+
 /** Record a received payment and run payment_received automations. Same path as
     the Financials tab. Automations may queue client mail; the caller sends it
     by running the outbox (the staff action does that inside runAutomations). */
 export async function recordPayment(
   supabase: SupabaseClient,
-  input: { eventId: string; amount: number; method: string; reason: string | null; paidAt: string | null; notes: string | null },
+  input: RecordPaymentInput,
   opts: { drain?: "all" | "event" } = {},
 ) {
   assertPaymentAmount(input.amount);
-  const { data: inserted, error } = await supabase
-    .from("payments")
-    .insert({
-      event_id: input.eventId,
-      amount: input.amount,
-      method: input.method || "other",
-      reason: input.reason,
-      paid_at: input.paidAt ?? new Date().toISOString(),
-      notes: input.notes,
-    })
-    .select("id")
-    .single();
+  const row: Record<string, unknown> = {
+    event_id: input.eventId,
+    amount: input.amount,
+    method: input.method || "other",
+    reason: input.reason,
+    paid_at: input.paidAt ?? new Date().toISOString(),
+    notes: input.notes,
+  };
+  if (input.payer === "client" || input.payer === "venue") {
+    row.payer = input.payer;
+    row.billing_partner_id = input.payer === "venue" ? (input.billingPartnerId ?? null) : null;
+    row.payer_source = "override";
+  }
+  const { data: inserted, error } = await supabase.from("payments").insert(row).select("id").single();
   if (error) throw new Error(error.message);
   await runAutomations(supabase, input.eventId, "payment_received", {
     drain: opts.drain ?? "all",
