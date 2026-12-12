@@ -175,6 +175,201 @@ export async function previewHelperRecipients(
   return out;
 }
 
+export type HelperStaffRecipientPreview = {
+  index: number;
+  channel: "email" | "sms";
+  audience: string;
+  templateName: string | null;
+  candidates: {
+    employeeId: string;
+    name: string;
+    email: string | null;
+    phone: string | null;
+    role: string | null;
+    canSend: boolean;
+    warning: string | null;
+  }[];
+};
+
+/** Assigned crew (or salesperson) who would get a staff email/SMS step. */
+export async function previewHelperStaffRecipients(
+  admin: SupabaseClient,
+  eventId: string,
+  helperId: string,
+): Promise<HelperStaffRecipientPreview[]> {
+  const [{ data: helper }, { data: event }] = await Promise.all([
+    admin.from("booking_helpers").select("actions").eq("id", helperId).maybeSingle(),
+    admin.from("events").select("salesperson_id").eq("id", eventId).maybeSingle(),
+  ]);
+  if (!helper) throw new Error("Helper not found.");
+
+  const actions = (helper.actions ?? []) as HelperActionRow[];
+  const templateIds = [
+    ...new Set(
+      actions
+        .filter((a) => (a.type === "send_email_staff" || a.type === "send_sms_staff") && a.template_id)
+        .map((a) => a.template_id as string),
+    ),
+  ];
+  const nameById = new Map<string, string>();
+  if (templateIds.length > 0) {
+    const { data: tpls } = await admin.from("email_templates").select("id, name").in("id", templateIds);
+    for (const t of tpls ?? []) nameById.set(t.id as string, t.name as string);
+  }
+
+  const { data: staffRows } = await admin
+    .from("event_staff")
+    .select(
+      "role, notified_at, confirmed_at, declined_at, employee:employees!event_staff_employee_id_fkey(id, first_name, last_name, stage_name, email, phone)",
+    )
+    .eq("event_id", eventId);
+
+  type Emp = {
+    id: string;
+    first_name?: string | null;
+    last_name?: string | null;
+    stage_name?: string | null;
+    email?: string | null;
+    phone?: string | null;
+  };
+  type StaffRow = {
+    role: string | null;
+    notified_at: string | null;
+    confirmed_at: string | null;
+    declined_at: string | null;
+    employee: Emp | Emp[] | null;
+  };
+
+  const staff = ((staffRows ?? []) as StaffRow[]).map((row) => {
+    const emp = Array.isArray(row.employee) ? row.employee[0] : row.employee;
+    return { ...row, employee: emp };
+  });
+
+  let salesperson: Emp | null = null;
+  if (event?.salesperson_id) {
+    const { data } = await admin
+      .from("employees")
+      .select("id, first_name, last_name, stage_name, email, phone")
+      .eq("id", event.salesperson_id)
+      .maybeSingle();
+    salesperson = (data as Emp | null) ?? null;
+  }
+
+  function empName(emp: Emp | null | undefined): string {
+    if (!emp) return "Staff";
+    return (
+      emp.stage_name ||
+      [emp.first_name, emp.last_name].filter(Boolean).join(" ").trim() ||
+      "Staff"
+    );
+  }
+
+  const out: HelperStaffRecipientPreview[] = [];
+  actions.forEach((act, index) => {
+    if (act.type !== "send_email_staff" && act.type !== "send_sms_staff") return;
+    const channel = act.type === "send_email_staff" ? "email" : "sms";
+    const audience = String((act as { audience?: string }).audience ?? "all");
+    let people: { emp: Emp; role: string | null }[] = [];
+    if (audience === "salesperson") {
+      if (salesperson) people = [{ emp: salesperson, role: "Sales" }];
+    } else {
+      people = staff
+        .filter((s) => {
+          if (!s.employee) return false;
+          if (audience === "not_notified") return !s.notified_at;
+          if (audience === "not_confirmed") return !s.confirmed_at && !s.declined_at;
+          return true; // all
+        })
+        .map((s) => ({ emp: s.employee as Emp, role: s.role }));
+    }
+
+    out.push({
+      index,
+      channel,
+      audience,
+      templateName: act.template_id ? nameById.get(act.template_id) ?? null : null,
+      candidates: people.map(({ emp, role }) => {
+        const canSend =
+          channel === "email" ? Boolean((emp.email ?? "").trim()) : Boolean((emp.phone ?? "").trim());
+        return {
+          employeeId: emp.id,
+          name: empName(emp),
+          email: emp.email ?? null,
+          phone: emp.phone ?? null,
+          role,
+          canSend,
+          warning: canSend
+            ? null
+            : channel === "email"
+              ? "No email on file — will be skipped."
+              : "No phone on file — will be skipped.",
+        };
+      }),
+    });
+  });
+
+  return out;
+}
+
+export type HelperEmailPreview = {
+  index: number;
+  kind: "client" | "custom" | "staff";
+  templateName: string | null;
+  subject: string;
+  /** Plain-text excerpt for the confirm dialog (not full HTML). */
+  excerpt: string;
+};
+
+function htmlToExcerpt(html: string, max = 400): string {
+  const text = html
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&middot;/gi, "·")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (text.length <= max) return text;
+  return `${text.slice(0, max - 1)}…`;
+}
+
+/** Rendered subject + plain excerpt for each email step (client / custom / staff). */
+export async function previewHelperEmails(
+  admin: SupabaseClient,
+  eventId: string,
+  helperId: string,
+): Promise<HelperEmailPreview[]> {
+  const { data: helper } = await admin.from("booking_helpers").select("actions").eq("id", helperId).maybeSingle();
+  if (!helper) throw new Error("Helper not found.");
+  const actions = (helper.actions ?? []) as HelperActionRow[];
+  const out: HelperEmailPreview[] = [];
+
+  for (let index = 0; index < actions.length; index++) {
+    const act = actions[index];
+    if (act.type !== "send_email" && act.type !== "send_email_staff") continue;
+    if (!act.template_id) continue;
+    const { data: t } = await admin
+      .from("email_templates")
+      .select("id, name, subject, body_html, is_active")
+      .eq("id", act.template_id)
+      .maybeSingle();
+    if (!t || t.is_active === false) continue;
+    const subject = await renderMerge(admin, eventId, t.subject ?? "");
+    const body = await renderMerge(admin, eventId, t.body_html ?? "");
+    out.push({
+      index,
+      kind: act.type === "send_email_staff" ? "staff" : act.to === "custom" ? "custom" : "client",
+      templateName: (t.name as string) ?? null,
+      subject,
+      excerpt: htmlToExcerpt(body),
+    });
+  }
+  return out;
+}
+
 /** Stamp Comms/GHL source metadata on email_log rows a helper just queued.
     Safe before migration 00236 (unknown-column errors are ignored). */
 export async function stampHelperQueuedEmails(

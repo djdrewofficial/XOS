@@ -49,6 +49,39 @@ describe("event page v2: phone footer", () => {
   });
 });
 
+describe("event page v2 phase 3: Actions menu + send confirm", () => {
+  const bar = read("src/components/BookingHelperBar.tsx");
+  const dialog = read("src/components/event-v2/HelperSendConfirmDialog.tsx");
+
+  it("portals the Actions menu and send dialog above the phone footer", () => {
+    assert.match(bar, /createPortal/);
+    assert.match(bar, /xos-actions-menu-portal/);
+    assert.match(dialog, /createPortal/);
+    assert.match(dialog, /z-\[80\]/);
+  });
+
+  it("uses the phase-3 grouped helpers module and side-effect summary", () => {
+    assert.match(bar, /groupHelpers/);
+    assert.match(bar, /helperDisabledReason/);
+    assert.match(bar, /sideEffectSummary/);
+    assert.match(bar, /isStatusOnlyHelper/);
+    assert.match(dialog, /sideEffectText/);
+  });
+
+  it("wires v2 BookingHelperBar with statuses, financialsHidden, and Pause", () => {
+    assert.match(page, /statuses=\{statusOptions\}/);
+    assert.match(page, /financialsHidden=\{financialsHidden\}/);
+    assert.match(page, /onToggleComms=/);
+    assert.match(page, /commsPaused=\{commsPaused\}/);
+  });
+
+  it("leaves the classic Booking Helpers bar path intact", () => {
+    assert.match(bar, /variant === "bar"/);
+    assert.match(bar, /Booking Helpers/);
+    assert.match(page, /<BookingHelperBar[\s\S]*?helpers=\{helpersWithSummary\}/);
+  });
+});
+
 describe("event page v2: nothing dropped from Details", () => {
   it("shows the Venue card on Crew & Gear", () => {
     assert.match(page, /\{staffTab\}\s*<div className="grid gap-5 lg:grid-cols-2">\{venueCard\}<\/div>/);

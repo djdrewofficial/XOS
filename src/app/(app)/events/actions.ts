@@ -11,11 +11,15 @@ import { autoNameEvent } from "@/lib/eventName";
 import { runAutomations } from "@/lib/automations";
 import {
   executeBookingHelper,
+  previewHelperEmails,
   previewHelperRecipients,
   previewHelperSms,
+  previewHelperStaffRecipients,
+  type HelperEmailPreview,
   type HelperRecipientOverride,
   type HelperSmsOverride,
   type HelperSmsPrompt,
+  type HelperStaffRecipientPreview,
   type HelperStepRecipientPreview,
 } from "@/lib/bookingHelperRun";
 import {
@@ -499,6 +503,26 @@ export async function getHelperRecipientPreview(
   await requireModule("events", "edit", { mode: "throw" });
   await assignedOrOffice(eventId);
   return previewHelperRecipients(createAdminClient(), eventId, helperId);
+}
+
+/** Assigned crew / salesperson who would get staff email or SMS steps. */
+export async function getHelperStaffRecipientPreview(
+  eventId: string,
+  helperId: string,
+): Promise<HelperStaffRecipientPreview[]> {
+  await requireModule("events", "edit", { mode: "throw" });
+  await assignedOrOffice(eventId);
+  return previewHelperStaffRecipients(createAdminClient(), eventId, helperId);
+}
+
+/** Rendered email subject + plain excerpt for the confirm dialog. */
+export async function getHelperEmailPreview(
+  eventId: string,
+  helperId: string,
+): Promise<HelperEmailPreview[]> {
+  await requireModule("events", "edit", { mode: "throw" });
+  await assignedOrOffice(eventId);
+  return previewHelperEmails(createAdminClient(), eventId, helperId);
 }
 
 export async function runBookingHelper(

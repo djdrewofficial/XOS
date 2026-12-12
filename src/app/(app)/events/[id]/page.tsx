@@ -253,7 +253,11 @@ export default async function EventDetailPage({
     supabase.from("scheduled_payments").select("*").eq("event_id", id).order("seq"),
     supabase.from("payments").select("*").eq("event_id", id).is("deleted_at", null).order("paid_at"),
     supabase.from("event_notes").select("*").eq("event_id", id).order("created_at", { ascending: false }),
-    supabase.from("event_statuses").select("id, name, color, text_color").eq("is_active", true).order("sort_order"),
+    supabase
+      .from("event_statuses")
+      .select("id, name, color, text_color, is_booked_group, is_leads_group, is_lost_sale_group")
+      .eq("is_active", true)
+      .order("sort_order"),
     supabase.from("booking_helpers").select("*").eq("is_active", true).order("position"),
     supabase.from("booking_helper_runs").select("helper_id").eq("event_id", id),
     supabase.from("event_staff").select("*, employee:employees!event_staff_employee_id_fkey(*)").eq("event_id", id),
@@ -1034,24 +1038,60 @@ export default async function EventDetailPage({
   const empMap = Object.fromEntries((employees ?? []).map((e) => [e.id, `${e.first_name} ${e.last_name}`.trim()]));
   const dateDefMap = Object.fromEntries((dateDefs ?? []).map((d) => [d.id, d.name]));
   // only the helpers set up for this event type and the viewer's role
-  const helpersWithSummary = (helpers ?? []).filter((h) => helperAllowed(h, event.event_type_id, viewer?.role)).map((h) => ({
-    ...h,
-    // any SMS action flagged "prompt to send" makes the confirm dialog load the
-    // rendered text so it can be edited or skipped before the helper runs
-    sms_prompt: (((h as { actions?: HelperAction[] }).actions ?? []) as HelperAction[]).some(
-      (a) => (a.type === "send_sms" || a.type === "send_sms_staff") && a.prompt === true
-    ),
-    has_client_sends: (((h as { actions?: HelperAction[] }).actions ?? []) as HelperAction[]).some(
-      (a) => (a.type === "send_email" || a.type === "send_sms") && a.to !== "custom"
-    ),
-    summary: summarizeHelperActions(((h as { actions?: HelperAction[] }).actions ?? []) as HelperAction[], {
-      emailTemplates: emailTplMap,
-      // the templates query returns email + SMS rows, so one map names both
-      smsTemplates: emailTplMap,
-      statuses: statusMap,
-      employees: empMap,
-      dateDefs: dateDefMap,
-    }),
+  const helpersWithSummary = (helpers ?? []).filter((h) => helperAllowed(h, event.event_type_id, viewer?.role)).map((h) => {
+    const actions = (((h as { actions?: HelperAction[] }).actions ?? []) as HelperAction[]);
+    return {
+      ...h,
+      // any SMS action flagged "prompt to send" makes the confirm dialog load the
+      // rendered text so it can be edited or skipped before the helper runs
+      sms_prompt: actions.some(
+        (a) => (a.type === "send_sms" || a.type === "send_sms_staff") && a.prompt === true
+      ),
+      has_client_sends: actions.some(
+        (a) => (a.type === "send_email" || a.type === "send_sms") && a.to !== "custom"
+      ),
+      // Phase 3: any outbound (client, staff, app demo) opens the send-confirm dialog
+      has_sends: actions.some((a) =>
+        ["send_email", "send_sms", "send_email_staff", "send_sms_staff", "send_app_demo", "send_app_notification"].includes(
+          a.type,
+        ),
+      ),
+      summary: summarizeHelperActions(actions, {
+        emailTemplates: emailTplMap,
+        // the templates query returns email + SMS rows, so one map names both
+        smsTemplates: emailTplMap,
+        statuses: statusMap,
+        employees: empMap,
+        dateDefs: dateDefMap,
+      }),
+    };
+  });
+  const { data: journeyTypes } = eventPageV2
+    ? await supabase.from("journey_types").select("id, name")
+    : { data: null as { id: string; name: string }[] | null };
+  const helperLookups = {
+    statuses: statusMap,
+    employees: empMap,
+    dateDefs: dateDefMap,
+    emailTemplates: emailTplMap,
+    journeys: Object.fromEntries((journeyTypes ?? []).map((j) => [j.id, j.name])),
+    staffNames: ((staff ?? []) as Array<{
+      employee?: { first_name?: string; last_name?: string; stage_name?: string } | null;
+    }>)
+      .map((s) =>
+        s.employee?.stage_name ||
+        [s.employee?.first_name, s.employee?.last_name].filter(Boolean).join(" ").trim(),
+      )
+      .filter(Boolean) as string[],
+  };
+  const statusOptions = (statuses ?? []).map((s) => ({
+    id: s.id as string,
+    name: s.name as string,
+    color: (s as { color?: string }).color ?? "#ccc",
+    text_color: (s as { text_color?: string }).text_color ?? "#000",
+    is_booked_group: (s as { is_booked_group?: boolean }).is_booked_group ?? false,
+    is_leads_group: (s as { is_leads_group?: boolean }).is_leads_group ?? false,
+    is_lost_sale_group: (s as { is_lost_sale_group?: boolean }).is_lost_sale_group ?? false,
   }));
 
   // payment-settings-driven add-payment defaults (configured in Settings → Payment Settings)
@@ -2982,15 +3022,16 @@ export default async function EventDetailPage({
       event.guest_count != null ? `${event.guest_count} guests` : null,
     ].filter(Boolean) as string[];
 
-    const hasEventMenu = event.archived_at ? canArchive : canArchive || canDelete;
     const menuItemClass =
-      "flex w-full px-3 py-2 text-left text-sm font-medium hover:bg-black/[0.04] dark:hover:bg-white/[0.06]";
-    const eventMenu = hasEventMenu ? (
+      "flex w-full items-center gap-2 px-3 py-2 text-left text-sm font-medium hover:bg-black/[0.04] dark:hover:bg-white/[0.06]";
+    const eventMenu = (
       <>
         {event.archived_at ? (
-          <form action={unarchiveEvent.bind(null, id)}>
-            <button className={`${menuItemClass} text-zinc-700 dark:text-zinc-200`}>Unarchive event</button>
-          </form>
+          canArchive ? (
+            <form action={unarchiveEvent.bind(null, id)}>
+              <button className={`${menuItemClass} text-zinc-700 dark:text-zinc-200`}>Unarchive event</button>
+            </form>
+          ) : null
         ) : (
           <>
             {canArchive && (
@@ -3005,20 +3046,23 @@ export default async function EventDetailPage({
               />
             )}
             {canDelete && (
-              <ConfirmCodeButton
-                action={deleteEvent.bind(null, id)}
-                label="Delete event"
-                triggerClassName={`${menuItemClass} text-red-600 dark:text-red-400`}
-                title="Permanently delete this event?"
-                description="This permanently deletes the event and ALL its data — payments, documents, notes, staffing. This cannot be undone."
-                confirmLabel="Delete forever"
-                variant="danger"
-              />
+              <span className="flex w-full items-center">
+                <ConfirmCodeButton
+                  action={deleteEvent.bind(null, id)}
+                  label="Delete event"
+                  triggerClassName={`${menuItemClass} flex-1 text-red-600 dark:text-red-400`}
+                  title="Permanently delete this event?"
+                  description="This permanently deletes the event and ALL its data — payments, documents, notes, staffing. This cannot be undone."
+                  confirmLabel="Delete forever"
+                  variant="danger"
+                />
+                <span className="pointer-events-none -ml-2 pr-3 text-[11px] text-zinc-400">Needs a code</span>
+              </span>
             )}
           </>
         )}
       </>
-    ) : null;
+    );
 
     const stageView = workflowBundle.enabled && workflowView?.currentStage ? workflowView : null;
     const primaryHelperForOverview = primaryHelperForStage
@@ -3329,11 +3373,19 @@ export default async function EventDetailPage({
                 variant="header"
                 eventId={id}
                 statusId={event.status_id}
+                statusName={event.status?.name ?? null}
                 helpers={helpersWithSummary}
                 ranHelperIds={(helperRuns ?? []).map((r) => r.helper_id)}
                 hasPayments={approvedPayments.length > 0}
                 primaryHelperId={workflowBundle.enabled ? workflowView?.primaryHelperId ?? null : null}
                 eventMenu={eventMenu}
+                statuses={statusOptions}
+                financialsHidden={financialsHidden}
+                lookups={helperLookups}
+                commsPaused={commsPaused}
+                onToggleComms={async () => {
+                  await setEventCommsPaused(id, !commsPaused);
+                }}
               />
             </div>
           </div>
@@ -3351,6 +3403,7 @@ export default async function EventDetailPage({
             variant="header"
             eventId={id}
             statusId={event.status_id}
+            statusName={event.status?.name ?? null}
             helpers={helpersWithSummary}
             ranHelperIds={(helperRuns ?? []).map((r) => r.helper_id)}
             hasPayments={approvedPayments.length > 0}
@@ -3358,6 +3411,13 @@ export default async function EventDetailPage({
             eventMenu={eventMenu}
             assignHelperAnchors={false}
             menuPlacement="up"
+            statuses={statusOptions}
+            financialsHidden={financialsHidden}
+            lookups={helperLookups}
+            commsPaused={commsPaused}
+            onToggleComms={async () => {
+              await setEventCommsPaused(id, !commsPaused);
+            }}
           />
         </div>
         <div className="h-20 md:hidden" aria-hidden />

@@ -1,18 +1,52 @@
 "use client";
 
-import { useEffect, useRef, useState, useTransition, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useTransition, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faChevronDown, faPaperPlane } from "@fortawesome/free-solid-svg-icons";
-import { runBookingHelper, getHelperSmsPrompts, getHelperRecipientPreview } from "@/app/(app)/events/actions";
+import {
+  faChevronDown,
+  faCopy,
+  faFileContract,
+  faLink,
+  faMusic,
+  faPaperPlane,
+  faPause,
+  faPlay,
+  faUsers,
+} from "@fortawesome/free-solid-svg-icons";
+import type { IconDefinition } from "@fortawesome/fontawesome-svg-core";
+import {
+  runBookingHelper,
+  getHelperSmsPrompts,
+  getHelperRecipientPreview,
+  getHelperStaffRecipientPreview,
+  getHelperEmailPreview,
+  getProposalShortLink,
+  setEventStatus,
+} from "@/app/(app)/events/actions";
 import type {
+  HelperEmailPreview,
   HelperRecipientOverride,
   HelperSmsOverride,
   HelperSmsPrompt,
+  HelperStaffRecipientPreview,
   HelperStepRecipientPreview,
 } from "@/lib/bookingHelperRun";
 import type { HelperAction } from "@/lib/helperSummary";
-import { groupHelpers } from "@/lib/eventPageV2/helpers";
+import {
+  channelsHint,
+  groupHelpers,
+  helperDisabledReason,
+  isPureStatusChange,
+  isStatusOnlyHelper,
+  statusGroupDotClass,
+  statusGroupKind,
+  targetStatusId,
+  type HelperGroupId,
+} from "@/lib/eventPageV2/helpers";
+import { sideEffectSummary } from "@/lib/eventPageV2/sideEffects";
 import { RUN_HELPER_EVENT } from "@/components/workflows/RunHelperLink";
+import HelperSendConfirmDialog from "@/components/event-v2/HelperSendConfirmDialog";
 
 type Helper = {
   id: string;
@@ -32,10 +66,46 @@ type Helper = {
   sms_prompt?: boolean;
   /** helper has at least one client email/SMS step */
   has_client_sends?: boolean;
+  /** helper has staff email/SMS or any send (phase 3 dialog) */
+  has_sends?: boolean;
+};
+
+type StatusOption = {
+  id: string;
+  name: string;
+  color: string;
+  text_color: string;
+  is_booked_group?: boolean | null;
+  is_leads_group?: boolean | null;
+  is_lost_sale_group?: boolean | null;
+};
+
+type Lookups = {
+  statuses?: Record<string, string>;
+  journeys?: Record<string, string>;
+  employees?: Record<string, string>;
+  dateDefs?: Record<string, string>;
+  emailTemplates?: Record<string, string>;
+  staffNames?: string[];
 };
 
 /** The operator's decision for one prompted text: send it or not, and the final wording. */
 type SmsChoice = { send: boolean; body: string };
+
+type UndoState = {
+  previousStatusId: string;
+  label: string;
+};
+
+function helperIcon(h: Helper): IconDefinition {
+  const t = `${h.title} ${h.button_text}`.toLowerCase();
+  if (t.includes("contract")) return faFileContract;
+  if (t.includes("app demo") || t.includes("demo")) return faMusic;
+  if (t.includes("receipt") || t.includes("payment")) return faLink;
+  if (t.includes("employee") || t.includes("crew") || t.includes("staff")) return faUsers;
+  if (h.has_sends || h.has_client_sends) return faPaperPlane;
+  return faPaperPlane;
+}
 
 export default function BookingHelperBar({
   eventId,
@@ -49,6 +119,12 @@ export default function BookingHelperBar({
   /** When false, skip id={`helper-${id}`} anchors (avoids duplicates when the header is rendered twice for mobile footer). */
   assignHelperAnchors = true,
   menuPlacement = "down",
+  statuses = [],
+  financialsHidden = false,
+  statusName = null,
+  lookups = {},
+  commsPaused = false,
+  onToggleComms,
 }: {
   eventId: string;
   statusId: string | null;
@@ -59,11 +135,17 @@ export default function BookingHelperBar({
   variant?: "bar" | "header";
   /** When set, that helper becomes the purple primary button (workflow stage). */
   primaryHelperId?: string | null;
-  /** Archive / Delete / Pause rows rendered at the bottom of the Actions menu. */
+  /** Archive / Delete rows rendered at the bottom of the Actions menu (Event group). */
   eventMenu?: ReactNode;
   assignHelperAnchors?: boolean;
-  /** "up" opens the Actions menu and the started toast above the bar (phone sticky footer). */
+  /** "up" opens the Actions menu above the bar (phone sticky footer). Positioning still uses a portal. */
   menuPlacement?: "down" | "up";
+  statuses?: StatusOption[];
+  financialsHidden?: boolean;
+  statusName?: string | null;
+  lookups?: Lookups;
+  commsPaused?: boolean;
+  onToggleComms?: () => void | Promise<void>;
 }) {
   const [confirm, setConfirm] = useState<Helper | null>(null);
   const [done, setDone] = useState<string | null>(null);
@@ -71,25 +153,58 @@ export default function BookingHelperBar({
   const [pending, startTransition] = useTransition();
   const [prompts, setPrompts] = useState<HelperSmsPrompt[] | null>(null);
   const [recipientSteps, setRecipientSteps] = useState<HelperStepRecipientPreview[] | null>(null);
+  const [staffSteps, setStaffSteps] = useState<HelperStaffRecipientPreview[] | null>(null);
+  const [emailPreviews, setEmailPreviews] = useState<HelperEmailPreview[] | null>(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [choices, setChoices] = useState<Record<number, SmsChoice>>({});
   /** Checked client ids per step index. Missing-channel contacts stay unchecked. */
   const [checkedByStep, setCheckedByStep] = useState<Record<number, Set<string>>>({});
   const [menuOpen, setMenuOpen] = useState(false);
+  const [undo, setUndo] = useState<UndoState | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const menuBtnRef = useRef<HTMLButtonElement>(null);
+  const openHelperRef = useRef<(h: Helper) => void>(() => {});
+  const [menuBox, setMenuBox] = useState<{
+    top?: number;
+    bottom?: number;
+    left: number;
+    width: number;
+  } | null>(null);
 
-  const visible = helpers.filter((h) => {
+  const statusNamesById = Object.fromEntries(statuses.map((s) => [s.id, s.name]));
+  const visCtx = {
+    statusId,
+    statusName,
+    ranHelperIds,
+    hasPayments,
+    financialsHidden,
+    statusNamesById,
+  };
+
+  // Classic bar: hide non-applicable helpers (unchanged). Phase 3 header keeps
+  // every helper and greys with a reason instead.
+  const classicVisible = helpers.filter((h) => {
     if (h.visible_status_ids.length > 0 && (!statusId || !h.visible_status_ids.includes(statusId))) return false;
     if (h.hide_if_payment_made && hasPayments) return false;
     if (h.hide_if_already_ran && ranHelperIds.includes(h.id)) return false;
     if (h.hide_if_helpers_ran.some((id) => ranHelperIds.includes(id))) return false;
     return true;
   });
+  const visible =
+    variant === "header"
+      ? helpers.filter((h) => !helperDisabledReason(h, visCtx))
+      : classicVisible;
 
   useEffect(() => {
     if (!menuOpen) return;
     function onDown(e: MouseEvent) {
-      if (menuRef.current?.contains(e.target as Node)) return;
+      const t = e.target as Node;
+      if (menuRef.current?.contains(t)) return;
+      if (menuBtnRef.current?.contains(t)) return;
+      const portal = document.getElementById("xos-actions-menu-portal");
+      if (portal?.contains(t)) return;
       setMenuOpen(false);
     }
     function onKey(e: KeyboardEvent) {
@@ -103,52 +218,135 @@ export default function BookingHelperBar({
     };
   }, [menuOpen]);
 
-  // v2 Next-step "Run helper" buttons. Only the copy that is on screen answers
-  // (the header copy is hidden on phones, the footer copy on desktop).
-  useEffect(() => {
-    if (variant !== "header") return;
-    function onRun(e: Event) {
-      const root = menuRef.current;
-      if (!root || root.getClientRects().length === 0) return;
-      const h = visible.find((x) => x.id === (e as CustomEvent<string>).detail);
-      if (h) open(h);
-      else setMenuOpen(true);
+  useLayoutEffect(() => {
+    if (!menuOpen || !menuBtnRef.current) {
+      setMenuBox(null);
+      return;
     }
-    window.addEventListener(RUN_HELPER_EVENT, onRun);
-    return () => window.removeEventListener(RUN_HELPER_EVENT, onRun);
-  });
+    const measure = () => {
+      const r = menuBtnRef.current!.getBoundingClientRect();
+      const width = Math.min(window.innerWidth - 16, 22 * 16);
+      let left = r.right - width;
+      if (left < 8) left = 8;
+      if (menuPlacement === "up") {
+        setMenuBox({ bottom: window.innerHeight - r.top + 8, left, width });
+      } else {
+        setMenuBox({ top: r.bottom + 8, left, width });
+      }
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    window.addEventListener("scroll", measure, true);
+    return () => {
+      window.removeEventListener("resize", measure);
+      window.removeEventListener("scroll", measure, true);
+    };
+  }, [menuOpen, menuPlacement]);
 
-  if (variant === "bar" && visible.length === 0) return null;
-  if (variant === "header" && visible.length === 0 && !eventMenu && !primaryHelperId) return null;
+  function helperHasAnySend(h: Helper) {
+    return (h.actions ?? []).some((a) =>
+      ["send_email", "send_sms", "send_email_staff", "send_sms_staff", "send_app_demo", "send_app_notification"].includes(
+        a.type,
+      ),
+    );
+  }
+  function helperHasSms(h: Helper) {
+    return (h.actions ?? []).some((a) => a.type === "send_sms" || a.type === "send_sms_staff");
+  }
+  function helperHasEmail(h: Helper) {
+    return (h.actions ?? []).some((a) => a.type === "send_email" || a.type === "send_email_staff");
+  }
+  function helperHasClientSend(h: Helper) {
+    return (h.actions ?? []).some((a) => (a.type === "send_email" || a.type === "send_sms") && a.to !== "custom");
+  }
+  function helperHasStaffSend(h: Helper) {
+    return (h.actions ?? []).some((a) => a.type === "send_email_staff" || a.type === "send_sms_staff");
+  }
 
   function close() {
     setConfirm(null);
     setPrompts(null);
     setRecipientSteps(null);
+    setStaffSteps(null);
+    setEmailPreviews(null);
     setChoices({});
     setCheckedByStep({});
     setLoadingPreview(false);
+  }
+
+  function showToast(msg: string, undoState: UndoState | null = null) {
+    setToast(msg);
+    setUndo(undoState);
+    setTimeout(() => {
+      setToast(null);
+      setUndo(null);
+    }, 8000);
+  }
+
+  function runStatusHelper(h: Helper) {
+    const prev = statusId;
+    const pure = isPureStatusChange(h.actions);
+    startTransition(async () => {
+      try {
+        await runBookingHelper(eventId, h.id);
+        const label = h.button_text || h.title;
+        if (pure && prev) {
+          showToast(`Status updated to ${label}`, { previousStatusId: prev, label });
+        } else {
+          showToast(`“${label}” applied`);
+        }
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Something went wrong running this helper.");
+      }
+    });
   }
 
   /* Opening the dialog loads recipient checklists (and prompted SMS bodies). */
   function open(h: Helper) {
     setMenuOpen(false);
     setError(null);
+
+    // Status-only: no send dialog — run immediately with toast (+ Undo when pure).
+    if (variant === "header" && isStatusOnlyHelper(h.actions)) {
+      const reason = helperDisabledReason(h, visCtx);
+      if (reason) return;
+      runStatusHelper(h);
+      return;
+    }
+
     setConfirm(h);
     setPrompts(null);
     setRecipientSteps(null);
+    setStaffSteps(null);
+    setEmailPreviews(null);
     setChoices({});
     setCheckedByStep({});
-    if (!h.sms_prompt && !h.has_client_sends) return;
+
+    const needsPreview = !!(h.sms_prompt || h.has_client_sends || h.has_sends);
+    if (!needsPreview && variant !== "header") return;
+    if (!needsPreview && variant === "header" && !helperHasAnySend(h)) return;
+
     setLoadingPreview(true);
     Promise.all([
-      h.sms_prompt ? getHelperSmsPrompts(eventId, h.id) : Promise.resolve([] as HelperSmsPrompt[]),
-      h.has_client_sends ? getHelperRecipientPreview(eventId, h.id) : Promise.resolve([] as HelperStepRecipientPreview[]),
+      h.sms_prompt || (variant === "header" && helperHasSms(h))
+        ? getHelperSmsPrompts(eventId, h.id).catch(() => [] as HelperSmsPrompt[])
+        : Promise.resolve([] as HelperSmsPrompt[]),
+      h.has_client_sends || (variant === "header" && helperHasClientSend(h))
+        ? getHelperRecipientPreview(eventId, h.id).catch(() => [] as HelperStepRecipientPreview[])
+        : Promise.resolve([] as HelperStepRecipientPreview[]),
+      variant === "header" && helperHasStaffSend(h)
+        ? getHelperStaffRecipientPreview(eventId, h.id).catch(() => [] as HelperStaffRecipientPreview[])
+        : Promise.resolve([] as HelperStaffRecipientPreview[]),
+      variant === "header" && helperHasEmail(h)
+        ? getHelperEmailPreview(eventId, h.id).catch(() => [] as HelperEmailPreview[])
+        : Promise.resolve([] as HelperEmailPreview[]),
     ])
-      .then(([rows, steps]) => {
+      .then(([rows, steps, staff, emails]) => {
         setPrompts(rows);
         setChoices(Object.fromEntries(rows.map((r) => [r.index, { send: r.recipients.length > 0, body: r.body }])));
         setRecipientSteps(steps);
+        setStaffSteps(staff);
+        setEmailPreviews(emails);
         setCheckedByStep(
           Object.fromEntries(
             steps.map((s) => [
@@ -160,6 +358,77 @@ export default function BookingHelperBar({
       })
       .catch((e) => setError(e instanceof Error ? e.message : "Couldn't load this helper's preview."))
       .finally(() => setLoadingPreview(false));
+  }
+
+  // Keep the Next-step listener pointing at the latest open() without reading
+  // the ref during render (eslint react-hooks/refs).
+  useEffect(() => {
+    openHelperRef.current = open;
+  });
+
+  // v2 Next-step "Run helper" buttons. Only the copy that is on screen answers
+  // (the header copy is hidden on phones, the footer copy on desktop).
+  useEffect(() => {
+    if (variant !== "header") return;
+    function onRun(e: Event) {
+      const root = menuRef.current;
+      if (!root || root.getClientRects().length === 0) return;
+      const id = (e as CustomEvent<string>).detail;
+      const h = helpers.find((x) => x.id === id);
+      if (h) openHelperRef.current(h);
+      else setMenuOpen(true);
+    }
+    window.addEventListener(RUN_HELPER_EVENT, onRun);
+    return () => window.removeEventListener(RUN_HELPER_EVENT, onRun);
+  });
+
+  if (variant === "bar" && visible.length === 0) return null;
+  if (variant === "header" && helpers.length === 0 && !eventMenu && !primaryHelperId) return null;
+
+  function runDirectStatus(s: StatusOption) {
+    if (!statusId || s.id === statusId) return;
+    setMenuOpen(false);
+    const prev = statusId;
+    startTransition(async () => {
+      try {
+        await setEventStatus(eventId, s.id);
+        showToast(`Status updated to ${s.name}`, { previousStatusId: prev, label: s.name });
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Couldn't change status.");
+      }
+    });
+  }
+
+  async function undoStatus() {
+    if (!undo) return;
+    const target = undo.previousStatusId;
+    setUndo(null);
+    setToast(null);
+    startTransition(async () => {
+      try {
+        await setEventStatus(eventId, target);
+        showToast("Status restored");
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Couldn't undo status change.");
+      }
+    });
+  }
+
+  async function copyProposal() {
+    setMenuOpen(false);
+    const res = await getProposalShortLink(eventId);
+    if ("error" in res) {
+      setError(res.error);
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(res.url);
+      setCopiedLink(true);
+      showToast("Proposal link copied");
+      setTimeout(() => setCopiedLink(false), 2000);
+    } catch {
+      showToast(res.url);
+    }
   }
 
   function toggleRecipient(stepIndex: number, clientId: string, canSend: boolean) {
@@ -212,13 +481,32 @@ export default function BookingHelperBar({
     });
   }
 
+  const primaryConfigured = primaryHelperId
+    ? helpers.find((h) => h.id === primaryHelperId) ?? null
+    : null;
   const primary =
-    (primaryHelperId ? visible.find((h) => h.id === primaryHelperId) : null) ??
-    (variant === "header" ? visible[0] ?? null : null);
-  const menuHelpers = visible.filter((h) => !primary || h.id !== primary.id);
-  const grouped = groupHelpers(menuHelpers);
+    (primaryConfigured && !helperDisabledReason(primaryConfigured, visCtx)
+      ? primaryConfigured
+      : null) ??
+    (variant === "header" ? visible[0] ?? null : null) ??
+    // Still surface the stage primary (disabled) when nothing else is available
+    (variant === "header" ? primaryConfigured : null);
 
-  const dialog = confirm ? (
+  // Status-only helpers that target a status — exclude those statuses from the
+  // direct-status list so we don't show duplicates.
+  const statusOnlyTargetIds = new Set(
+    helpers
+      .filter((h) => isStatusOnlyHelper(h.actions))
+      .map((h) => targetStatusId(h.actions))
+      .filter(Boolean) as string[],
+  );
+
+  const directStatuses = statuses.filter((s) => !statusOnlyTargetIds.has(s.id));
+
+  const helpersInMenu = helpers.filter((h) => !primary || h.id !== primary.id);
+  const grouped = groupHelpers(helpersInMenu);
+
+  const classicDialog = confirm && variant === "bar" ? (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
       onClick={() => !pending && close()}
@@ -233,7 +521,6 @@ export default function BookingHelperBar({
         <p className="mt-1 text-center text-sm font-semibold text-zinc-600 dark:text-zinc-300">
           Confirm the following actions…
         </p>
-
         <ul className="mx-auto mt-4 max-w-xs space-y-1.5 text-center text-sm text-zinc-600 dark:text-zinc-400">
           {confirm.summary.length === 0 ? (
             <li className="text-zinc-400">This helper has no configured actions.</li>
@@ -241,11 +528,9 @@ export default function BookingHelperBar({
             confirm.summary.map((s, i) => <li key={i}>{s}</li>)
           )}
         </ul>
-
         {loadingPreview && (
           <div className="mt-4 text-center text-sm text-zinc-500">Loading recipients…</div>
         )}
-
         {(recipientSteps ?? []).map((step) => {
           const checked = checkedByStep[step.index] ?? new Set();
           return (
@@ -302,7 +587,6 @@ export default function BookingHelperBar({
             </div>
           );
         })}
-
         {(prompts ?? []).map((p) => {
           const choice = choices[p.index] ?? { send: true, body: p.body };
           const noRecipient = p.recipients.length === 0;
@@ -325,7 +609,6 @@ export default function BookingHelperBar({
                 {p.label}
                 {p.template ? ` · ${p.template}` : ""}
               </div>
-
               {noRecipient ? (
                 <div className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-500/10 dark:text-amber-300">
                   No phone number on file — nothing will be texted.
@@ -342,22 +625,16 @@ export default function BookingHelperBar({
                     onChange={(ev) => setChoices((s) => ({ ...s, [p.index]: { ...choice, body: ev.target.value } }))}
                     className="input mt-2 w-full text-sm disabled:opacity-50"
                   />
-                  <div className="mt-1 flex items-center justify-between text-[11px] text-zinc-400 dark:text-zinc-500">
-                    <span>Edits apply to this send only — the template is untouched.</span>
-                    <span>{choice.body.trim().length} chars</span>
-                  </div>
                 </>
               )}
             </div>
           );
         })}
-
         {error && (
           <div className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-center text-sm text-red-700 dark:bg-red-500/10 dark:text-red-300">
             {error}
           </div>
         )}
-
         <div className="mt-5 flex justify-center gap-3">
           <button
             type="button"
@@ -380,6 +657,240 @@ export default function BookingHelperBar({
     </div>
   ) : null;
 
+  const phase3Dialog =
+    confirm && variant === "header" ? (
+      <HelperSendConfirmDialog
+        title={confirm.button_text || confirm.title}
+        loading={loadingPreview}
+        pending={pending}
+        error={error}
+        recipientSteps={recipientSteps ?? []}
+        staffSteps={staffSteps ?? []}
+        emailPreviews={emailPreviews ?? []}
+        prompts={prompts ?? []}
+        choices={choices}
+        checkedByStep={checkedByStep}
+        sideEffectText={sideEffectSummary(confirm.actions, {
+          ...lookups,
+          statuses: lookups.statuses ?? statusNamesById,
+        })}
+        onClose={() => !pending && close()}
+        onConfirm={() => run(confirm)}
+        onToggleRecipient={toggleRecipient}
+        onChoice={(index, next) => setChoices((s) => ({ ...s, [index]: next }))}
+      />
+    ) : null;
+
+  function renderHelperRow(h: Helper & { disabledReason?: string | null }, group: HelperGroupId) {
+    const reason = h.disabledReason ?? helperDisabledReason(h, visCtx);
+    const disabled = !!reason;
+    const targetId = targetStatusId(h.actions);
+    const targetStatus = targetId ? statuses.find((s) => s.id === targetId) : null;
+    const showDot = group === "change_status" || group === "change_status_and_send";
+    const right =
+      reason ??
+      (group === "change_status_and_send" && targetStatus ? targetStatus.name : null) ??
+      (group === "send_to_client" || group === "send_to_crew" ? channelsHint(h.actions) : null);
+
+    return (
+      <button
+        key={h.id}
+        type="button"
+        role="menuitem"
+        disabled={disabled || pending}
+        id={assignHelperAnchors ? `helper-${h.id}` : undefined}
+        onClick={() => !disabled && open(h)}
+        className={`flex w-full items-center gap-2 px-3 py-2 text-left text-sm ${
+          disabled
+            ? "cursor-not-allowed text-zinc-400 dark:text-zinc-600"
+            : "font-medium text-zinc-800 hover:bg-brand/5 dark:text-zinc-100 dark:hover:bg-white/[0.06]"
+        }`}
+      >
+        {showDot ? (
+          <span
+            className={`size-2.5 shrink-0 rounded-full ${statusGroupDotClass(
+              statusGroupKind(targetStatus ?? null),
+            )}`}
+            aria-hidden
+          />
+        ) : (
+          <FontAwesomeIcon
+            icon={helperIcon(h)}
+            className={`size-3.5 shrink-0 ${disabled ? "opacity-40" : "opacity-70"}`}
+          />
+        )}
+        <span className="min-w-0 flex-1 truncate">{h.button_text || h.title}</span>
+        {right && (
+          <span className={`shrink-0 text-[11px] ${disabled ? "italic text-zinc-400" : "text-zinc-400"}`}>
+            {right}
+          </span>
+        )}
+      </button>
+    );
+  }
+
+  const menuPortal =
+    menuOpen && menuBox && typeof document !== "undefined"
+      ? createPortal(
+          <div
+            id="xos-actions-menu-portal"
+            role="menu"
+            style={{
+              position: "fixed",
+              top: menuBox.top,
+              bottom: menuBox.bottom,
+              left: menuBox.left,
+              width: menuBox.width,
+              zIndex: 70,
+            }}
+            className="max-h-[min(70vh,32rem)] overflow-y-auto rounded-xl border border-zinc-200 bg-white py-1 shadow-xl dark:border-white/10 dark:bg-zinc-900"
+          >
+            {/* Change status: helpers + direct status picks */}
+            {(grouped.some((g) => g.group === "change_status") || directStatuses.length > 0) && (
+              <div className="border-b border-zinc-100 py-1 dark:border-white/[0.06]">
+                <div className="flex items-baseline justify-between gap-2 px-3 py-1">
+                  <span className="text-[10px] font-bold uppercase tracking-wide text-zinc-400">Change status</span>
+                  <span className="text-[10px] text-zinc-400">Nothing is sent</span>
+                </div>
+                {(grouped.find((g) => g.group === "change_status")?.helpers ?? []).map((h) =>
+                  renderHelperRow({ ...h, disabledReason: helperDisabledReason(h, visCtx) }, "change_status"),
+                )}
+                {directStatuses.map((s) => {
+                  const isCurrent = s.id === statusId;
+                  return (
+                    <button
+                      key={`status-${s.id}`}
+                      type="button"
+                      role="menuitem"
+                      disabled={isCurrent || pending}
+                      onClick={() => runDirectStatus(s)}
+                      className={`flex w-full items-center gap-2 px-3 py-2 text-left text-sm ${
+                        isCurrent
+                          ? "cursor-not-allowed text-zinc-400 dark:text-zinc-600"
+                          : "font-medium text-zinc-800 hover:bg-brand/5 dark:text-zinc-100 dark:hover:bg-white/[0.06]"
+                      }`}
+                    >
+                      <span
+                        className={`size-2.5 shrink-0 rounded-full ${statusGroupDotClass(statusGroupKind(s))}`}
+                        aria-hidden
+                      />
+                      <span className="min-w-0 flex-1 truncate">{s.name}</span>
+                      {isCurrent && (
+                        <span className="shrink-0 text-[11px] italic text-zinc-400">Current status</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {grouped
+              .filter((g) => g.group !== "change_status")
+              .map((g) => (
+                <div key={g.group} className="border-b border-zinc-100 py-1 dark:border-white/[0.06]">
+                  <div className="flex items-baseline justify-between gap-2 px-3 py-1">
+                    <span className="text-[10px] font-bold uppercase tracking-wide text-zinc-400">{g.label}</span>
+                    <span className="text-[10px] text-zinc-400">{g.hint}</span>
+                  </div>
+                  {g.helpers.map((h) =>
+                    renderHelperRow({ ...h, disabledReason: helperDisabledReason(h, visCtx) }, g.group),
+                  )}
+                  {g.group === "send_to_client" && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={copyProposal}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm font-medium text-zinc-800 hover:bg-brand/5 dark:text-zinc-100 dark:hover:bg-white/[0.06]"
+                    >
+                      <FontAwesomeIcon icon={faCopy} className="size-3.5 shrink-0 opacity-70" />
+                      <span className="min-w-0 flex-1 truncate">
+                        {copiedLink ? "Copied proposal link" : "Copy proposal link"}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              ))}
+
+            {/* Copy proposal when no client-send helpers exist */}
+            {grouped.every((g) => g.group !== "send_to_client") && (
+              <div className="border-b border-zinc-100 py-1 dark:border-white/[0.06]">
+                <div className="flex items-baseline justify-between gap-2 px-3 py-1">
+                  <span className="text-[10px] font-bold uppercase tracking-wide text-zinc-400">Send to client</span>
+                  <span className="text-[10px] text-zinc-400">Asks you to confirm</span>
+                </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={copyProposal}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm font-medium text-zinc-800 hover:bg-brand/5 dark:text-zinc-100 dark:hover:bg-white/[0.06]"
+                >
+                  <FontAwesomeIcon icon={faCopy} className="size-3.5 shrink-0 opacity-70" />
+                  <span className="min-w-0 flex-1 truncate">
+                    {copiedLink ? "Copied proposal link" : "Copy proposal link"}
+                  </span>
+                </button>
+              </div>
+            )}
+
+            <div className="border-t border-zinc-200 pt-1 dark:border-white/10">
+              <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wide text-zinc-400">Event</div>
+              {onToggleComms && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    void onToggleComms();
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm font-medium text-zinc-800 hover:bg-brand/5 dark:text-zinc-100 dark:hover:bg-white/[0.06]"
+                >
+                  <FontAwesomeIcon
+                    icon={commsPaused ? faPlay : faPause}
+                    className="size-3.5 shrink-0 opacity-70"
+                  />
+                  <span>{commsPaused ? "Resume auto messages" : "Pause auto messages"}</span>
+                </button>
+              )}
+              {eventMenu}
+            </div>
+          </div>,
+          document.body,
+        )
+      : null;
+
+  const toastPortal =
+    (toast || done) && typeof document !== "undefined"
+      ? createPortal(
+          <div
+            className={`fixed z-[75] w-[min(100vw-2rem,22rem)] rounded-lg border px-3 py-2 text-sm font-semibold shadow-lg ${
+              menuPlacement === "up" ? "bottom-24 right-3" : "top-20 right-3"
+            } ${
+              done
+                ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
+                : "border-zinc-200 bg-white text-zinc-800 dark:border-white/10 dark:bg-zinc-900 dark:text-zinc-100"
+            }`}
+          >
+            {done ? (
+              <>✓ &ldquo;{done}&rdquo; started — its actions are running.</>
+            ) : (
+              <div className="flex items-center justify-between gap-3">
+                <span>{toast}</span>
+                {undo && (
+                  <button
+                    type="button"
+                    onClick={undoStatus}
+                    className="shrink-0 text-xs font-bold uppercase tracking-wide text-brand hover:underline"
+                  >
+                    Undo
+                  </button>
+                )}
+              </div>
+            )}
+          </div>,
+          document.body,
+        )
+      : null;
+
   if (variant === "header") {
     return (
       <div className="relative flex flex-wrap items-center justify-end gap-2" ref={menuRef}>
@@ -388,7 +899,8 @@ export default function BookingHelperBar({
             type="button"
             id={assignHelperAnchors ? `helper-${primary.id}` : undefined}
             onClick={() => open(primary)}
-            className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm shadow-md shadow-brand/30"
+            disabled={!!helperDisabledReason(primary, visCtx) || pending}
+            className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm shadow-md shadow-brand/30 disabled:opacity-50"
           >
             <FontAwesomeIcon icon={faPaperPlane} className="size-3.5" />
             <span className="max-w-[14rem] truncate">{primary.button_text || primary.title}</span>
@@ -396,6 +908,7 @@ export default function BookingHelperBar({
         )}
         <button
           type="button"
+          ref={menuBtnRef}
           aria-expanded={menuOpen}
           aria-haspopup="menu"
           onClick={() => setMenuOpen((o) => !o)}
@@ -405,48 +918,14 @@ export default function BookingHelperBar({
           <FontAwesomeIcon icon={faChevronDown} className="size-3 opacity-70" />
         </button>
 
-        {menuOpen && (
-          <div
-            role="menu"
-            className={`absolute right-0 z-40 ${menuPlacement === "up" ? "bottom-full mb-2" : "top-full mt-2"} max-h-[min(70vh,28rem)] w-[min(100vw-2rem,20rem)] overflow-y-auto rounded-xl border border-zinc-200 bg-white py-2 shadow-xl dark:border-white/10 dark:bg-zinc-900`}
-          >
-            {grouped.map((g) => (
-              <div key={g.group} className="border-b border-zinc-100 py-1 last:border-b-0 dark:border-white/[0.06]">
-                <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wide text-zinc-400">
-                  {g.label}
-                </div>
-                {g.helpers.map((h) => (
-                  <button
-                    key={h.id}
-                    type="button"
-                    role="menuitem"
-                    id={assignHelperAnchors ? `helper-${h.id}` : undefined}
-                    onClick={() => open(h)}
-                    className="flex w-full px-3 py-2 text-left text-sm font-medium text-zinc-800 hover:bg-brand/5 dark:text-zinc-100 dark:hover:bg-white/[0.06]"
-                  >
-                    {h.button_text || h.title}
-                  </button>
-                ))}
-              </div>
-            ))}
-            {eventMenu && (
-              <div className="border-t border-zinc-200 pt-1 dark:border-white/10">
-                <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wide text-zinc-400">Event</div>
-                {eventMenu}
-              </div>
-            )}
-            {grouped.length === 0 && !eventMenu && (
-              <div className="px-3 py-2 text-sm text-zinc-500">No actions available.</div>
-            )}
+        {menuPortal}
+        {toastPortal}
+        {phase3Dialog}
+        {error && !confirm && (
+          <div className="absolute right-0 top-full z-30 mt-2 w-full min-w-[16rem] rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300">
+            {error}
           </div>
         )}
-
-        {done && (
-          <div className={`absolute right-0 z-30 ${menuPlacement === "up" ? "bottom-full mb-2" : "top-full mt-14"} w-full min-w-[16rem] rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300`}>
-            ✓ &ldquo;{done}&rdquo; started — its actions are running.
-          </div>
-        )}
-        {dialog}
       </div>
     );
   }
@@ -482,7 +961,7 @@ export default function BookingHelperBar({
         </div>
       )}
 
-      {dialog}
+      {classicDialog}
     </div>
   );
 }
