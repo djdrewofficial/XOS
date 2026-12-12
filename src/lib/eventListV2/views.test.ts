@@ -61,3 +61,33 @@ describe("sqlDateBoundsForView", () => {
     assert.deepEqual(sqlDateBoundsForView("all", "2026-12-11"), { from: null, to: null });
   });
 });
+
+describe("booked-only views", () => {
+  it("unstaffed and balance due ignore leads, pending, and lost events", () => {
+    for (const group of ["leads", "pending", "lost"] as const) {
+      assert.equal(matchesBuiltinView("unstaffed", base({ staff_count: 0, status_group: group })), false, group);
+      assert.equal(
+        matchesBuiltinView("balance_due", base({ money: { paid: 0, total: 1850 }, status_group: group })),
+        false,
+        group,
+      );
+    }
+    assert.equal(matchesBuiltinView("unstaffed", base({ staff_count: 0, event_date: null })), false);
+  });
+
+  it("needs attention and balance due only cover upcoming events", () => {
+    const chips = [{ key: "x", label: "No status" }];
+    assert.equal(matchesBuiltinView("needs_attention", base({ attentionChips: chips, event_date: "2026-12-10" })), false);
+    assert.equal(matchesBuiltinView("needs_attention", base({ attentionChips: chips, event_date: "2026-12-11" })), true);
+    assert.equal(
+      matchesBuiltinView("balance_due", base({ money: { paid: 0, total: 500 }, event_date: "2026-12-10" })),
+      false,
+    );
+  });
+
+  it("this week ends Sunday; on Sunday it is just today", () => {
+    assert.equal(endOfWeekYmd("2026-12-13"), "2026-12-13");
+    assert.equal(endOfWeekYmd("2026-12-14"), "2026-12-20");
+  });
+});
+

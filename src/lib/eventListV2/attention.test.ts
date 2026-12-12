@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  BASIC_CHECK_WINDOWS,
   attentionChipsForEvents,
   basicAttentionChips,
+  type ListAttentionFacts,
   mergeAttentionChips,
   workflowOverdueChips,
 } from "./attention.ts";
@@ -25,36 +27,42 @@ function step(partial: Partial<WorkflowStepRow> & Pick<WorkflowStepRow, "id" | "
   };
 }
 
+const TODAY = "2026-12-11";
+
+function facts(partial: Partial<ListAttentionFacts> = {}): ListAttentionFacts {
+  return {
+    id: "e1",
+    event_date: "2026-12-13",
+    booked_date: "2026-10-01",
+    status_id: "s1",
+    status_name: "Booked",
+    status_group: "booked",
+    has_package: true,
+    has_run_of_show: true,
+    staff: [{ notified_at: "2026-12-01T00:00:00Z" }],
+    ...partial,
+  };
+}
+
 describe("basicAttentionChips", () => {
-  it("flags no status, no crew, no ROS, no package", () => {
-    const chips = basicAttentionChips({
-      id: "e1",
-      event_date: "2026-12-13",
-      booked_date: null,
-      status_id: null,
-      status_name: null,
-      has_package: false,
-      has_run_of_show: false,
-      staff: [],
-    });
-    const labels = chips.map((c) => c.label);
-    assert.ok(labels.includes("No status"));
-    assert.ok(labels.includes("No crew assigned"));
-    assert.ok(labels.includes("No run of show"));
-    assert.ok(labels.includes("No package"));
+  it("flags no crew, no ROS, no package on a booked event two days out", () => {
+    const labels = basicAttentionChips(
+      facts({ has_package: false, has_run_of_show: false, staff: [] }),
+      TODAY,
+    ).map((c) => c.label);
+    assert.deepEqual(labels, ["No crew assigned", "No run of show", "No package"]);
+  });
+
+  it("flags only No status when the status is missing", () => {
+    const labels = basicAttentionChips(
+      facts({ status_id: null, status_name: null, has_run_of_show: false, staff: [] }),
+      TODAY,
+    ).map((c) => c.label);
+    assert.deepEqual(labels, ["No status"]);
   });
 
   it("flags crew not notified when staff exist but none notified", () => {
-    const chips = basicAttentionChips({
-      id: "e1",
-      event_date: "2026-12-13",
-      booked_date: null,
-      status_id: "s1",
-      status_name: "Booked",
-      has_package: true,
-      has_run_of_show: true,
-      staff: [{ notified_at: null }],
-    });
+    const chips = basicAttentionChips(facts({ staff: [{ notified_at: null }] }), TODAY);
     assert.deepEqual(
       chips.map((c) => c.label),
       ["Crew not notified"],
@@ -62,17 +70,45 @@ describe("basicAttentionChips", () => {
   });
 
   it("is quiet when status, crew notified, ROS, and package are set", () => {
-    const chips = basicAttentionChips({
-      id: "e1",
-      event_date: "2026-12-13",
-      booked_date: "2026-10-01",
-      status_id: "s1",
-      status_name: "Booked",
-      has_package: true,
-      has_run_of_show: true,
-      staff: [{ notified_at: "2026-12-01T00:00:00Z" }],
-    });
-    assert.equal(chips.length, 0);
+    assert.equal(basicAttentionChips(facts(), TODAY).length, 0);
+  });
+
+  it("waits for each check's window before flagging", () => {
+    const bare = { has_run_of_show: false, staff: [] as ListAttentionFacts["staff"] };
+    // 200 days out: nothing is due yet (only No package would be).
+    assert.deepEqual(basicAttentionChips(facts({ ...bare, event_date: "2027-06-29" }), TODAY), []);
+    // 30 days out: crew is due, run of show is not.
+    assert.deepEqual(
+      basicAttentionChips(facts({ ...bare, event_date: "2027-01-10" }), TODAY).map((c) => c.key),
+      ["no_crew_assigned"],
+    );
+    // 6 days out with unnotified crew: notify is not due until 7 → due; ROS (5) not yet.
+    assert.deepEqual(
+      basicAttentionChips(
+        facts({ has_run_of_show: false, staff: [{ notified_at: null }], event_date: "2026-12-17" }),
+        TODAY,
+      ).map((c) => c.key),
+      ["crew_not_notified"],
+    );
+    assert.equal(BASIC_CHECK_WINDOWS.no_run_of_show, 5);
+  });
+
+  it("never flags leads, pending, lost, or past events (beyond a missing status)", () => {
+    const bare = { has_package: false, has_run_of_show: false, staff: [] as ListAttentionFacts["staff"] };
+    for (const group of ["leads", "pending", "lost", null] as const) {
+      assert.deepEqual(basicAttentionChips(facts({ ...bare, status_group: group }), TODAY), [], String(group));
+    }
+    assert.deepEqual(basicAttentionChips(facts({ ...bare, event_date: "2026-12-10" }), TODAY), []);
+    assert.deepEqual(basicAttentionChips(facts({ ...bare, event_date: null }), TODAY), []);
+  });
+
+  it("defers to the workflow when it schedules the same check", () => {
+    const labels = basicAttentionChips(
+      facts({ has_package: false, has_run_of_show: false, staff: [] }),
+      TODAY,
+      new Set(["staff_assigned", "run_of_show_generated"]),
+    ).map((c) => c.label);
+    assert.deepEqual(labels, ["No package"]);
   });
 });
 
@@ -128,6 +164,32 @@ describe("workflowOverdueChips", () => {
     });
     assert.equal(chips.length, 0);
   });
+  it("skips checks the list cannot evaluate and unknown checks", () => {
+    const chips = workflowOverdueChips({
+      steps: [
+        step({ id: "a", name: "Planner progress", completion: "auto", auto_check: "planner_started" }),
+        step({ id: "b", name: "Load list built", completion: "auto", auto_check: "gear_packed" }),
+        step({ id: "c", name: "Mystery", completion: "auto", auto_check: "not_a_check" }),
+      ],
+      statuses: [],
+      event: { event_date: "2026-12-13", booked_date: null },
+      todayYmd: "2026-12-11",
+    });
+    assert.deepEqual(chips, []);
+  });
+
+  it("never flags client money on venue-paid events", () => {
+    const moneyStep = step({ id: "m", name: "Balance at $0", completion: "auto", auto_check: "client_owes_zero" });
+    const event = { event_date: "2026-12-13", booked_date: null, balance_due: 1400 };
+    assert.equal(
+      workflowOverdueChips({ steps: [moneyStep], statuses: [], event, todayYmd: "2026-12-11" }).length,
+      1,
+    );
+    assert.deepEqual(
+      workflowOverdueChips({ steps: [moneyStep], statuses: [], event, todayYmd: "2026-12-11", venuePaid: true }),
+      [],
+    );
+  });
 });
 
 describe("mergeAttentionChips + batch", () => {
@@ -171,6 +233,7 @@ describe("mergeAttentionChips + batch", () => {
           booked_date: null,
           status_id: "s",
           status_name: "Booked",
+          status_group: "booked",
           has_package: true,
           has_run_of_show: true,
           staff: [{ notified_at: "x" }],

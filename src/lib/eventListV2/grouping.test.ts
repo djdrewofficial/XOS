@@ -55,4 +55,32 @@ describe("groupEventRows", () => {
     assert.equal(groups[1].id, "month:2026-11");
     assert.equal(groups[1].rows.length, 2);
   });
+
+  it("groups the Needs attention view by date, and past rows elsewhere as Earlier", () => {
+    const chips = [{ key: "x", label: "No crew assigned" }];
+    const attention = groupEventRows(
+      [
+        { id: "t", event_date: "2026-12-11", attentionChips: chips },
+        { id: "l", event_date: "2027-01-20", attentionChips: chips },
+      ],
+      { todayYmd: "2026-12-11", view: "needs_attention" },
+    );
+    assert.deepEqual(
+      attention.map((g) => g.id),
+      ["today", "later"],
+    );
+
+    const all = groupEventRows(
+      [
+        { id: "old", event_date: "2025-06-01", attentionChips: [] },
+        { id: "soon", event_date: "2026-12-12", attentionChips: [] },
+      ],
+      { todayYmd: "2026-12-11", view: "all" },
+    );
+    assert.deepEqual(
+      all.map((g) => g.id),
+      ["earlier", "tomorrow"],
+    );
+  });
 });
+

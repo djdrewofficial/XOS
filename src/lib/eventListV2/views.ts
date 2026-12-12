@@ -3,6 +3,7 @@
  * Saved custom views store an arbitrary filter combo; builtins are named keys.
  */
 import { daysUntilEvent, parseYmd, ymdFromDate } from "@/lib/workflows/dates";
+import type { StatusGroup } from "@/lib/workflows/types";
 import { hasClientBalanceDue, type ListMoneyInput } from "./money";
 import type { AttentionChip } from "./attention";
 
@@ -40,6 +41,22 @@ export function isBuiltinViewId(value: string | null | undefined): value is Buil
   return BUILTIN_VIEWS.some((v) => v.id === value);
 }
 
+/**
+ * Views evaluated in memory over every upcoming event (they need attention,
+ * crew, or money facts). The rest (past, leads, all) page in SQL.
+ */
+export const UPCOMING_VIEWS: ReadonlySet<BuiltinViewId> = new Set([
+  "needs_attention",
+  "today_week",
+  "upcoming",
+  "unstaffed",
+  "balance_due",
+]);
+
+export function isUpcomingView(view: BuiltinViewId): boolean {
+  return UPCOMING_VIEWS.has(view);
+}
+
 /** Sunday-ending week containing `todayYmd` (company-local calendar). */
 export function endOfWeekYmd(todayYmd: string): string {
   const d = parseYmd(todayYmd);
@@ -60,6 +77,8 @@ export function addDaysYmd(ymd: string, days: number): string {
 export type ViewMatchInput = {
   event_date: string | null;
   status_is_leads: boolean;
+  /** Defaults to "booked" when omitted. */
+  status_group?: StatusGroup | null;
   staff_count: number;
   attentionChips: AttentionChip[];
   money: ListMoneyInput;
@@ -70,6 +89,7 @@ export type ViewMatchInput = {
 export function matchesBuiltinView(view: BuiltinViewId, input: ViewMatchInput): boolean {
   const until = daysUntilEvent(input.event_date, input.todayYmd);
   const weekEnd = endOfWeekYmd(input.todayYmd);
+  const booked = (input.status_group === undefined ? "booked" : input.status_group) === "booked";
 
   switch (view) {
     case "all":
@@ -86,12 +106,13 @@ export function matchesBuiltinView(view: BuiltinViewId, input: ViewMatchInput): 
     case "leads":
       return input.status_is_leads;
     case "unstaffed":
-      // Upcoming (or undated) events with no crew.
-      return input.staff_count === 0 && (until == null || until >= 0);
+      // Booked upcoming events with no crew (leads and lost sales are not crewed).
+      return booked && input.staff_count === 0 && until != null && until >= 0;
     case "balance_due":
-      return hasClientBalanceDue(input.money);
+      // Booked upcoming events where the client owes; quotes and lost sales never "owe".
+      return booked && until != null && until >= 0 && hasClientBalanceDue(input.money);
     case "needs_attention":
-      return input.attentionChips.length > 0;
+      return until != null && until >= 0 && input.attentionChips.length > 0;
     default:
       return true;
   }

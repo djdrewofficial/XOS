@@ -11,6 +11,7 @@ export type GroupId =
   | "tomorrow"
   | "this_week"
   | "later"
+  | "earlier"
   | "no_date"
   | `month:${string}`;
 
@@ -52,8 +53,8 @@ function dateBucket(
     if (eventDate!.slice(0, 10) <= weekEnd) return "this_week";
     return "later";
   }
-  // Past dates fall into Later for upcoming-mode grouping (Past view uses months).
-  return "later";
+  // Past dates (All / Leads views); the Past view itself groups by month.
+  return "earlier";
 }
 
 const DATE_LABELS: Record<string, string> = {
@@ -62,12 +63,14 @@ const DATE_LABELS: Record<string, string> = {
   tomorrow: "Tomorrow",
   this_week: "This week",
   later: "Later",
+  earlier: "Earlier",
   no_date: "No date",
 };
 
 /**
  * Group rows for display.
  * - Past view (or past-only sets): by calendar month, newest first.
+ * - Needs attention view: every row is an attention row, so group by date only.
  * - Otherwise: Needs attention first (amber rows), then Today → Tomorrow → This week → Later.
  *   Attention rows are not repeated in date buckets.
  */
@@ -76,6 +79,7 @@ export function groupEventRows<T extends GroupableRow>(
   args: { todayYmd: string; view: BuiltinViewId | string },
 ): ListGroup<T>[] {
   const useMonths = args.view === "past";
+  const attentionFirst = args.view !== "needs_attention";
 
   if (useMonths) {
     const map = new Map<string, ListGroup<T>>();
@@ -97,11 +101,11 @@ export function groupEventRows<T extends GroupableRow>(
   const attention: T[] = [];
   const rest: T[] = [];
   for (const row of rows) {
-    if (row.attentionChips.length > 0) attention.push(row);
+    if (attentionFirst && row.attentionChips.length > 0) attention.push(row);
     else rest.push(row);
   }
 
-  const buckets: GroupId[] = ["today", "tomorrow", "this_week", "later", "no_date"];
+  const buckets: GroupId[] = ["earlier", "today", "tomorrow", "this_week", "later", "no_date"];
   const byBucket = new Map<GroupId, T[]>(buckets.map((b) => [b, []]));
   for (const row of rest) {
     const b = dateBucket(row.event_date, args.todayYmd);
