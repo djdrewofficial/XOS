@@ -55,17 +55,38 @@ export type ProfitInput = {
 
 /** Revenue / cost / profit per service box + totals. Pure math for unit tests. */
 export function computeProfitByService(input: ProfitInput): ProfitByService {
+  const cats = [...input.categories]
+    .filter((c) => c.is_active !== false)
+    .sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name));
+  const known = new Set(cats.map((c) => c.id));
+  // Revenue tagged to a missing/inactive box lands in the first box and cost in
+  // Unassigned, so total revenue always equals the event total.
+  const firstBox = known.has(DEFAULT_SERVICE_CATEGORY_ID) ? DEFAULT_SERVICE_CATEGORY_ID : (cats[0]?.id ?? DEFAULT_SERVICE_CATEGORY_ID);
+
+  const revenueByCat = new Map<string, number>();
+  const addRevenue = (catId: string, amt: number) => {
+    const id = known.has(catId) ? catId : firstBox;
+    revenueByCat.set(id, (revenueByCat.get(id) ?? 0) + amt);
+  };
   const packageSplit = splitPackageRevenueByItems({
     packageAmount: input.packageAmount,
     items: input.packageItems,
+    defaultCategoryId: firstBox,
   });
+  for (const [cat, amt] of packageSplit) addRevenue(cat, amt);
+  for (const [cat, amt] of input.extraRevenueByCategory) addRevenue(cat, amt);
 
-  const cats = [...input.categories].sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name));
+  let unassignedCost = Number(input.unassignedCost) || 0;
+  const costByCat = new Map<string, number>();
+  for (const [cat, amt] of input.costByCategory) {
+    if (known.has(cat)) costByCat.set(cat, (costByCat.get(cat) ?? 0) + amt);
+    else unassignedCost += amt;
+  }
+
   const rows: ProfitBoxRow[] = [];
-
   for (const cat of cats) {
-    const revenue = round2((packageSplit.get(cat.id) ?? 0) + (input.extraRevenueByCategory.get(cat.id) ?? 0));
-    const cost = round2(input.costByCategory.get(cat.id) ?? 0);
+    const revenue = round2(revenueByCat.get(cat.id) ?? 0);
+    const cost = round2(costByCat.get(cat.id) ?? 0);
     if (revenue === 0 && cost === 0) continue;
     rows.push({
       categoryId: cat.id,
@@ -76,7 +97,7 @@ export function computeProfitByService(input: ProfitInput): ProfitByService {
     });
   }
 
-  const unassigned = round2(input.unassignedCost);
+  const unassigned = round2(unassignedCost);
   if (unassigned !== 0) {
     rows.push({
       categoryId: "unassigned",
@@ -90,7 +111,7 @@ export function computeProfitByService(input: ProfitInput): ProfitByService {
   const totalRevenue = round2(rows.reduce((s, r) => s + r.revenue, 0));
   const totalCost = round2(rows.reduce((s, r) => s + r.cost, 0));
   const totalProfit = round2(totalRevenue - totalCost);
-  const marginPct = totalRevenue > 0 ? round2((totalProfit / totalRevenue) * 1000) / 10 : null;
+  const marginPct = totalRevenue > 0 ? Math.round((totalProfit / totalRevenue) * 1000) / 10 : null;
   const guests = input.guestCount && input.guestCount > 0 ? input.guestCount : null;
   const feePerGuest = guests ? round2(totalRevenue / guests) : null;
 

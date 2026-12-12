@@ -85,10 +85,11 @@ export type GroupBoxesInput = {
 
 /** Build Money-tab service boxes. A box is "has content" when it has lines, crew, or gear. */
 export function groupServiceBoxes(input: GroupBoxesInput): MoneyServiceBox[] {
-  const fallback = input.defaultCategoryId || DEFAULT_SERVICE_CATEGORY_ID;
   const cats = [...input.categories]
     .filter((c) => c.is_active !== false)
     .sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name));
+  const preferred = input.defaultCategoryId || DEFAULT_SERVICE_CATEGORY_ID;
+  const fallback = cats.some((c) => c.id === preferred) ? preferred : (cats[0]?.id ?? preferred);
 
   const byCat = new Map<string, MoneyServiceBox>();
   for (const c of cats) {
@@ -159,7 +160,7 @@ export function groupServiceBoxes(input: GroupBoxesInput): MoneyServiceBox[] {
   for (const st of input.staff) {
     const catId = staffServiceCategoryId(st, fallback);
     if (!catId) continue;
-    const box = byCat.get(catId);
+    const box = ensure(catId);
     if (!box) continue;
     const crew: MoneyBoxCrew = {
       id: st.id,
@@ -172,7 +173,7 @@ export function groupServiceBoxes(input: GroupBoxesInput): MoneyServiceBox[] {
 
   for (const g of input.gear) {
     if (!g.service_category_id) continue;
-    const box = byCat.get(g.service_category_id);
+    const box = ensure(g.service_category_id);
     if (!box) continue;
     const gear: MoneyBoxGear = { id: g.id, name: g.name, quantity: g.quantity };
     box.gear.push(gear);
