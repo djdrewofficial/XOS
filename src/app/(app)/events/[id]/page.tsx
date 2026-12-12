@@ -1677,6 +1677,22 @@ export default async function EventDetailPage({
   let pkgVersionOvertimeHourly: number | null = null;
   let pinnedPackageSnapshot: unknown | null = null;
   const pinnedVersionNo = (event as { package_version_no?: number | null }).package_version_no;
+  // Money tab v2 service-box data, started now so it overlaps the pinned-version read.
+  const serviceBoxesPromise =
+    eventPageV2 && want("financials")
+      ? Promise.all([
+          supabase.from("service_categories").select("id, name, slug, sort_order, is_active").eq("is_active", true).order("sort_order"),
+          event.package_id
+            ? supabase
+                .from("package_items")
+                .select("id, package_id, service_category_id, name, client_facing_text, quantity, addon_id, internal_value, needed_role, sort_order")
+                .eq("package_id", event.package_id)
+                .order("sort_order")
+                .order("id")
+            : Promise.resolve({ data: [] as PackageItemRow[], error: null }),
+          supabase.from("addon_categories").select("id, service_category_id"),
+        ])
+      : null;
   if (event.package_id && pinnedVersionNo != null) {
     const { data: pinnedVersion } = await supabase
       .from("package_versions")
@@ -1697,19 +1713,8 @@ export default async function EventDetailPage({
   const canSeeProfit = canViewEventProfit(viewer);
   let moneyTabModel: ReturnType<typeof buildMoneyTabModel> | null = null;
   let catalogAddonsForBoxes: Array<{ id: string; name: string; default_price: number; serviceCategoryId: string | null }> = [];
-  if (eventPageV2 && want("financials")) {
-    const [svcRes, liveItemsRes, addonCatRes] = await Promise.all([
-      supabase.from("service_categories").select("id, name, slug, sort_order, is_active").eq("is_active", true).order("sort_order"),
-      event.package_id
-        ? supabase
-            .from("package_items")
-            .select("id, package_id, service_category_id, name, client_facing_text, quantity, addon_id, internal_value, needed_role, sort_order")
-            .eq("package_id", event.package_id)
-            .order("sort_order")
-            .order("id")
-        : Promise.resolve({ data: [] as PackageItemRow[], error: null }),
-      supabase.from("addon_categories").select("id, service_category_id"),
-    ]);
+  if (serviceBoxesPromise) {
+    const [svcRes, liveItemsRes, addonCatRes] = await serviceBoxesPromise;
     const missingServiceBoxes =
       !!svcRes.error?.message?.includes("service_categories") ||
       !!liveItemsRes.error?.message?.includes("package_items");
