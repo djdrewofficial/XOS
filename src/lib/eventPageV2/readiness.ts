@@ -1,6 +1,9 @@
 /**
  * Run-of-show readiness checklist for the v2 Planning tab.
  * Pure: no I/O. Missing items link to where office can fill them.
+ *
+ * "Ready" must never be reported from missing data: every item defaults to
+ * open unless the data that proves it is present.
  */
 
 import { demoSongRoleForSectionTitle } from "@/lib/demoModeAnswers";
@@ -12,6 +15,8 @@ export type ReadinessHref =
   | { kind: "planner"; path: string };
 
 export type ReadinessItemId =
+  | "planning_source"
+  | "demo_mode"
   | "timeline_times"
   | "grand_entrance"
   | "first_dance"
@@ -20,6 +25,7 @@ export type ReadinessItemId =
   | "vendor_list"
   | "guest_count"
   | "vibo_link"
+  | "vibo_export"
   | "vibo_timeline"
   | "planner_seeded";
 
@@ -39,7 +45,8 @@ export type ReadinessSection = {
   time_label?: string | null;
   time_enabled?: boolean | null;
   client_notes?: string | null;
-  songCount?: number;
+  /** Moments the couple removed in the app do not count toward readiness. */
+  deleted_by_host_at?: string | null;
 };
 
 export type ReadinessSong = {
@@ -54,7 +61,11 @@ export type ReadinessInput = {
   vendor_count: number;
   vibo_link?: string | null;
   gdrive_timeline?: string | null;
+  /** Uploaded PDF files on the event (Vibo exports / timeline PDFs). */
+  vibo_pdf_count?: number;
   planning_seeded?: boolean;
+  /** Demo Mode seeds sample planner data, which must never read as ready. */
+  demo_mode?: boolean;
   sections: ReadinessSection[];
   songs: ReadinessSong[];
 };
@@ -63,24 +74,23 @@ function roleFor(title: string): string | null {
   return demoSongRoleForSectionTitle(title);
 }
 
+function filled(v: string | null | undefined): boolean {
+  return !!(v && String(v).trim());
+}
+
 function sectionHasSongs(sectionId: string, songs: ReadinessSong[]): boolean {
   return songs.some((s) => s.section_id === sectionId && !s.do_not_play);
 }
 
-function findByRoles(sections: ReadinessSection[], roles: string[]): ReadinessSection[] {
-  return sections.filter((s) => {
-    const role = roleFor(s.title);
-    return role != null && roles.includes(role);
-  });
+function liveSections(sections: ReadinessSection[]): ReadinessSection[] {
+  return sections.filter((s) => !s.deleted_by_host_at);
 }
 
-function timelineSections(sections: ReadinessSection[]): ReadinessSection[] {
+function findByRoles(sections: ReadinessSection[], roles: string[]): ReadinessSection[] {
   return sections.filter((s) => {
     if (s.section_type === "headline") return false;
-    if (s.section_type === "timeline") return true;
-    if (s.time_enabled) return true;
     const role = roleFor(s.title);
-    return role != null && role.startsWith("tl-");
+    return role != null && roles.includes(role);
   });
 }
 
@@ -91,48 +101,74 @@ function plannerHref(hash?: string): ReadinessHref {
 /** Build the checklist for the chosen planning source. */
 export function buildReadinessChecklist(input: ReadinessInput): ReadinessItem[] {
   const items: ReadinessItem[] = [];
+  const guests = input.guest_count != null && Number(input.guest_count) > 0;
+
+  if (input.source == null) {
+    items.push({
+      id: "planning_source",
+      label: "Planning source chosen",
+      done: false,
+      href: plannerHref("planner"),
+      detail: "Pick XOS Planner or Vibo for this event",
+    });
+  }
+
+  if (input.demo_mode) {
+    items.push({
+      id: "demo_mode",
+      label: "Demo mode off",
+      done: false,
+      href: { kind: "tab", tab: "planning", hash: "app-access" },
+      detail: "Planner data is sample content while Demo Mode is on",
+    });
+  }
 
   items.push({
     id: "guest_count",
     label: "Guest count",
-    done: input.guest_count != null && Number(input.guest_count) > 0,
+    done: guests,
     href: { kind: "tab", tab: "overview" },
-    detail: input.guest_count != null && Number(input.guest_count) > 0 ? `${input.guest_count} guests` : null,
+    detail: guests ? `${input.guest_count} guests` : null,
   });
 
   items.push({
     id: "vendor_list",
     label: "Vendor list",
     done: input.vendor_count > 0,
-    href: { kind: "tab", tab: "crew", hash: "vendors" },
+    href: { kind: "tab", tab: "crew" },
     detail: input.vendor_count > 0 ? `${input.vendor_count} vendor${input.vendor_count === 1 ? "" : "s"}` : null,
   });
 
   if (input.source === "vibo") {
-    const hasVibo = !!(input.vibo_link && String(input.vibo_link).trim());
     items.push({
       id: "vibo_link",
       label: "Vibo event link",
-      done: hasVibo,
+      done: filled(input.vibo_link),
       href: plannerHref("vibo"),
+    });
+    const pdfs = input.vibo_pdf_count ?? 0;
+    items.push({
+      id: "vibo_export",
+      label: "Vibo export uploaded",
+      done: pdfs > 0,
+      href: plannerHref("vibo"),
+      detail: pdfs > 0 ? `${pdfs} PDF${pdfs === 1 ? "" : "s"} on file` : "Upload the Vibo PDF so the run of show has the music",
     });
     items.push({
       id: "vibo_timeline",
       label: "Timeline document",
-      done: !!(input.gdrive_timeline && String(input.gdrive_timeline).trim()),
+      done: filled(input.gdrive_timeline),
       href: { kind: "tab", tab: "files" },
-      detail: "Google Drive timeline or a Vibo PDF on Files",
+      detail: filled(input.gdrive_timeline) ? null : "Add the Google Drive timeline link",
     });
     return items;
   }
 
-  if (input.source == null) {
-    // No source yet: only guests + vendors until office picks XOS or Vibo.
-    return items;
-  }
+  if (input.source == null) return items;
 
   // XOS Planner path
-  if (!input.planning_seeded && input.sections.length === 0) {
+  const sections = liveSections(input.sections);
+  if (!input.planning_seeded && sections.length === 0) {
     items.push({
       id: "planner_seeded",
       label: "XOS Planner started",
@@ -143,85 +179,69 @@ export function buildReadinessChecklist(input: ReadinessInput): ReadinessItem[] 
     return items;
   }
 
-  const tl = timelineSections(input.sections);
-  const withTime = tl.filter((s) => !!(s.time_label && String(s.time_label).trim()));
-  const timesDone = tl.length === 0 ? false : withTime.length >= Math.ceil(tl.length * 0.5);
+  // The planner only asks for a time on moments with time_enabled. When none do,
+  // the clock comes from the Google Drive timeline instead.
+  const tl = sections.filter((s) => s.section_type === "timeline");
+  const timed = tl.filter((s) => s.time_enabled);
+  const withTime = timed.filter((s) => filled(s.time_label));
+  let timesDone: boolean;
+  let timesDetail: string;
+  if (tl.length === 0) {
+    timesDone = false;
+    timesDetail = "No timeline moments yet";
+  } else if (timed.length > 0) {
+    timesDone = withTime.length === timed.length;
+    timesDetail = `${withTime.length} of ${timed.length} moments have a time`;
+  } else {
+    timesDone = filled(input.gdrive_timeline);
+    timesDetail = timesDone
+      ? "Times from the Google Drive timeline"
+      : "Planner moments don't ask for times. Add a Google Drive timeline.";
+  }
   items.push({
     id: "timeline_times",
     label: "Timeline times",
     done: timesDone,
-    href: plannerHref("planner"),
-    detail:
-      tl.length === 0
-        ? "No timeline moments yet"
-        : `${withTime.length} of ${tl.length} moments have a time`,
+    href: timed.length > 0 || tl.length === 0 ? plannerHref("planner") : { kind: "tab", tab: "files" },
+    detail: timesDetail,
   });
 
-  const entrance = findByRoles(input.sections, ["tl-entrance"]);
-  const entranceDone =
-    entrance.length > 0 &&
-    entrance.every(
-      (s) =>
-        sectionHasSongs(s.id, input.songs) || !!(s.client_notes && s.client_notes.trim()),
-    );
+  const hasSongOrNotes = (s: ReadinessSection) => sectionHasSongs(s.id, input.songs) || filled(s.client_notes);
+
+  const entrance = findByRoles(sections, ["tl-entrance"]);
   items.push({
     id: "grand_entrance",
     label: "Grand entrance names / song",
-    done: entranceDone,
+    done: entrance.length > 0 && entrance.every(hasSongOrNotes),
     href: plannerHref("planner"),
     detail: entrance.length === 0 ? "No entrance moment in the planner" : null,
   });
 
-  const firstDance = findByRoles(input.sections, ["tl-first-dance"]);
-  const firstDone =
-    firstDance.length > 0 && firstDance.every((s) => sectionHasSongs(s.id, input.songs));
+  const firstDance = findByRoles(sections, ["tl-first-dance"]);
   items.push({
     id: "first_dance",
     label: "First dance song",
-    done: firstDone,
+    done: firstDance.length > 0 && firstDance.every((s) => sectionHasSongs(s.id, input.songs)),
     href: plannerHref("planner"),
     detail: firstDance.length === 0 ? "No first dance moment in the planner" : null,
   });
 
-  const special = findByRoles(input.sections, [
-    "tl-father-daughter",
-    "tl-mother-son",
-    "tl-parent-dances",
-  ]);
-  const specialDone =
-    special.length === 0
-      ? true
-      : special.some((s) => sectionHasSongs(s.id, input.songs) || !!(s.client_notes && s.client_notes.trim()));
+  // Optional moments: absent (or removed by the couple) is fine; present means
+  // every one needs a song or a note.
+  const special = findByRoles(sections, ["tl-father-daughter", "tl-mother-son", "tl-parent-dances"]);
   items.push({
     id: "special_dances",
     label: "Special dances",
-    done: specialDone,
+    done: special.every(hasSongOrNotes),
     href: plannerHref("planner"),
-    detail:
-      special.length === 0
-        ? "No parent / special dance moments (optional)"
-        : null,
+    detail: special.length === 0 ? "No parent / special dance moments (optional)" : null,
   });
 
-  const ceremony = findByRoles(input.sections, [
-    "tl-seating",
-    "tl-processional",
-    "tl-bridal",
-    "tl-recessional",
-  ]);
-  const ceremonyDone =
-    ceremony.length === 0
-      ? true
-      : ceremony.some(
-          (s) =>
-            sectionHasSongs(s.id, input.songs) ||
-            !!(s.time_label && s.time_label.trim()) ||
-            !!(s.client_notes && s.client_notes.trim()),
-        );
+  const ceremony = findByRoles(sections, ["tl-seating", "tl-processional", "tl-bridal", "tl-recessional"]);
   items.push({
     id: "ceremony",
     label: "Ceremony details",
-    done: ceremonyDone,
+    done: ceremony.every(hasSongOrNotes),
     href: plannerHref("planner"),
     detail: ceremony.length === 0 ? "No ceremony moments (optional for non-ceremony events)" : null,
   });
@@ -253,6 +273,7 @@ export function buildDayOfPreview(args: {
     section_type?: string | null;
     time_label?: string | null;
     client_notes?: string | null;
+    deleted_by_host_at?: string | null;
     sort_order?: number;
   }>;
   songs: Array<{
@@ -275,7 +296,7 @@ export function buildDayOfPreview(args: {
     songsBySec.set(s.section_id, list);
   }
   return [...args.sections]
-    .filter((s) => s.section_type !== "headline")
+    .filter((s) => s.section_type !== "headline" && !s.deleted_by_host_at)
     .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0))
     .map((s) => {
       const songs = (songsBySec.get(s.id) ?? [])
