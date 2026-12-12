@@ -193,6 +193,7 @@ export default async function EventDetailPage({
     { data: equipmentSystems },
     { data: journeySettings },
     { data: emailTemplates },
+    { data: workflowSettings },
   ] = await Promise.all([
     supabase
       .from("events")
@@ -268,6 +269,8 @@ export default async function EventDetailPage({
     want("logistics") ? supabase.from("equipment_systems").select("id, name").eq("is_active", true).order("name") : skip,
     supabase.from("journey_settings").select("required_signing_fields").eq("id", true).maybeSingle(),
     supabase.from("email_templates").select("id, name").eq("is_active", true),
+    // Errors (data null) until migration 00257 adds the column → workflows stay off.
+    supabase.from("company_settings").select("workflows_enabled, timezone").eq("id", true).maybeSingle(),
   ]);
 
   if (!event) notFound();
@@ -950,17 +953,11 @@ export default async function EventDetailPage({
     financialsHidden,
   });
 
-  // Workflows (Phase 2): behind company_settings.workflows_enabled. Soft-fails if
-  // migrations are not applied yet — page keeps today's SigningChecklist gate.
+  // Workflows (Phase 2): behind company_settings.workflows_enabled. With the flag
+  // off (or before 00257) this makes no queries and keeps today's checklist gate.
   const equipmentRows = eventEquipment ?? [];
-  const rosRes = await supabase
-    .from("run_of_show_jobs")
-    .select("id, status")
-    .eq("event_id", id)
-    .eq("status", "done")
-    .limit(1)
-    .maybeSingle();
   const workflowBundle = await loadWorkflowBundleForEvent(supabase, {
+    settings: workflowSettings ?? null,
     event: event as never,
     staff: (staff ?? []).map((s) => ({
       notified_at: (s as { notified_at?: string | null }).notified_at ?? null,
@@ -972,14 +969,13 @@ export default async function EventDetailPage({
     paymentsApprovedTotal: paid,
     balanceDue: balance,
     hasSignedDocument: (eventDocs ?? []).some((d) => !!(d as { signed_at?: string | null }).signed_at),
-    hasRunOfShow: !rosRes.error && !!rosRes.data,
     equipmentCount: equipmentRows.length,
     packedEquipmentCount: equipmentRows.filter((e) => !!(e as { packed?: boolean }).packed).length,
     plannerStarted: plannerMode !== "none",
     plannerComplete: plannerMode === "xos" && (planningSeeded || (plannerSectionCount > 0 && plannerSongCount > 0)),
   });
   const workflowView = workflowBundle.view;
-  const workflowToday = todayYmdInTz("America/New_York");
+  const workflowToday = workflowBundle.todayYmd ?? todayYmdInTz("America/New_York");
   const primaryHelperForStage =
     workflowView?.primaryHelperId != null
       ? (helpers ?? []).find((h) => h.id === workflowView.primaryHelperId) ?? null

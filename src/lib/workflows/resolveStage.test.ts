@@ -21,7 +21,7 @@ const standard: WorkflowStageRow[] = [
   stage({ id: "booked", name: "Booked", position: 3, entry_status_group: "booked" }),
   stage({ id: "planning", name: "Planning", position: 4, entry_status_group: "booked", entry_days_offset: -90 }),
   stage({ id: "week", name: "Event week", position: 5, entry_status_group: "booked", entry_days_offset: -7 }),
-  stage({ id: "post", name: "Post-event", position: 6, entry_status_group: "booked", entry_days_offset: 0 }),
+  stage({ id: "post", name: "Post-event", position: 6, entry_status_group: "booked", entry_days_offset: 1 }),
 ];
 
 describe("stageMatches", () => {
@@ -48,8 +48,8 @@ describe("stageMatches", () => {
     );
   });
 
-  it("Post-event matches on or after the event day", () => {
-    const post = standard[5];
+  it("offset 0 matches on or after the event day", () => {
+    const post = { ...standard[5], entry_days_offset: 0 };
     assert.equal(
       stageMatches(post, { status_group: "booked", event_date: "2026-12-13", booked_date: null }, "2026-12-13"),
       true,
@@ -91,6 +91,15 @@ describe("resolveCurrentStage", () => {
       "2026-12-11",
     );
     assert.equal(cur?.id, "booked");
+  });
+
+  it("stays in Event week on the event day (seeded Post-event starts the day after)", () => {
+    const cur = resolveCurrentStage(
+      standard,
+      { status_group: "booked", event_date: "2026-12-13", booked_date: "2026-10-16" },
+      "2026-12-13",
+    );
+    assert.equal(cur?.id, "week");
   });
 
   it("picks Post-event after the date", () => {

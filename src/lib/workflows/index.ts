@@ -120,8 +120,3 @@ export function buildResolvedWorkflowView(args: {
     primaryHelperId: currentStage?.primary_helper_id ?? null,
   };
 }
-
-/** Today's logic when the workflows feature flag is off: quote banner only for leads/pending. */
-export function shouldShowLegacySigningChecklist(statusGroup: WorkflowEventFacts["status_group"]): boolean {
-  return statusGroup === "leads" || statusGroup === "pending";
-}
