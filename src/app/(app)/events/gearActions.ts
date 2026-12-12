@@ -8,22 +8,20 @@ import { canViewCrewWages } from "@/lib/crewGear/wages";
 import { syncEventGearRequirements } from "@/lib/crewGear/sync";
 import { findSystemByQrCode } from "@/lib/crewGear/availability";
 import { isGearCaseOverdue } from "@/lib/crewGear/overdue";
-import { loadEventPageV2Flag } from "@/lib/eventPageV2/flag";
+import { loadEventPageV2FlagForAnyStaff } from "@/lib/eventPageV2/flag";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { scanCaseMinLevel } from "@/lib/crewGear/scanPermission";
 
 /** Gear-by-case actions exist only on the v2 page; with the flag off they do nothing. */
 async function requireGearV2(): Promise<void> {
-  if (!(await loadEventPageV2Flag(await createClient()))) {
+  // Service-role read: field staff cannot see company_settings (00218).
+  if (!(await loadEventPageV2FlagForAnyStaff(createAdminClient()))) {
     throw new Error("Gear by case is part of the new event page, which is turned off.");
   }
 }
 
 async function officeOnly(): Promise<void> {
   requireOffice(await getMe());
-}
-
-async function assignedOrOffice(eventId: string): Promise<void> {
-  const supabase = await createClient();
-  await requireEventTouch(supabase, await getMe(supabase), eventId);
 }
 
 function clean(v: FormDataEntryValue | null): string | null {
@@ -209,14 +207,14 @@ export async function scanCaseAction(
   formData: FormData,
 ) {
   await requireGearV2();
-  await assignedOrOffice(eventId);
-  // Field staff defaults are events=view; office uses edit. View is enough to scan.
-  await requireModule("events", "view", { mode: "throw" });
+  const supabase = await createClient();
+  const me = await getMe(supabase);
+  await requireEventTouch(supabase, me, eventId);
+  await requireModule("events", scanCaseMinLevel(me), { mode: "throw" });
   const code = clean(formData.get("qr_code"));
   const action = clean(formData.get("action")) as "packed" | "checked_out_at" | "checked_in_at" | null;
   if (!code || !action) throw new Error("QR code and action are required.");
 
-  const supabase = await createClient();
   const { data: systems } = await supabase
     .from("equipment_systems")
     .select("id, qr_code")
