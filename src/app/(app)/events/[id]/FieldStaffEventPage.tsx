@@ -23,8 +23,18 @@ import {
   type StaffHomeAssignment,
 } from "@/lib/staffHome";
 import { loadOwnPunches } from "@/lib/loadOwnPunches";
-import { FIELD_STAFF_TABS, loadFieldStaffEvent, type FieldStaffTab } from "./fieldStaffLoader";
+import {
+  FIELD_STAFF_TABS,
+  loadFieldStaffEvent,
+  resolveFieldStaffV2Tab,
+  type FieldStaffTab,
+} from "./fieldStaffLoader";
 import { displayPhone } from "@/lib/phone";
+import { loadEventPageV2FlagForAnyStaff } from "@/lib/eventPageV2/flag";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { canFieldStaffScan } from "@/lib/crewGear/scanPermission";
+import { buildFieldStaffV2Payload } from "@/lib/eventPageV2/fieldStaffPayload";
+import FieldStaffEventPageV2 from "@/components/event-v2/FieldStaffEventPageV2";
 
 const fmtTime = (t: string | null) => {
   if (!t) return "—";
@@ -60,10 +70,22 @@ export default async function FieldStaffEventPage({
   id: string;
   tab?: string;
 }) {
-  const activeTab: FieldStaffTab = (FIELD_STAFF_TABS as readonly string[]).includes(tab ?? "")
+  const eventPageV2 = await loadEventPageV2FlagForAnyStaff(createAdminClient());
+
+  // Classic path when the flag is off (unchanged tabs + UrlTabs).
+  const classicTab: FieldStaffTab = (FIELD_STAFF_TABS as readonly string[]).includes(tab ?? "")
     ? (tab as FieldStaffTab)
     : "client";
-  const data = await loadFieldStaffEvent(supabase, me, id, activeTab);
+  // v2 maps notes → planning so planner data still loads for the Planning tab.
+  const loadTab: FieldStaffTab = eventPageV2
+    ? resolveFieldStaffV2Tab(tab) === "planning"
+      ? "notes"
+      : resolveFieldStaffV2Tab(tab) === "crew"
+        ? "logistics"
+        : "client"
+    : classicTab;
+
+  const data = await loadFieldStaffEvent(supabase, me, id, loadTab);
   if (!data) notFound();
   const { event, clients, staff, addons, vendors, equipment, notes, files, planner } = data;
   const canEdit = me.can.events === "edit";
@@ -243,6 +265,27 @@ export default async function FieldStaffEventPage({
       ? "in"
       : "none";
   const shiftTargetId = openStaffId ?? (thisEventIsToday && !openShiftId ? clockInTarget?.eventStaffId ?? null : null);
+
+  if (eventPageV2) {
+    return (
+      <FieldStaffEventPageV2
+        {...buildFieldStaffV2Payload(data, me.employeeId, plain)}
+        eventId={id}
+        activeTab={resolveFieldStaffV2Tab(tab)}
+        canScanGear={canFieldStaffScan(me)}
+        shiftClock={{
+          eventStaffId: shiftTargetId,
+          staffShiftId: openShiftId,
+          mode: shiftMode,
+          enabled: clockEnabled,
+          clockedInAt: openInAt,
+          coveredEventNames: openRef ? coveredNames : [],
+        }}
+      />
+    );
+  }
+
+  const activeTab = classicTab;
 
   const staffTab = (
     <div className="space-y-5">

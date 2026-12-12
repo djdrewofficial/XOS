@@ -42,7 +42,7 @@ function TabStrip({
             <UrlTabLink
               key={t.id}
               href={`${basePath}?tab=${t.id}`}
-              className={`relative shrink-0 rounded-full px-3.5 py-1.5 text-sm font-semibold ${
+              className={`relative inline-flex min-h-11 shrink-0 items-center rounded-full px-3.5 py-2 text-sm font-semibold ${
                 isActive
                   ? "bg-brand text-white"
                   : "border border-zinc-300 bg-white text-zinc-700 dark:border-white/15 dark:bg-transparent dark:text-zinc-200"

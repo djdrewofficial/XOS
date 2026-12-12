@@ -5,6 +5,7 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faPaperclip, faFile } from "@fortawesome/free-solid-svg-icons";
 import { channelIcon, channelLabel, channelColor, fmtFull } from "@/app/(app)/inbox/ui";
 import { sendInboxReply } from "@/app/(app)/inbox/actions";
+import { confirmStep } from "@/lib/sendConfirm";
 
 /* Shared pieces for anywhere a HighLevel thread renders (inbox, event Comms
    tab) — bubbles, attachments, and the SMS/MMS reply form. */
@@ -240,6 +241,7 @@ export function ReplyForm({
   forcedChannel = null,
   onOptimistic,
   onFailed,
+  requireConfirm = false,
 }: {
   conversation: { id: string; phone: string | null; email: string | null };
   messages: MsgRow[];
@@ -248,11 +250,17 @@ export function ReplyForm({
   forcedChannel?: string | null;
   onOptimistic?: (body: string, channel: string) => void;
   onFailed?: () => void;
+  /** When true (v2 Messages), ask before the reply actually sends. */
+  requireConfirm?: boolean;
 }) {
   const [fileNames, setFileNames] = useState<string[]>([]);
   const [pending, startTransition] = useTransition();
   const [sendError, setSendError] = useState<string | null>(null);
+  const [awaitingConfirm, setAwaitingConfirm] = useState(false);
+  const [pendingBody, setPendingBody] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
+  const armedAtRef = useRef(0);
+  const sendingRef = useRef(false);
 
   const channels = availableChannels(conversation, messages);
   const lastInbound = [...messages].reverse().find((m) => m.direction === "inbound");
@@ -266,29 +274,59 @@ export function ReplyForm({
         : channels[0];
   const accent = channelColor(CHANNEL_TO_TYPE[channel]);
 
+  function runSend(form: HTMLFormElement) {
+    const fd = new FormData(form);
+    const ta = form.elements.namedItem("body") as HTMLTextAreaElement | null;
+    const body = ta?.value?.trim() ?? "";
+    const optimistic = Boolean(body && fileNames.length === 0);
+    if (optimistic) onOptimistic?.(body, channel);
+    setSendError(null);
+    setAwaitingConfirm(false);
+    setPendingBody("");
+    sendingRef.current = true;
+    startTransition(async () => {
+      try {
+        await sendInboxReply(conversation.id, fd);
+        setFileNames([]);
+        if (fileRef.current) fileRef.current.value = "";
+        if (ta) ta.value = "";
+      } catch (err) {
+        if (optimistic) onFailed?.();
+        setSendError(err instanceof Error ? err.message : "Couldn't send. Try again.");
+      } finally {
+        sendingRef.current = false;
+      }
+    });
+  }
+
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        if (pending) return;
+        if (pending || sendingRef.current) return;
         const form = e.currentTarget;
-        const fd = new FormData(form);
         const ta = form.elements.namedItem("body") as HTMLTextAreaElement | null;
         const body = ta?.value?.trim() ?? "";
-        const optimistic = Boolean(body && fileNames.length === 0);
-        if (optimistic) onOptimistic?.(body, channel);
-        setSendError(null);
-        startTransition(async () => {
-          try {
-            await sendInboxReply(conversation.id, fd);
-            setFileNames([]);
-            if (fileRef.current) fileRef.current.value = "";
-            if (ta) ta.value = "";
-          } catch (err) {
-            if (optimistic) onFailed?.();
-            setSendError(err instanceof Error ? err.message : "Couldn't send. Try again.");
+        if (requireConfirm) {
+          const step = confirmStep(
+            { awaiting: awaitingConfirm, armedAt: armedAtRef.current, reviewedBody: pendingBody },
+            body,
+            Date.now(),
+          );
+          if (step === "ignore") return;
+          if (step === "arm") {
+            if (!body && fileNames.length === 0) {
+              setSendError("Write a message first.");
+              return;
+            }
+            armedAtRef.current = Date.now();
+            setPendingBody(body);
+            setAwaitingConfirm(true);
+            setSendError(null);
+            return;
           }
-        });
+        }
+        runSend(form);
       }}
       className="border-t border-zinc-100 p-4 dark:border-white/[0.05]"
     >
@@ -374,10 +412,29 @@ export function ReplyForm({
             }
           }}
         />
-        <button type="submit" disabled={pending} className="btn-primary px-5 disabled:opacity-60">
-          {pending ? "Sending…" : "Send"}
+        <button type="submit" disabled={pending} className="btn-primary min-h-11 px-5 disabled:opacity-60">
+          {pending ? "Sending…" : awaitingConfirm ? "Confirm send" : requireConfirm ? "Review & send" : "Send"}
         </button>
       </div>
+      {awaitingConfirm && (
+        <div className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:bg-amber-500/10 dark:text-amber-100">
+          Send this {channel === "Email" ? "email" : "text"} to {title}?
+          {pendingBody ? (
+            <p className="mt-1 whitespace-pre-wrap font-medium text-zinc-800 dark:text-zinc-100">{pendingBody}</p>
+          ) : null}
+          {fileNames.length > 0 && <p className="mt-1">Attachments: {fileNames.join(", ")}</p>}
+          <button
+            type="button"
+            className="mt-2 font-semibold text-brand underline dark:text-brand-lighter"
+            onClick={() => {
+              setAwaitingConfirm(false);
+              setPendingBody("");
+            }}
+          >
+            Cancel
+          </button>
+        </div>
+      )}
       {sendError && <p className="mt-2 text-xs text-red-600 dark:text-red-400">{sendError}</p>}
     </form>
   );

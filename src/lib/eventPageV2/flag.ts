@@ -17,6 +17,15 @@ export async function loadEventPageV2Flag(supabase: SupabaseClient): Promise<boo
   return readEventPageV2Flag(data as { event_page_v2?: boolean | null } | null, error);
 }
 
+/**
+ * Flag read for callers that may be field staff. 00218 denies field staff every
+ * row of company_settings, so a user-scoped read always says "off" for them.
+ * Pass the service-role client; only this one boolean is read.
+ */
+export async function loadEventPageV2FlagForAnyStaff(admin: SupabaseClient): Promise<boolean> {
+  return loadEventPageV2Flag(admin);
+}
+
 export function readEventPageV2Flag(
   settings: { event_page_v2?: boolean | null } | null | undefined,
   selectError?: SelectError,

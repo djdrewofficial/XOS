@@ -133,6 +133,10 @@ import { statusAutomationNames } from "@/lib/eventPageV2/helpers";
 import EventTabsV2, { type EventV2TabSpec } from "@/components/event-v2/EventTabsV2";
 import EventOverviewTab from "@/components/event-v2/EventOverviewTab";
 import EventActivityTab from "@/components/event-v2/EventActivityTab";
+import EventClientTab from "@/components/event-v2/EventClientTab";
+import EventMessagesTab from "@/components/event-v2/EventMessagesTab";
+import EventFilesTab from "@/components/event-v2/EventFilesTab";
+import PhoneQuickActions from "@/components/event-v2/PhoneQuickActions";
 import { visibleInviteStatus } from "@/lib/eventAccess";
 import { isMissingRelation, loadCoupleLastActive, loadJoinLinks } from "@/lib/eventAccessServer";
 import { loadWorkflowBundleForEvent } from "@/lib/workflows/loadForEvent";
@@ -155,6 +159,15 @@ import {
 import { planningAccessFor } from "@/lib/eventPageV2/planningPermissions";
 import { maskJoinLink } from "@/lib/eventPageV2/joinLinks";
 import { staffDisplayName } from "@/lib/staffDisplayName";
+import {
+  activityIlikePattern,
+  activityRange,
+  activityWhenRange,
+  clampActivityPage,
+  parseActivityFilter,
+  type ActivityFilter,
+} from "@/lib/eventPageV2/activity";
+import { mapsSearchUrl } from "@/lib/staffHome";
 import FieldStaffEventPage from "./FieldStaffEventPage";
 
 export const dynamic = "force-dynamic";
@@ -182,10 +195,12 @@ export default async function EventDetailPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ tab?: string }>;
+  searchParams: Promise<{ tab?: string; who?: string; what?: string; when?: string; page?: string }>;
 }) {
   const { id } = await params;
-  const { tab } = await searchParams;
+  const sp = await searchParams;
+  const { tab } = sp;
+  const activityFilter = parseActivityFilter(sp);
   const supabase = await createClient();
   // The flag decides how ?tab= resolves, so it is read before anything tab-gated.
   // Started now so it overlaps the viewer lookup below instead of adding a hop.
@@ -270,7 +285,7 @@ export default async function EventDetailPage({
     { data: inquirySources },
     { data: dateDefs },
     { data: customDates },
-    { data: eventLogs },
+    { data: eventLogsBatch },
     { data: paySettings },
     { data: expSettings },
     { data: eventDocs },
@@ -323,7 +338,8 @@ export default async function EventDetailPage({
       : skip,
     supabase.from("custom_date_definitions").select("*").eq("is_active", true).order("sort_order"),
     want("booking") ? supabase.from("event_custom_dates").select("*").eq("event_id", id) : skip,
-    tabLoads("eventLog")
+    // Overview keeps a short recent feed. Activity uses a filtered, paged query below.
+    tabLoads("eventLog") && !(eventPageV2 && activeTab === "activity")
       ? supabase.from("event_logs").select("*").eq("event_id", id).order("created_at", { ascending: false }).limit(100)
       : skip,
     want("financials") ? supabase.from("payment_settings").select("*").eq("id", true).maybeSingle() : skip,
@@ -419,6 +435,56 @@ export default async function EventDetailPage({
     eventPageV2 && !canViewCrewWages(viewer)
       ? ((employees ?? []) as Array<Record<string, unknown>>).map((e) => stripEmployeePay(e))
       : (employees ?? []);
+
+  // Activity tab: server-side who/what/when filters + paging (newest first).
+  type EventLogRow = { id: string; created_at: string; actor: string; action: string };
+  let eventLogs = (eventLogsBatch ?? null) as EventLogRow[] | null;
+  let activityTotal = (eventLogsBatch ?? []).length;
+  let activityActors: string[] = [];
+  let activityFilterUsed: ActivityFilter = activityFilter;
+  if (eventPageV2 && activeTab === "activity") {
+    const whenRange = activityWhenRange(activityFilter.when, workflowSettings?.timezone || "America/New_York");
+    const filtered = (head = false) => {
+      let q = supabase
+        .from("event_logs")
+        .select(head ? "id" : "*", { count: "exact", head })
+        .eq("event_id", id);
+      if (activityFilter.who) q = q.eq("actor", activityFilter.who);
+      if (activityFilter.what) q = q.ilike("action", activityIlikePattern(activityFilter.what));
+      if (whenRange) q = q.gte("created_at", whenRange.from).lt("created_at", whenRange.to);
+      return q;
+    };
+    const pageQuery = (page: number) => {
+      const { from, to } = activityRange(page);
+      return filtered().order("created_at", { ascending: false }).range(from, to);
+    };
+    const [pageRes, { data: actorRows }] = await Promise.all([
+      pageQuery(activityFilter.page),
+      supabase.from("event_logs").select("actor").eq("event_id", id).order("created_at", { ascending: false }).limit(500),
+    ]);
+    let pageRows = pageRes.data as EventLogRow[] | null;
+    let count = pageRes.count;
+    // A ?page= past the end (stale link, or filters narrowed) errors / comes back
+    // empty from PostgREST; show the real last page instead of "0 entries".
+    if (activityFilter.page > 1 && (pageRes.error || !(pageRows ?? []).length)) {
+      const { count: total } = await filtered(true);
+      count = total ?? 0;
+      const last = clampActivityPage(activityFilter.page, count);
+      const retry = await pageQuery(last);
+      pageRows = retry.data as EventLogRow[] | null;
+      activityFilter.page = last;
+    }
+    eventLogs = (pageRows ?? []) as EventLogRow[];
+    activityTotal = count ?? 0;
+    activityActors = [
+      ...new Set(
+        ((actorRows ?? []) as Array<{ actor?: string | null }>)
+          .map((r) => r.actor)
+          .filter((a): a is string => !!a),
+      ),
+    ].sort((a, b) => a.localeCompare(b));
+    activityFilterUsed = activityFilter;
+  }
 
   // Crew & Gear extras (soft-fail before 00263/00264). Same-day rows only count
   // events that hold gear/crew (no status yet, or a status that counts toward
@@ -1013,6 +1079,24 @@ export default async function EventDetailPage({
         commsStartable.push({ clientId: c.id, label, phone: c.cell_phone });
       }
     }
+  }
+  /** client id → first matched HL conversation (for Client tab Text/Email composers). */
+  const convByClientId = new Map<string, string>();
+  for (const t of commsThreads) {
+    const cid = t.conv.client_id;
+    if (cid && !convByClientId.has(cid)) convByClientId.set(cid, t.conv.id);
+  }
+  for (const ec of eventClients ?? []) {
+    const c = ec.client as { id: string; cell_phone: string | null; email: string | null } | null;
+    if (!c || convByClientId.has(c.id)) continue;
+    const digits = (c.cell_phone ?? "").replace(/\D/g, "").slice(-10);
+    const email = (c.email ?? "").toLowerCase();
+    const hit = commsThreads.find(
+      (t) =>
+        (digits.length === 10 && (t.conv.phone ?? "").replace(/\D/g, "").endsWith(digits)) ||
+        (email !== "" && (t.conv.email ?? "").toLowerCase() === email),
+    );
+    if (hit) convByClientId.set(c.id, hit.conv.id);
   }
 
   type EventAddonRow = {
@@ -4043,12 +4127,131 @@ export default async function EventDetailPage({
       </div>
     );
 
+    const v2ClientTab = (
+      <EventClientTab
+        eventId={id}
+        cards={(eventClients ?? []).flatMap((ec) => {
+          const c = ec.client as {
+            id: string;
+            first_name: string;
+            last_name: string;
+            cell_phone: string | null;
+            email: string | null;
+            mailing_address: string | null;
+          } | null;
+          if (!c) return [];
+          const notesForClient = (clientNotes ?? []).filter((n) => n.client_id === c.id);
+          return [
+            {
+              eventClientId: ec.id,
+              role: ec.role,
+              isPrimary: !!ec.is_primary,
+              isContractHolder: !!(ec as { is_contract_holder?: boolean }).is_contract_holder,
+              client: c,
+              conversationId: convByClientId.get(c.id) ?? null,
+              notes: notesForClient.map((n) => ({
+                id: n.id as string,
+                body: n.body as string,
+                created_at: n.created_at as string,
+                author_name: (n as { author_name?: string | null }).author_name,
+              })),
+              addNote: addClientNote.bind(null, id, c.id),
+              actions: (
+                <div className="flex shrink-0 flex-wrap gap-2 text-xs">
+                  <form action={toggleContractHolder.bind(null, id, ec.id, !(ec as { is_contract_holder?: boolean }).is_contract_holder)}>
+                    <button className="min-h-11 font-semibold text-emerald-700 hover:underline dark:text-emerald-400">
+                      {(ec as { is_contract_holder?: boolean }).is_contract_holder ? "Unset holder" : "Mark holder"}
+                    </button>
+                  </form>
+                  {!ec.is_primary && (
+                    <form action={setPrimaryEventClient.bind(null, id, ec.id)}>
+                      <button className="min-h-11 font-semibold text-brand hover:underline dark:text-brand-lighter">Make Primary</button>
+                    </form>
+                  )}
+                  {c.email && (
+                    <InviteToXosButton
+                      eventId={id}
+                      clientId={c.id}
+                      hasLogin={clientIdsWithLogin.has(c.id)}
+                      action={inviteEventClientToXos}
+                    />
+                  )}
+                  {canRemove && !ec.is_primary && (
+                    <form action={removeEventClient.bind(null, id, ec.id)}>
+                      <button className="min-h-11 font-semibold text-red-600 hover:underline dark:text-red-400">Remove</button>
+                    </form>
+                  )}
+                </div>
+              ),
+            },
+          ];
+        })}
+        attachExisting={addEventClient.bind(null, id)}
+        createAndAttach={createClientAndAttach.bind(null, id)}
+      />
+    );
+
+    const v2FilesTab = (
+      <EventFilesTab
+        eventId={id}
+        contractStatus={{
+          quoteSent: evDates.quote_sent_date ?? null,
+          contractSent: event.contract_sent_date,
+          contractSigned: evDates.contract_signed_date ?? null,
+          contractDue: event.contract_due_date,
+          latestDocStatus: (eventDocs ?? [])[0]?.status ?? null,
+        }}
+        docs={(eventDocs ?? []).map((d) => ({
+          id: d.id,
+          title: d.title,
+          status: d.status,
+          created_at: d.created_at,
+          signed_at: d.signed_at,
+          signer_name: d.signer_name,
+          visible_to_client: !!d.visible_to_client,
+          access_token: d.access_token,
+        }))}
+        docTemplates={(docTemplates ?? []).map((t) => ({
+          id: t.id as string,
+          name: t.name as string,
+          doc_type: t.doc_type as string,
+        }))}
+        viewsByDoc={viewsByDoc}
+        fileLabels={(fileLabels ?? []) as { id: string; name: string }[]}
+        files={(eventFiles ?? []).map((f) => ({
+          id: f.id,
+          name: f.name,
+          created_at: f.created_at,
+          size_bytes: f.size_bytes,
+          source: (f.source as string | null) ?? "upload",
+          label_id: f.label_id ?? null,
+          url: fileLinks.get(f.id),
+        }))}
+        contractNotes={contractNotes.map((n) => ({
+          id: n.id as string,
+          body: n.body as string,
+          created_at: n.created_at as string,
+          author_name: (n as { author_name?: string | null }).author_name,
+        }))}
+        addContractNote={addContractNote.bind(null, id)}
+        updateNote={updateEventNote.bind(null, id)}
+        deleteNote={deleteEventNote.bind(null, id)}
+        links={{
+          vibo_link: cf.vibo_link ?? "",
+          gdrive_timeline: cf.gdrive_timeline ?? "",
+          gdrive_folder: cf.gdrive_folder ?? "",
+          photobooth_gallery: cf.photobooth_gallery ?? "",
+        }}
+        saveLinks={updateEventLinks.bind(null, id)}
+      />
+    );
+
     const tabSpecs: EventV2TabSpec[] = [
       { id: "overview", content: overviewContent },
       {
         id: "client",
         badge: badgeFor("client"),
-        content: clientTab,
+        content: v2ClientTab,
       },
       { id: "money", badge: badgeFor("money"), content: moneyContent },
       {
@@ -4112,8 +4315,14 @@ export default async function EventDetailPage({
                         ))}
                       </ul>
                     )}
+                    <p className="mt-3 text-xs text-zinc-500">
+                      Drive folder, timeline, and gallery links live on the{" "}
+                      <a href={`/events/${id}?tab=files`} className="font-semibold text-brand hover:underline dark:text-brand-lighter">
+                        Files
+                      </a>{" "}
+                      tab.
+                    </p>
                   </div>
-                  {viboFilesCard}
                 </div>
               ) : (
                 <div className="space-y-5">
@@ -4208,17 +4417,49 @@ export default async function EventDetailPage({
           />
         ),
       },
-      { id: "messages", badge: badgeFor("messages"), content: commsTab },
+      {
+        id: "messages",
+        badge: badgeFor("messages"),
+        content: (
+          <EventMessagesTab
+            eventId={id}
+            scheduledItems={scheduledItems}
+            canEditComms={canEditComms}
+            commsPaused={commsPaused}
+            onTogglePause={setEventCommsPaused.bind(null, id, !commsPaused)}
+            tagGroups={commsTagGroups}
+            socialLinks={commsSocial}
+            appNotifRuns={
+              (appNotifRuns ?? []) as {
+                id: string;
+                template_id: string;
+                trigger_key: string;
+                status: string;
+                created_at: string;
+                app_notification_templates?: { name: string } | { name: string }[] | null;
+              }[]
+            }
+            appNotifLog={
+              (appNotifLog ?? []) as {
+                id: string;
+                title: string;
+                status: string;
+                audience_role: string;
+                queued_at: string;
+                sent_at: string | null;
+                template_id: string | null;
+              }[]
+            }
+            threads={commsThreads}
+            startable={commsStartable}
+            docs={(eventDocs ?? []).filter((d) => d.status !== "void").map((d) => ({ id: d.id, title: d.title }))}
+          />
+        ),
+      },
       {
         id: "files",
         badge: badgeFor("files"),
-        content: (
-          <div className="space-y-5">
-            {documentsTab}
-            {contractNotesCard}
-            {viboFilesCard}
-          </div>
-        ),
+        content: v2FilesTab,
       },
       {
         id: "activity",
@@ -4231,6 +4472,21 @@ export default async function EventDetailPage({
               actor: l.actor as string,
               action: l.action as string,
             }))}
+            actors={
+              activityActors.length
+                ? activityActors
+                : [
+                    ...new Set(
+                      (eventLogs ?? [])
+                        .map((l) => l.actor as string)
+                        .filter(Boolean),
+                    ),
+                  ].sort((a, b) => a.localeCompare(b))
+            }
+            filter={activityFilterUsed}
+            total={activityTotal}
+            basePath={`/events/${id}`}
+            timeZone={workflowSettings?.timezone || "America/New_York"}
           />
         ),
       },
@@ -4297,6 +4553,20 @@ export default async function EventDetailPage({
                     </span>
                   ))}
                 </p>
+                <PhoneQuickActions
+                  phone={(primaryClient as { cell_phone?: string | null } | null)?.cell_phone ?? null}
+                  directionsUrl={
+                    event.venue
+                      ? mapsSearchUrl({
+                          address: (event.venue as { address?: string | null }).address,
+                          city: event.venue.city,
+                          state: event.venue.state,
+                          zip: (event.venue as { zip?: string | null }).zip,
+                          name: event.venue.name,
+                        })
+                      : null
+                  }
+                />
               </div>
             </div>
             <div className="hidden w-full shrink-0 md:block md:w-auto">
@@ -4349,7 +4619,7 @@ export default async function EventDetailPage({
             statusAutomations={statusAutomations}
           />
         </div>
-        <div className="h-20 md:hidden" aria-hidden />
+        <div className="h-[calc(6rem+env(safe-area-inset-bottom))] md:hidden" aria-hidden />
       </div>
     );
   }
