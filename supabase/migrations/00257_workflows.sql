@@ -48,6 +48,8 @@ create table if not exists public.workflow_stages (
   id                   uuid primary key default gen_random_uuid(),
   workflow_id          uuid not null references public.workflows(id) on delete cascade,
   name                 text not null,
+  -- Sort key only, not unique: the editor reorders one row at a time and
+  -- removed (inactive) stages keep their old slot.
   position             int not null default 0,
   -- Entry: status group and/or a day offset from event_date or booked_date.
   entry_status_group   text check (entry_status_group is null or entry_status_group in ('leads','pending','booked','lost')),
@@ -61,8 +63,7 @@ create table if not exists public.workflow_stages (
   primary_helper_id    uuid references public.booking_helpers(id) on delete set null,
   is_active            boolean not null default true,
   created_at           timestamptz not null default now(),
-  updated_at           timestamptz not null default now(),
-  constraint workflow_stages_workflow_position unique (workflow_id, position)
+  updated_at           timestamptz not null default now()
 );
 
 create index if not exists workflow_stages_workflow_idx
@@ -92,7 +93,6 @@ create table if not exists public.workflow_steps (
   is_active            boolean not null default true,
   created_at           timestamptz not null default now(),
   updated_at           timestamptz not null default now(),
-  constraint workflow_steps_stage_position unique (stage_id, position),
   constraint workflow_steps_auto_needs_key check (
     completion <> 'auto' or auto_check is not null
   )
@@ -190,27 +190,56 @@ do $$ begin
     for all to authenticated using (xos_is_staff()) with check (xos_is_staff());
 exception when duplicate_object then null; end $$;
 
--- Field staff: read config, no writes (restrictive, layered on staff policies).
+-- Who may edit workflow configuration: master admin (owner) or admin tier.
+-- Same identity resolution as xos_is_master() (00256): employees linked by
+-- auth_user_id or through accounts.employee_id.
+create or replace function public.xos_can_edit_workflows()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select public.xos_is_master() or exists (
+    select 1 from employees e
+    where (e.auth_user_id = auth.uid()
+           or e.id in (select a.employee_id from accounts a
+                       where a.auth_user_id = auth.uid() and a.account_type = 'staff'))
+      and e.permission_tier = 'admin'
+  );
+$$;
+revoke all on function public.xos_can_edit_workflows() from public, anon;
+grant execute on function public.xos_can_edit_workflows() to authenticated, service_role;
+
+-- Config tables: every staff login may read (event pages resolve the workflow),
+-- only owner/admin may write. Restrictive, layered on the staff policies.
 do $$
 declare
   t text;
-  ro text[] := array['workflows', 'workflow_stages', 'workflow_steps', 'workflow_rules'];
+  cfg text[] := array['workflows', 'workflow_stages', 'workflow_steps', 'workflow_rules'];
 begin
-  foreach t in array ro loop
-    execute format('drop policy if exists "field staff scope ins" on public.%I', t);
-    execute format('drop policy if exists "field staff scope upd" on public.%I', t);
-    execute format('drop policy if exists "field staff scope del" on public.%I', t);
+  foreach t in array cfg loop
+    execute format('drop policy if exists "workflow admin ins" on public.%I', t);
+    execute format('drop policy if exists "workflow admin upd" on public.%I', t);
+    execute format('drop policy if exists "workflow admin del" on public.%I', t);
     execute format(
-      'create policy "field staff scope ins" on public.%I as restrictive for insert to authenticated with check (xos_sees_all_events())',
+      'create policy "workflow admin ins" on public.%I as restrictive for insert to authenticated with check (xos_can_edit_workflows())',
       t
     );
     execute format(
-      'create policy "field staff scope upd" on public.%I as restrictive for update to authenticated using (xos_sees_all_events()) with check (xos_sees_all_events())',
+      'create policy "workflow admin upd" on public.%I as restrictive for update to authenticated using (xos_can_edit_workflows()) with check (xos_can_edit_workflows())',
       t
     );
     execute format(
-      'create policy "field staff scope del" on public.%I as restrictive for delete to authenticated using (xos_sees_all_events())',
+      'create policy "workflow admin del" on public.%I as restrictive for delete to authenticated using (xos_can_edit_workflows())',
       t
     );
   end loop;
 end $$;
+
+-- Per-event progress: field staff only see / touch events they are assigned to
+-- (same shape as the 00218 "assigned" tables).
+drop policy if exists "field staff scope" on public.event_step_status;
+create policy "field staff scope" on public.event_step_status as restrictive for all to authenticated
+  using (xos_sees_all_events() or xos_is_assigned(event_id))
+  with check (xos_sees_all_events() or xos_is_assigned(event_id));

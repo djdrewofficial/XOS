@@ -1,5 +1,8 @@
 -- 00258 — Seed Standard wedding + Villa Toscana workflows (and shell Corporate /
--- Quince / Other), plus assignment rules. Idempotent by workflow slug.
+-- Quince / Other), plus assignment rules. Idempotent by workflow slug: a
+-- workflow that already exists is left alone (stages, steps and per-event ticks
+-- untouched), and rules are only seeded while workflow_rules is empty, so a
+-- re-run never overwrites edits made in Settings.
 --
 -- Maps from today's journeys:
 --   Standard wedding → journey_types "Direct (standard)"
@@ -69,20 +72,6 @@ begin
       10
     )
     returning id into w_std;
-  else
-    update workflows set
-      name = 'Standard wedding',
-      description = 'Direct bookings: lead → quote → book → plan → event week → close-out. Couple path follows the Direct (standard) journey.',
-      journey_type_id = coalesce(journey_type_id, j_direct),
-      is_default = true,
-      is_active = true,
-      sort_order = 10,
-      updated_at = now()
-    where id = w_std;
-  end if;
-
-  -- wipe + reseed stages/steps for a clean, idempotent definition
-  delete from workflow_stages where workflow_id = w_std;
 
   insert into workflow_stages (id, workflow_id, name, position, entry_status_group, entry_timing_anchor, entry_days_offset, primary_helper_id)
   values (gen_random_uuid(), w_std, 'Lead', 1, 'leads', 'event_date', null, h_lead)
@@ -100,7 +89,7 @@ begin
   values (gen_random_uuid(), w_std, 'Event week', 5, 'booked', 'event_date', -7, h_details)
   returning id into s5;
   insert into workflow_stages (id, workflow_id, name, position, entry_status_group, entry_timing_anchor, entry_days_offset, primary_helper_id)
-  values (gen_random_uuid(), w_std, 'Post-event', 6, 'booked', 'event_date', 0, null)
+  values (gen_random_uuid(), w_std, 'Post-event', 6, 'booked', 'event_date', 1, null)
   returning id into s6;
 
   -- Lead steps
@@ -168,6 +157,7 @@ begin
     (s6, 'Balance at $0', pos, 'event_date', 3, 'office', 'auto', 'client_owes_zero', 'copy_pay_link'); pos := pos + 1;
   insert into workflow_steps (stage_id, name, position, timing_anchor, timing_days, owner, completion, auto_check) values
     (s6, 'Review request sent', pos, 'event_date', 5, 'office', 'manual', null);
+  end if;
 
   -- =========================================================================
   -- Villa Toscana (no Quoted — venue sells the package; links Villa journey)
@@ -186,18 +176,6 @@ begin
       20
     )
     returning id into w_villa;
-  else
-    update workflows set
-      name = 'Villa Toscana',
-      description = 'Couples booked through Villa Toscana. The venue sells the package, so there is no quote stage. Couple path follows the Villa Toscana journey (no payment step).',
-      journey_type_id = coalesce(journey_type_id, j_villa),
-      is_active = true,
-      sort_order = 20,
-      updated_at = now()
-    where id = w_villa;
-  end if;
-
-  delete from workflow_stages where workflow_id = w_villa;
 
   insert into workflow_stages (id, workflow_id, name, position, entry_status_group, entry_timing_anchor, entry_days_offset, primary_helper_id, is_active)
   values (gen_random_uuid(), w_villa, 'Booked by Villa', 1, 'booked', 'booked_date', 3, h_villa, true)
@@ -212,7 +190,7 @@ begin
   values (gen_random_uuid(), w_villa, 'Event week', 4, 'booked', 'event_date', -7, h_details, true)
   returning id into s4;
   insert into workflow_stages (id, workflow_id, name, position, entry_status_group, entry_timing_anchor, entry_days_offset, primary_helper_id, is_active)
-  values (gen_random_uuid(), w_villa, 'Post-event', 5, 'booked', 'event_date', 0, null, true)
+  values (gen_random_uuid(), w_villa, 'Post-event', 5, 'booked', 'event_date', 1, null, true)
   returning id into s5;
   -- Removed Quoted (kept inactive so the Settings UI can show "Removed from this workflow")
   insert into workflow_stages (id, workflow_id, name, position, entry_status_group, entry_timing_anchor, entry_days_offset, primary_helper_id, is_active)
@@ -270,6 +248,7 @@ begin
     (s5, 'Client add-on balance at $0', pos, 'event_date', 3, 'office', 'auto', 'client_owes_zero'); pos := pos + 1;
   insert into workflow_steps (stage_id, name, position, timing_anchor, timing_days, owner, completion, auto_check) values
     (s5, 'Review request sent', pos, 'event_date', 5, 'office', 'manual', null);
+  end if;
 
   -- =========================================================================
   -- Shell workflows (Corporate / Quince / Other) — same skeleton as Standard
@@ -316,8 +295,7 @@ begin
   -- =========================================================================
   -- Assignment rules (priority ascending = first match wins)
   -- =========================================================================
-  delete from workflow_rules;
-
+  if not exists (select 1 from workflow_rules) then
   if v_villa is not null then
     insert into workflow_rules (workflow_id, priority, venue_id)
     values (w_villa, 10, v_villa);
@@ -341,5 +319,6 @@ begin
   -- Fallback: everything else → Standard wedding
   insert into workflow_rules (workflow_id, priority)
   values (w_std, 1000);
+  end if;
 
 end $seed$;
