@@ -3344,6 +3344,7 @@ export default async function EventDetailPage({
             hasPayments={approvedPayments.length > 0}
             primaryHelperId={workflowBundle.enabled ? workflowView?.primaryHelperId ?? null : null}
             eventMenu={eventMenu}
+            assignHelperAnchors={false}
           />
         </div>
         <div className="h-20 md:hidden" aria-hidden />

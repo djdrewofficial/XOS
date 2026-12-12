@@ -45,6 +45,8 @@ export default function BookingHelperBar({
   variant = "bar",
   primaryHelperId = null,
   eventMenu = null,
+  /** When false, skip id={`helper-${id}`} anchors (avoids duplicates when the header is rendered twice for mobile footer). */
+  assignHelperAnchors = true,
 }: {
   eventId: string;
   statusId: string | null;
@@ -57,6 +59,7 @@ export default function BookingHelperBar({
   primaryHelperId?: string | null;
   /** Archive / Delete / Pause rows rendered at the bottom of the Actions menu. */
   eventMenu?: ReactNode;
+  assignHelperAnchors?: boolean;
 }) {
   const [confirm, setConfirm] = useState<Helper | null>(null);
   const [done, setDone] = useState<string | null>(null);
@@ -364,7 +367,7 @@ export default function BookingHelperBar({
         {primary && (
           <button
             type="button"
-            id={`helper-${primary.id}`}
+            id={assignHelperAnchors ? `helper-${primary.id}` : undefined}
             onClick={() => open(primary)}
             className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm shadow-md shadow-brand/30"
           >
@@ -398,7 +401,7 @@ export default function BookingHelperBar({
                     key={h.id}
                     type="button"
                     role="menuitem"
-                    id={`helper-${h.id}`}
+                    id={assignHelperAnchors ? `helper-${h.id}` : undefined}
                     onClick={() => open(h)}
                     className="flex w-full px-3 py-2 text-left text-sm font-medium text-zinc-800 hover:bg-brand/5 dark:text-zinc-100 dark:hover:bg-white/[0.06]"
                   >
@@ -438,7 +441,7 @@ export default function BookingHelperBar({
         {visible.map((h) => (
           <button
             key={h.id}
-            id={`helper-${h.id}`}
+            id={assignHelperAnchors ? `helper-${h.id}` : undefined}
             type="button"
             onClick={() => open(h)}
             className="rounded px-3 py-1.5 shadow-sm transition-transform hover:scale-105"
