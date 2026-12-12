@@ -1213,6 +1213,41 @@ export async function loadJoinLinks(
   }
 }
 
+/** Latest app activity per client (device token last_seen_at). app_device_tokens
+    RLS only shows a user their own rows, so this reads with the service role and
+    returns timestamps only. Callers must already be office staff. Best-effort. */
+export async function loadCoupleLastActive(clientIds: string[]): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  if (clientIds.length === 0) return out;
+  try {
+    const admin = createAdminClient();
+    const { data: accounts } = await admin
+      .from("accounts")
+      .select("client_id, auth_user_id")
+      .eq("account_type", "client")
+      .in("client_id", clientIds);
+    const clientByAuth = new Map<string, string>();
+    for (const row of accounts ?? []) {
+      if (row.client_id && row.auth_user_id) clientByAuth.set(row.auth_user_id as string, row.client_id as string);
+    }
+    if (clientByAuth.size === 0) return out;
+    const { data: tokens } = await admin
+      .from("app_device_tokens")
+      .select("auth_user_id, last_seen_at")
+      .in("auth_user_id", [...clientByAuth.keys()])
+      .eq("is_active", true);
+    for (const t of tokens ?? []) {
+      const clientId = clientByAuth.get(t.auth_user_id as string);
+      const seen = t.last_seen_at as string | null;
+      if (!clientId || !seen) continue;
+      if (!out[clientId] || seen > out[clientId]) out[clientId] = seen;
+    }
+  } catch {
+    return {};
+  }
+  return out;
+}
+
 export async function resetJoinLink(eventId: string, role: LinkRole, userId: string, now = Date.now()) {
   const admin = createAdminClient();
   await eventName(admin, eventId);

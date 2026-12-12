@@ -70,6 +70,8 @@ export async function loadWorkflowBundleForEvent(
     packedEquipmentCount: number;
     plannerStarted: boolean;
     plannerComplete: boolean;
+    /** Planning readiness checklist has no open items (Phase 8). */
+    runOfShowReady?: boolean;
   },
 ): Promise<WorkflowPageBundle> {
   const legacy: WorkflowPageBundle = {
@@ -128,6 +130,7 @@ export async function loadWorkflowBundleForEvent(
       packed_equipment_count: args.packedEquipmentCount,
       planner_started: args.plannerStarted,
       planner_complete: args.plannerComplete,
+      run_of_show_ready: !!args.runOfShowReady,
     };
 
     const todayYmd = todayYmdInTz(args.settings.timezone || "America/New_York");

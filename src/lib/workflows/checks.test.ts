@@ -32,6 +32,7 @@ function base(over: Partial<WorkflowEventFacts> = {}): WorkflowEventFacts {
     packed_equipment_count: 0,
     planner_started: false,
     planner_complete: false,
+    run_of_show_ready: false,
     ...over,
   };
 }
@@ -41,6 +42,12 @@ describe("auto-check library", () => {
     assert.ok(AUTO_CHECK_KEYS.includes("contract_signed"));
     assert.ok(AUTO_CHECK_KEYS.includes("staff_notified"));
     assert.ok(AUTO_CHECK_KEYS.includes("run_of_show_generated"));
+    assert.ok(AUTO_CHECK_KEYS.includes("run_of_show_ready"));
+  });
+
+  it("run_of_show_ready follows the readiness fact", () => {
+    assert.equal(runAutoCheck("run_of_show_ready", base()).done, false);
+    assert.equal(runAutoCheck("run_of_show_ready", base({ run_of_show_ready: true })).done, true);
   });
 
   it("client_contact_on_file requires name, phone, email", () => {

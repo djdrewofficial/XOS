@@ -134,16 +134,27 @@ import EventTabsV2, { type EventV2TabSpec } from "@/components/event-v2/EventTab
 import EventOverviewTab from "@/components/event-v2/EventOverviewTab";
 import EventActivityTab from "@/components/event-v2/EventActivityTab";
 import { visibleInviteStatus } from "@/lib/eventAccess";
-import { isMissingRelation, loadJoinLinks } from "@/lib/eventAccessServer";
+import { isMissingRelation, loadCoupleLastActive, loadJoinLinks } from "@/lib/eventAccessServer";
 import { loadWorkflowBundleForEvent } from "@/lib/workflows/loadForEvent";
 import { stageTrackerStates, todayYmdInTz } from "@/lib/workflows";
 import { loadEventPayerMoney } from "@/lib/payer/eventMoneyServer";
 import { partnerForVenue } from "@/lib/payer/resolve";
 import PayerBalanceStrip, { PayerTag } from "@/components/payer/PayerBalanceStrip";
 import EventMoneyTab, { RecordVenueCheckButton } from "@/components/event-v2/EventMoneyTab";
+import EventPlanningTab from "@/components/event-v2/EventPlanningTab";
 import { canViewEventProfit } from "@/lib/serviceBoxes";
 import { buildMoneyTabModel } from "@/lib/serviceBoxes/buildMoneyTab";
 import type { PackageItemRow, ServiceCategory } from "@/lib/serviceBoxes/types";
+import { resolvePlanningSource } from "@/lib/eventPageV2/planningSource";
+import {
+  buildDayOfPreview,
+  buildReadinessChecklist,
+  readinessIsClean,
+  readinessOpenCount,
+} from "@/lib/eventPageV2/readiness";
+import { planningAccessFor } from "@/lib/eventPageV2/planningPermissions";
+import { maskJoinLink } from "@/lib/eventPageV2/joinLinks";
+import { staffDisplayName } from "@/lib/staffDisplayName";
 import FieldStaffEventPage from "./FieldStaffEventPage";
 
 export const dynamic = "force-dynamic";
@@ -233,6 +244,9 @@ export default async function EventDetailPage({
   const want = (t: string) => (eventPageV2 ? (V2_WANT[t] ?? []).includes(activeTab) : activeTab === t);
   // App Access sits on Client (classic) or Planning (v2).
   const wantAppAccess = eventPageV2 ? activeTab === "planning" : want("client");
+  // Run-of-show readiness feeds the v2 Planning badge on every tab and the
+  // run_of_show_ready workflow auto-check. Classic with workflows off skips it.
+  const needsReadiness = eventPageV2 || !!workflowSettings?.workflows_enabled;
   const tabLoads = (dataset: Parameters<typeof loadsOnTab>[1]) => loadsOnTab(activeTab, dataset, { eventPageV2 });
   const skip = Promise.resolve({ data: null });
 
@@ -561,6 +575,9 @@ export default async function EventDetailPage({
     openReportsCount,
     { data: appNotifRuns },
     { data: appNotifLog },
+    { data: readinessSecRows },
+    { data: readinessSongRows },
+    readinessPdfCount,
   ] = await Promise.all([
     tabLoads("planningTemplates")
       ? supabase.from("planning_templates").select("id, name").eq("is_library", false).order("name")
@@ -681,6 +698,25 @@ export default async function EventDetailPage({
           .order("queued_at", { ascending: false })
           .limit(40)
       : skip,
+    // The Planning tab loads the full planner rows itself (want("notes") below).
+    needsReadiness && !want("notes")
+      ? supabase
+          .from("planning_sections")
+          .select("id, title, section_type, time_label, time_enabled, client_notes, deleted_by_host_at, sort_order")
+          .eq("event_id", id)
+          .order("sort_order")
+      : skip,
+    needsReadiness && !want("notes")
+      ? supabase.from("planning_songs").select("section_id, title, artist, do_not_play, sort_order").eq("event_id", id).order("sort_order")
+      : skip,
+    needsReadiness && !(want("documents") || want("notes"))
+      ? supabase
+          .from("event_files")
+          .select("id", { count: "exact", head: true })
+          .eq("event_id", id)
+          .eq("source", "upload")
+          .ilike("content_type", "%pdf%")
+      : Promise.resolve({ count: null as number | null, error: null }),
   ]);
 
   const openReportCount = openReportsCount.error ? 0 : (openReportsCount.count ?? 0);
@@ -729,11 +765,58 @@ export default async function EventDetailPage({
 
   // ---- Planning / Notes hub: planner status (XOS vs Vibo legacy) ----
   const planningSeeded = (event as { planning_seeded?: boolean }).planning_seeded ?? false;
-  const viboLink = ((event.custom_fields ?? {}) as Record<string, unknown>).vibo_link as string | undefined;
+  const cfFields = (event.custom_fields ?? {}) as Record<string, unknown>;
+  const viboLink = cfFields.vibo_link as string | undefined;
+  const gdriveTimeline = (cfFields.gdrive_timeline as string | undefined) ?? null;
+  const storedPlanningSource = (event as { planning_source?: string | null }).planning_source ?? null;
+  const resolvedSource = resolvePlanningSource({
+    planning_source: storedPlanningSource,
+    planning_seeded: planningSeeded,
+    vibo_link: viboLink,
+  });
+  // Classic hub and workflow facts ignore the v2 override (planning_source) so the
+  // flag-off page is unchanged; v2 renders from resolvedSource (null = unset).
   const plannerMode: "xos" | "vibo" | "none" = planningSeeded ? "xos" : viboLink ? "vibo" : "none";
+  const planningSourceColumnReady = "planning_source" in event;
   let plannerSectionCount = 0;
   let plannerSongCount = 0;
   let plannerNoteSections: { id: string; title: string; notes: string | null; staffNotes: string | null }[] = [];
+  type ReadinessSectionRow = {
+    id: string;
+    title: string;
+    section_type: string | null;
+    time_label: string | null;
+    time_enabled: boolean | null;
+    client_notes: string | null;
+    deleted_by_host_at: string | null;
+    sort_order: number;
+  };
+  type ReadinessSongRow = {
+    section_id: string;
+    title: string;
+    artist: string | null;
+    do_not_play: boolean;
+    sort_order: number;
+  };
+  const toReadinessSection = (s: Record<string, unknown>): ReadinessSectionRow => ({
+    id: s.id as string,
+    title: (s.title as string) || "Moment",
+    section_type: (s.section_type as string | null) ?? null,
+    time_label: (s.time_label as string | null) ?? null,
+    time_enabled: (s.time_enabled as boolean | null) ?? null,
+    client_notes: (s.client_notes as string | null) ?? null,
+    deleted_by_host_at: (s.deleted_by_host_at as string | null) ?? null,
+    sort_order: (s.sort_order as number) ?? 0,
+  });
+  const toReadinessSong = (s: Record<string, unknown>): ReadinessSongRow => ({
+    section_id: s.section_id as string,
+    title: (s.title as string) || "Untitled",
+    artist: (s.artist as string | null) ?? null,
+    do_not_play: Boolean(s.do_not_play),
+    sort_order: (s.sort_order as number) ?? 0,
+  });
+  let readinessSections: ReadinessSectionRow[] = ((readinessSecRows ?? []) as Record<string, unknown>[]).map(toReadinessSection);
+  let readinessSongs: ReadinessSongRow[] = ((readinessSongRows ?? []) as Record<string, unknown>[]).map(toReadinessSong);
   let doNotPlayText: string | null = null;
   const doNotPlaySongs: { id: string; title: string; artist: string | null }[] = [];
   let plannerPlaylists: { id: string; title: string; songs: { id: string; title: string; artist: string | null }[] }[] = [];
@@ -743,7 +826,7 @@ export default async function EventDetailPage({
       supabase.from("planning_songs").select("id, title, artist, do_not_play, section_id, sort_order").eq("event_id", id).order("sort_order"),
       supabase
         .from("planning_sections")
-        .select("id, title, songs_enabled, song_limit, deleted_by_host_at, sort_order")
+        .select("id, title, section_type, time_label, time_enabled, client_notes, songs_enabled, song_limit, deleted_by_host_at, sort_order")
         .eq("event_id", id)
         .order("sort_order"),
     ]);
@@ -752,11 +835,17 @@ export default async function EventDetailPage({
       const { data: fallback } = await supabase.from("planning_sections").select("id, title, sort_order").eq("event_id", id).order("sort_order");
       secTitles = (fallback ?? []).map((s) => ({
         ...s,
+        section_type: null,
+        time_label: null,
+        time_enabled: null,
+        client_notes: null,
         songs_enabled: false,
         song_limit: null,
         deleted_by_host_at: null,
       }));
     }
+    readinessSections = ((secTitles ?? []) as Record<string, unknown>[]).map(toReadinessSection);
+    readinessSongs = ((songRows ?? []) as Record<string, unknown>[]).map(toReadinessSong);
     doNotPlayText = (avoid?.body as string | null) ?? null;
     const avoidSections = new Set(
       (secTitles ?? [])
@@ -847,7 +936,8 @@ export default async function EventDetailPage({
     const empName = (e: unknown): string | null => {
       const emp = e as { first_name?: string; last_name?: string; stage_name?: string } | null;
       if (!emp) return null;
-      return emp.stage_name || [emp.first_name, emp.last_name].filter(Boolean).join(" ") || null;
+      const n = staffDisplayName(emp, "");
+      return n || null;
     };
     const mapSug = (s: Record<string, unknown>): FFSuggestion => ({
       id: s.id as string,
@@ -1182,6 +1272,29 @@ export default async function EventDetailPage({
     financialsHidden,
   });
 
+  const uploadedPdfCount =
+    want("documents") || want("notes")
+      ? (eventFiles ?? []).filter(
+          (f) => (f.source as string) === "upload" && ((f.content_type as string) ?? "").includes("pdf"),
+        ).length
+      : (readinessPdfCount.count ?? 0);
+  const readinessItems = needsReadiness
+    ? buildReadinessChecklist({
+        source: resolvedSource,
+        guest_count: event.guest_count,
+        vendor_count: (eventVendors ?? []).length,
+        vibo_link: viboLink,
+        gdrive_timeline: gdriveTimeline,
+        vibo_pdf_count: uploadedPdfCount,
+        planning_seeded: planningSeeded,
+        demo_mode: demoMode,
+        sections: readinessSections,
+        songs: readinessSongs,
+      })
+    : [];
+  const readinessOpen = readinessOpenCount(readinessItems);
+  const dayOfMoments = eventPageV2 && want("notes") ? buildDayOfPreview({ sections: readinessSections, songs: readinessSongs }) : [];
+
   // Workflows (Phase 2): behind company_settings.workflows_enabled. With the flag
   // off (or before 00257) this makes no queries and keeps today's checklist gate.
   const equipmentRows = eventEquipment ?? [];
@@ -1202,6 +1315,7 @@ export default async function EventDetailPage({
     packedEquipmentCount: equipmentRows.filter((e) => !!(e as { packed?: boolean }).packed).length,
     plannerStarted: plannerMode !== "none",
     plannerComplete: plannerMode === "xos" && (planningSeeded || (plannerSectionCount > 0 && plannerSongCount > 0)),
+    runOfShowReady: readinessIsClean(readinessItems),
   });
   const workflowView = workflowBundle.view;
   const workflowToday = workflowBundle.todayYmd ?? todayYmdInTz("America/New_York");
@@ -1274,10 +1388,7 @@ export default async function EventDetailPage({
     staffNames: ((staff ?? []) as Array<{
       employee?: { first_name?: string; last_name?: string; stage_name?: string } | null;
     }>)
-      .map((s) =>
-        s.employee?.stage_name ||
-        [s.employee?.first_name, s.employee?.last_name].filter(Boolean).join(" ").trim(),
-      )
+      .map((s) => staffDisplayName(s.employee ?? {}, ""))
       .filter(Boolean) as string[],
   };
   const statusOptions = (statuses ?? []).map((s) => ({
@@ -1355,7 +1466,32 @@ export default async function EventDetailPage({
       canRemove: !protectedMember,
     }];
   });
-  const joinLinkState = wantAppAccess ? await loadJoinLinks(id) : { links: [], setup: false, error: null };
+  // v2 Planning tab only: couple last-active and the planning-call booking link
+  // (POC first, else the DJ on the event). One parallel wait; classic skips both.
+  const v2PlanningOpen = eventPageV2 && activeTab === "planning";
+  const planningCallEmpId = v2PlanningOpen
+    ? ((event as { point_of_contact_employee_id?: string | null }).point_of_contact_employee_id ??
+      ((staff ?? []) as Array<{ role?: string | null; employee_id?: string }>).find((s) => /dj/i.test(s.role ?? ""))?.employee_id ??
+      null)
+    : null;
+  const planningCallEmp = planningCallEmpId
+    ? ((employees ?? []).find((e) => e.id === planningCallEmpId) as { planning_meeting_url?: string | null } | undefined)
+    : undefined;
+  const [joinLinkState, lastActiveByClient, planningCallEmpRow] = await Promise.all([
+    wantAppAccess ? loadJoinLinks(id) : Promise.resolve({ links: [], setup: false, error: null }),
+    v2PlanningOpen && clientIdsWithLogin.size > 0
+      ? loadCoupleLastActive([...clientIdsWithLogin])
+      : Promise.resolve({} as Record<string, string>),
+    planningCallEmpId && !planningCallEmp
+      ? supabase.from("employees").select("planning_meeting_url").eq("id", planningCallEmpId).maybeSingle().then((r) => r.data)
+      : Promise.resolve(null),
+  ]);
+  const planningMeetingUrl =
+    (planningCallEmp ?? (planningCallEmpRow as { planning_meeting_url?: string | null } | null))?.planning_meeting_url?.trim() || null;
+
+  // Field staff never reach this page (FieldStaffEventPage above). ffCanEdit is
+  // computed whenever the Planning tab is open, which is the only place it renders.
+  const planningPerms = planningAccessFor({ fieldStaff: false, canEditEvents: ffCanEdit });
   const appInvites: AppInviteCard[] = appNeedsSetup
     ? []
     : (((appInvitesResult as { data?: { id: string; email: string | null; phone: string | null; name: string | null; role: string | null; status: string; invited_by_name: string | null; expires_at: string }[] | null }).data ?? [])
@@ -3126,7 +3262,11 @@ export default async function EventDetailPage({
   /* ---------- TAB: Notes ---------- */
   // ---- Planning / Notes hub data ----
   const hubStaff = ((staff ?? []) as Array<{ role?: string | null; employee?: { first_name?: string; last_name?: string; stage_name?: string } | null }>).map(
-    (s) => ({ name: s.employee?.stage_name || [s.employee?.first_name, s.employee?.last_name].filter(Boolean).join(" ") || "Staff", role: s.role || "Staff" }),
+    (s) => ({
+      name: staffDisplayName(s.employee ?? {}),
+      employee: s.employee ?? {},
+      role: s.role || "Staff",
+    }),
   );
   const hubAddons = (addonRows as unknown as Array<{ addon?: { name?: string } | null; quantity?: number }>).map((a) => ({ name: a.addon?.name ?? "Add-on", qty: a.quantity ?? 1 }));
   const pkgName = (event.package as unknown as { name?: string } | null)?.name ?? null;
@@ -3544,7 +3684,14 @@ export default async function EventDetailPage({
   );
 
   if (eventPageV2) {
-    const v2Counts = workflowBundle.enabled ? badgeCountsForOpenSteps(workflowView?.steps ?? []) : {};
+    // Readiness open items feed the Planning amber badge. A run_of_show_ready
+    // workflow step mirrors the same checklist, so it is not counted twice.
+    const v2Counts = workflowBundle.enabled
+      ? badgeCountsForOpenSteps((workflowView?.steps ?? []).filter((s) => s.step.auto_check !== "run_of_show_ready"))
+      : {};
+    if (readinessOpen > 0) {
+      v2Counts.planning = (v2Counts.planning ?? 0) + readinessOpen;
+    }
     const badgeFor = (t: EventV2Tab) => v2Counts[t];
     const dateLong = dateObj
       ? dateObj.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" })
@@ -3631,10 +3778,7 @@ export default async function EventDetailPage({
     }>).map((s) => ({
       id: s.id,
       role: s.role,
-      name:
-        s.employee?.stage_name ||
-        [s.employee?.first_name, s.employee?.last_name].filter(Boolean).join(" ") ||
-        "Staff",
+      name: staffDisplayName(s.employee ?? {}),
       notified_at: s.notified_at ?? null,
       confirmed_at: s.confirmed_at ?? null,
     }));
@@ -3923,14 +4067,145 @@ export default async function EventDetailPage({
         id: "planning",
         badge: badgeFor("planning"),
         content: (
-          <div className="space-y-5">
-            {notesTab}
-            <div className="grid gap-5 lg:grid-cols-2">
-              {plannerCard}
-              {appAccessBlock}
-            </div>
-            {demoModeBlock}
-          </div>
+          <EventPlanningTab
+            eventId={id}
+            source={resolvedSource}
+            sourceColumnReady={planningSourceColumnReady}
+            canEdit={planningPerms.canEdit}
+            canManageAppAccess={planningPerms.canManageAppAccess}
+            readiness={readinessItems}
+            dayOf={dayOfMoments}
+            crew={hubStaff.map((s) => ({ role: s.role, employee: s.employee }))}
+            sourceTools={
+              resolvedSource === "vibo" ? (
+                <div className="space-y-5" id="vibo">
+                  <div className="card p-4 sm:p-5">
+                    <h2 className="card-title">Vibo</h2>
+                    <p className="mt-1 text-sm text-zinc-500">
+                      This couple plans in Vibo.{" "}
+                      {viboLink ? (
+                        <a href={viboLink} target="_blank" rel="noreferrer" className="font-semibold text-brand hover:underline dark:text-brand-lighter">
+                          Open Vibo
+                        </a>
+                      ) : (
+                        "Add the Vibo event link under Files or the source tools below."
+                      )}
+                    </p>
+                    {planningPerms.canEdit && (
+                      <form action={uploadEventFileForm.bind(null, id)} className="mt-3 flex flex-wrap items-center gap-2">
+                        <input type="file" name="file" accept="application/pdf" required className={fileInputClass} />
+                        <button className="btn-ghost px-3 py-1.5 text-xs">Upload Vibo export (PDF)</button>
+                      </form>
+                    )}
+                    {viboFiles.length > 0 && (
+                      <ul className="mt-3 space-y-1 text-xs">
+                        {viboFiles.map((f) => (
+                          <li key={f.id as string}>
+                            {fileLinks.get(f.id as string) ? (
+                              <a href={fileLinks.get(f.id as string)} target="_blank" rel="noreferrer" className="text-brand hover:underline">
+                                {f.name as string}
+                              </a>
+                            ) : (
+                              <span>{f.name as string}</span>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                  {viboFilesCard}
+                </div>
+              ) : (
+                <div className="space-y-5">
+                  {plannerCard}
+                  {resolvedSource === "xos" && planningSeeded && (
+                    <div className="card p-4 sm:p-5">
+                      <p className="text-sm text-zinc-500">
+                        {plannerSectionCount} moment{plannerSectionCount === 1 ? "" : "s"} · {plannerSongCount} song
+                        {plannerSongCount === 1 ? "" : "s"} in the in-house planner.
+                        {demoMode ? " (sample data, not real client prep)" : ""}
+                      </p>
+                      <EventSectionNotes eventId={id} sections={plannerNoteSections} canEdit={planningPerms.canEdit} />
+                    </div>
+                  )}
+                  {resolvedSource === "xos" && plannerPlaylists.length > 0 && <EventPlaylistsPanel playlists={plannerPlaylists} />}
+                  {resolvedSource == null && (
+                    <div className="card p-4 sm:p-5">
+                      <p className="text-sm text-zinc-500">
+                        No planner yet. The in-house planner seeds when the couple starts onboarding, or upload a Vibo/timeline PDF to work from.
+                      </p>
+                      {planningPerms.canEdit && (
+                        <form action={uploadEventFileForm.bind(null, id)} className="mt-3 flex flex-wrap items-center gap-2">
+                          <input type="file" name="file" accept="application/pdf" required className={fileInputClass} />
+                          <button className="btn-ghost px-3 py-1.5 text-xs">Upload a timeline PDF</button>
+                        </form>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )
+            }
+            doNotPlay={
+              resolvedSource === "xos" || doNotPlaySongs.length > 0 || doNotPlayText ? (
+                <DoNotPlayPanel eventId={id} text={doNotPlayText} songs={doNotPlaySongs} canEdit={planningPerms.canEdit} />
+              ) : null
+            }
+            runOfShow={planningPerms.canEdit ? <RunOfShowButton eventId={id} configured={isOpenAIConfigured()} /> : null}
+            snapshot={{ packageName: pkgName, addons: hubAddons }}
+            otherSourceLink={
+              resolvedSource === "xos" && viboLink ? (
+                <p className="text-xs text-zinc-500">
+                  Also has a{" "}
+                  <a href={viboLink} target="_blank" rel="noreferrer" className="font-semibold text-brand hover:underline dark:text-brand-lighter">
+                    Vibo link
+                  </a>
+                  .
+                </p>
+              ) : resolvedSource === "vibo" && planningSeeded ? (
+                <p className="text-xs text-zinc-500">
+                  Also has{" "}
+                  <a href={`/portal/plan/${id}`} target="_blank" rel="noreferrer" className="font-semibold text-brand hover:underline dark:text-brand-lighter">
+                    XOS Planner
+                  </a>{" "}
+                  data.
+                </p>
+              ) : null
+            }
+            appAccess={{
+              needsSetup: appNeedsSetup,
+              loadError: !appNeedsSetup && appInviteError ? "Couldn't load app invites." : null,
+              members: appMembers.map((m) => ({
+                ...m,
+                lastActiveAt: lastActiveByClient[m.clientId] ?? null,
+              })),
+              invites: appInvites,
+              maskedLinks: joinLinkState.links.map((l) => ({
+                role: l.role,
+                masked: maskJoinLink(l.url),
+                expiresAt: l.expiresAt,
+              })),
+              linksNeedSetup: joinLinkState.setup,
+              linksError: joinLinkState.error,
+              demoMode,
+            }}
+            guestReports={want("notes") ? <EventModerationPanel eventId={id} /> : null}
+            planningCall={
+              <div className="space-y-3">
+                {planningMeetingUrl && (
+                  <div className="card p-4 sm:p-5">
+                    <p className="text-sm text-zinc-600 dark:text-zinc-300">
+                      Book the planning call:{" "}
+                      <a href={planningMeetingUrl} target="_blank" rel="noreferrer" className="font-semibold text-brand hover:underline dark:text-brand-lighter">
+                        Open booking link
+                      </a>
+                    </p>
+                  </div>
+                )}
+                <EventFireflies eventId={id} meetings={ffMeetings} unlinked={ffUnlinked} canEdit={planningPerms.canEdit} configured={firefliesConfigured()} />
+              </div>
+            }
+            internalNotes={internalNotesCard}
+          />
         ),
       },
       { id: "messages", badge: badgeFor("messages"), content: commsTab },

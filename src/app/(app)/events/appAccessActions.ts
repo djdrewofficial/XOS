@@ -2,13 +2,17 @@
 
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
-import { requireModule } from "@/lib/auth";
+import { getMe, requireModule } from "@/lib/auth";
+import { requireOffice } from "@/lib/fieldStaff";
 import { AccessError, emailJoinCodeToHolder, removeCoupleMember, resendEventInvite, resetJoinLink, revokeEventInvite } from "@/lib/eventAccessServer";
 import type { LinkRole } from "@/lib/eventAccess";
 
 async function staffUserId(): Promise<string> {
   const supabase = await createClient();
   await requireModule("events", "edit", { mode: "throw", supabase });
+  // Join links, invites and resets are office-only even when a field-staff
+  // tier has been granted events=edit.
+  requireOffice(await getMe(supabase));
   const {
     data: { user },
   } = await supabase.auth.getUser();
@@ -63,6 +67,25 @@ export async function resetAppJoinLink(
     const userId = await staffUserId();
     const link = await resetJoinLink(eventId, role, userId);
     revalidatePath(`/events/${eventId}`);
+    return { ok: true, url: link.url };
+  } catch (err) {
+    return { ok: false, error: message(err) };
+  }
+}
+
+/** Returns the full join URL for clipboard only. Callers must not render it. */
+export async function copyAppJoinLink(
+  eventId: string,
+  role: LinkRole,
+): Promise<{ ok: boolean; error?: string; url?: string }> {
+  try {
+    await staffUserId();
+    const { loadJoinLinks } = await import("@/lib/eventAccessServer");
+    const state = await loadJoinLinks(eventId);
+    if (state.setup) return { ok: false, error: "Join links need a one-time database setup." };
+    if (state.error) return { ok: false, error: state.error };
+    const link = state.links.find((row) => row.role === role);
+    if (!link?.url) return { ok: false, error: `No ${role} link yet.` };
     return { ok: true, url: link.url };
   } catch (err) {
     return { ok: false, error: message(err) };

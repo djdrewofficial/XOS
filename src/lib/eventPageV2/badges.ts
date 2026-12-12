@@ -42,6 +42,7 @@ const AUTO_CHECK_TO_V2: Record<string, EventV2Tab> = {
   planner_started: "planning",
   planner_complete: "planning",
   run_of_show_generated: "planning",
+  run_of_show_ready: "planning",
   contract_signed: "files",
   contract_not_sent: "files",
   quote_sent: "files",

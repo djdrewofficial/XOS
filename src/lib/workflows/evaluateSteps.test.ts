@@ -48,6 +48,7 @@ const event: WorkflowEventFacts = {
   packed_equipment_count: 0,
   planner_started: false,
   planner_complete: false,
+  run_of_show_ready: false,
 };
 
 describe("evaluateSteps", () => {
