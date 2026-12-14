@@ -174,11 +174,12 @@ begin
   if v_md5 is null then
     raise exception '00268 preflight: run_payment_reminders() is missing';
   end if;
-  -- Allow: 00256 body, prior 00268 body (after-order pay_link), this body's md5.
+  -- Allow: 00256 body (prod today), earlier 00268 drafts, this body's md5.
   if v_md5 not in (
     'd13a1d5b424a4a55a9d333c31d4cb47e',
     '4ff46baa30e0718fc873cfe7e8b87e71',
-    '7f63e1fb276d0e3239a0b2976133fc34'
+    '7f63e1fb276d0e3239a0b2976133fc34',
+    'b9d9729df5075aa0ca6384d2f9578cb6'
   ) then
     raise exception '00268 preflight: run_payment_reminders() differs from 00256 (md5 %). Reconcile before applying.', v_md5;
   end if;
@@ -255,8 +256,10 @@ begin
                   render_merge_tags(sp.event_id, t_email.subject),
                   -- Substitute <pay_link> BEFORE render_merge_tags: supported_merge_tags()
                   -- has payment_link/payment_button but not pay_link, so the unknown-tag
-                  -- stripper would blank it if we replaced after.
-                  render_merge_tags(sp.event_id, replace(t_email.body_html, '<pay_link>', v_pay_link)),
+                  -- stripper would blank it if we replaced after. Editor-saved templates
+                  -- store it as &lt;pay_link&gt; (or %3Cpay_link%3E inside an href).
+                  render_merge_tags(sp.event_id, regexp_replace(t_email.body_html,
+                    '(<|&lt;|%3[Cc])pay_link(>|&gt;|%3[Ee])', v_pay_link, 'g')),
                   'queued');
           qmail := qmail + 1;
         end if;
@@ -268,7 +271,8 @@ begin
         if found then
           insert into sms_log (event_id, client_id, to_number, body, status)
           values (sp.event_id, sp.client_id, sp.client_cell,
-                  xos_html_to_sms(render_merge_tags(sp.event_id, replace(t_sms.body_html, '<pay_link>', v_pay_link))),
+                  xos_html_to_sms(render_merge_tags(sp.event_id, regexp_replace(t_sms.body_html,
+                    '(<|&lt;|%3[Cc])pay_link(>|&gt;|%3[Ee])', v_pay_link, 'g'))),
                   'queued');
           qsms := qsms + 1;
         end if;

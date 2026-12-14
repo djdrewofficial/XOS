@@ -334,6 +334,40 @@ describe("00268 payment auto-tag + past-event reminders", { timeout: 240_000 }, 
     await db.exec(`update payment_reminder_rules set is_active = false where label = '${ruleLabel}'`);
   });
 
+  it("run_payment_reminders fills editor-escaped and href-encoded <pay_link> in email and SMS", async () => {
+    const tpl = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3";
+    const ruleLabel = "Pay-link escaped forms test";
+    await db.exec(`
+      update payment_reminder_rules set is_active = false where label <> '${ruleLabel}';
+      insert into email_templates (id, name, group_name, subject, body_html, is_active, is_sms)
+      values ('${tpl}', 'Pay link escaped probe', 'Payment Reminders', 'Reminder',
+              '<p>esc: &lt;pay_link&gt; | <a href="%3Cpay_link%3E">Pay</a> | lower: %3cpay_link%3e</p>', true, true)
+      on conflict (id) do update set body_html = excluded.body_html, is_active = true;
+      delete from payment_reminder_sends where scheduled_payment_id in (
+        select id from scheduled_payments where event_id = '${EV_PAYLINK}');
+      delete from scheduled_payments where event_id = '${EV_PAYLINK}';
+      delete from sms_log where event_id = '${EV_PAYLINK}';
+      delete from email_log where event_id = '${EV_PAYLINK}';
+      insert into scheduled_payments (event_id, seq, amount, due_date, label, payer)
+      values ('${EV_PAYLINK}', 1, 250, (public.xos_company_today()), 'Balance', 'client');
+      insert into payment_reminder_rules (label, offset_days, is_active, send_email, send_sms, sms_template_id, email_template_id)
+      select '${ruleLabel}', 0, true, true, true, '${tpl}'::uuid, '${tpl}'::uuid
+      where not exists (select 1 from payment_reminder_rules where label = '${ruleLabel}');
+      update payment_reminder_rules set is_active = true where label = '${ruleLabel}';
+    `);
+    const payToken = (await one(db, `select pay_token::text as t from events where id = $1`, [EV_PAYLINK]))?.t as string;
+    const url = `https://xos.xpressdjs.com/pay/${payToken}`;
+    await asServiceRole(db, async () => {
+      await db.query(`select public.run_payment_reminders()`);
+    });
+    const mail = String((await one(db, `select body_html from email_log where event_id = $1`, [EV_PAYLINK]))?.body_html);
+    assert.equal(mail.split(url).length - 1, 3, mail);
+    assert.match(mail, new RegExp(`<a href="${url}">Pay</a>`));
+    const sms = String((await one(db, `select body from sms_log where event_id = $1`, [EV_PAYLINK]))?.body);
+    assert.ok(sms.includes(`esc: ${url}`), sms);
+    await db.exec(`update payment_reminder_rules set is_active = false where label = '${ruleLabel}'`);
+  });
+
   it("run_payment_reminders skips past event_date", async () => {
     const ruleLabel = "Past-event test";
     await db.exec(`
