@@ -9,6 +9,7 @@ import { MFA_EMAIL_COOKIE, readMfaEmailStepUp, sessionIdFromAccessToken } from "
 import { MFA_PASSKEY_COOKIE, readMfaPasskeyStepUp } from "@/lib/passkeyStepUpCookie";
 import { permCacheSecret } from "@/lib/permSnapshot";
 import { TRUSTED_DEVICE_COOKIE } from "@/lib/trustedDevice";
+import { TRUSTED_DEVICE_PROOF_COOKIE } from "@/lib/trustedDeviceProof";
 import { verifyTrustedDeviceCookie } from "@/lib/trustedDeviceVerify";
 import {
   MOBILE_SSO_CODE_TTL_SEC,
@@ -83,7 +84,11 @@ async function gate(url: URL, p: Params, here: string): Promise<{ userId: string
   const trustedDevice =
     passkeyStepUp || emailStepUp || aal.currentLevel === "aal2"
       ? false
-      : await verifyTrustedDeviceCookie(jar.get(TRUSTED_DEVICE_COOKIE)?.value, me.userId, secret);
+      : (
+          await verifyTrustedDeviceCookie(jar.get(TRUSTED_DEVICE_COOKIE)?.value, me.userId, secret, {
+            proofCookie: jar.get(TRUSTED_DEVICE_PROOF_COOKIE)?.value,
+          })
+        ).trusted;
   const decision = decideMfaGate({
     aalKnown: true,
     currentLevel: aal.currentLevel,

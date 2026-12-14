@@ -127,6 +127,7 @@ async function requireStaffMfaForMcp(
   const { MFA_PASSKEY_COOKIE, readMfaPasskeyStepUp } = await import("@/lib/passkeyStepUpCookie");
   const { TRUSTED_DEVICE_COOKIE } = await import("@/lib/trustedDevice");
   const { verifyTrustedDeviceCookie } = await import("@/lib/trustedDeviceVerify");
+  const { TRUSTED_DEVICE_PROOF_COOKIE } = await import("@/lib/trustedDeviceProof");
   const { permCacheSecret } = await import("@/lib/permSnapshot");
   const { cookies } = await import("next/headers");
 
@@ -143,7 +144,11 @@ async function requireStaffMfaForMcp(
   const trustedDevice =
     passkeyStepUp || emailStepUp || aal?.currentLevel === "aal2"
       ? false
-      : await verifyTrustedDeviceCookie(jar.get(TRUSTED_DEVICE_COOKIE)?.value, userId, secret);
+      : (
+          await verifyTrustedDeviceCookie(jar.get(TRUSTED_DEVICE_COOKIE)?.value, userId, secret, {
+            proofCookie: jar.get(TRUSTED_DEVICE_PROOF_COOKIE)?.value,
+          })
+        ).trusted;
   const decision = decideMfaGate({
     aalKnown: Boolean(aal),
     currentLevel: aal?.currentLevel,

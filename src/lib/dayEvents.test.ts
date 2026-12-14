@@ -160,6 +160,7 @@ describe("shared day-cards component", () => {
     assert.match(cards, /This event/);
     assert.match(calendar, /selectionAfterEventClick/);
     assert.match(calendar, /stopPropagation/);
+    assert.match(calendar, /MonthCalendarPayload/);
     assert.match(badge, /Escape/);
     // The event header is backdrop-blur, which would trap a fixed popover.
     assert.match(badge, /createPortal/);

@@ -141,6 +141,8 @@ describe("trusted device migration and wiring", () => {
     const server = readFileSync(join(root, "src/lib/trustedDeviceServer.ts"), "utf8");
     assert.match(middleware, /verifyTrustedDeviceCookie/);
     assert.match(middleware, /TRUSTED_DEVICE_COOKIE/);
+    assert.match(middleware, /TRUSTED_DEVICE_PROOF_COOKIE/);
+    assert.match(middleware, /skipTouch:\s*prefetch/);
     assert.match(challenge, /Remember this device/);
     assert.match(challenge, /rememberThisDevice/);
     assert.match(security, /TrustedDevicesManager/);

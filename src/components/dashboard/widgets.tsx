@@ -3,9 +3,8 @@ import AddEventModal from "@/components/AddEventModal";
 import { createClient } from "@/lib/supabase/server";
 import { getMe } from "@/lib/auth";
 import { money, type XEvent } from "@/lib/types";
-import { holidaysForYear } from "@/lib/holidays";
 import MonthCalendarClient from "@/components/dashboard/MonthCalendarClient";
-import { loadEventsByDate } from "@/lib/calendarEvents";
+import { loadMonthCalendarPayload } from "@/lib/dashboardCalendar";
 import StaffCheckIn from "@/components/StaffCheckIn";
 import { eventSource } from "@/lib/eventSource";
 
@@ -92,86 +91,8 @@ export async function StatCards() {
 export async function MonthCalendar({ m }: { m?: string }) {
   const supabase = await createClient();
   const src = await viewerSource(supabase);
-  const now = new Date();
-  const today = todayStr();
-
-  let year = now.getFullYear();
-  let month = now.getMonth();
-  if (m && /^\d{4}-\d{2}$/.test(m)) {
-    year = parseInt(m.slice(0, 4));
-    month = parseInt(m.slice(5, 7)) - 1;
-  }
-
-  const monthStart = `${year}-${pad(month + 1)}-01`;
-  const daysInMonth = new Date(year, month + 1, 0).getDate();
-  const monthEnd = `${year}-${pad(month + 1)}-${pad(daysInMonth)}`;
-
-  const firstDow = new Date(year, month, 1).getDay();
-  const gridStart = new Date(year, month, 1 - firstDow);
-  const cells: { date: string; inMonth: boolean; dayNum: number }[] = [];
-  for (let i = 0; i < 42; i++) {
-    const d = new Date(gridStart);
-    d.setDate(gridStart.getDate() + i);
-    cells.push({
-      date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`,
-      inMonth: d.getMonth() === month,
-      dayNum: d.getDate(),
-    });
-  }
-  const gridStartStr = cells[0].date;
-  const gridEndStr = cells[41].date;
-
-  const [{ data: timeOff }, eventsByDate] = await Promise.all([
-    supabase
-      .from("employee_time_off")
-      .select(`*, employee:${src.employees}(first_name, last_name)`)
-      .eq("status", "approved")
-      .lte("start_date", gridEndStr)
-      .gte("end_date", gridStartStr),
-    loadEventsByDate(supabase, gridStartStr, gridEndStr, src),
-  ]);
-
-  const holidays = new Map<string, string>([
-    ...holidaysForYear(year - 1),
-    ...holidaysForYear(year),
-    ...holidaysForYear(year + 1),
-  ]);
-  const holidaysByDate: Record<string, string> = {};
-  cells.forEach((c) => {
-    const h = holidays.get(c.date);
-    if (h) holidaysByDate[c.date] = h;
-  });
-
-  const timeOffByDate: Record<string, string[]> = {};
-  cells.forEach((c) => {
-    const names = (timeOff ?? [])
-      .filter((t) => t.start_date <= c.date && t.end_date >= c.date)
-      .map((t) => (t.employee as unknown as { first_name?: string } | null)?.first_name ?? "?");
-    if (names.length) timeOffByDate[c.date] = names;
-  });
-
-  const monthLabel = new Date(year, month, 1).toLocaleString("en-US", { month: "long", year: "numeric" });
-  const prev = month === 0 ? `${year - 1}-12` : `${year}-${pad(month)}`;
-  const next = month === 11 ? `${year + 1}-01` : `${year}-${pad(month + 2)}`;
-  const eventsThisMonth = Object.entries(eventsByDate)
-    .filter(([date]) => date >= monthStart && date <= monthEnd)
-    .reduce((n, [, evs]) => n + evs.length, 0);
-
-  return (
-    <MonthCalendarClient
-      cells={cells}
-      eventsByDate={eventsByDate}
-      holidaysByDate={holidaysByDate}
-      timeOffByDate={timeOffByDate}
-      today={today}
-      monthLabel={monthLabel}
-      year={year}
-      month={month}
-      prevHref={`/?m=${prev}`}
-      nextHref={`/?m=${next}`}
-      eventsThisMonth={eventsThisMonth}
-    />
-  );
+  const initial = await loadMonthCalendarPayload(supabase, m, src);
+  return <MonthCalendarClient initial={initial} />;
 }
 
 /* ---------------- Upcoming Events ---------------- */
