@@ -124,12 +124,14 @@ export function effectivePayer(input: {
     };
   }
   if (input.storedPayer === "client" || input.storedPayer === "venue") {
+    const source: PayerSource =
+      input.payerSource === "backfill" ? "backfill" : input.payerSource === "auto" ? "auto" : "rule";
     return {
       payer: input.storedPayer,
       billingPartnerId: null,
       ruleId: null,
-      ruleNotes: input.payerSource === "backfill" ? "backfill" : "stored",
-      source: input.payerSource === "backfill" ? "backfill" : "rule",
+      ruleNotes: source === "backfill" ? "backfill" : source === "auto" ? "auto" : "stored",
+      source,
     };
   }
   return resolveLinePayer(input.ctx, input.lineKind, input.itemId ?? null);

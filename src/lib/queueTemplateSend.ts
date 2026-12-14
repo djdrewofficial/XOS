@@ -10,6 +10,8 @@ import { appUrl } from "@/lib/signing";
 import { canonicalJson, sha256 as sha256Text } from "@/lib/mcp/crypto";
 import { assertSmsBody, classifyAgentSms } from "@/lib/mcp/smsPolicy";
 import { docTypeClientLabel } from "@/lib/documentBlocks";
+import { loadCompanyTodayYmd } from "@/lib/companyTimezone";
+import { eventDateIsPast } from "@/lib/payer/visibility";
 
 type Sender = { name?: string; email?: string; reply_to?: string };
 
@@ -206,10 +208,14 @@ async function substituteClientLinks(
   template: { attach_template_id: string | null; attach_mode: string | null },
   eventId: string,
 ): Promise<string> {
-  const { data: event } = await admin.from("events").select("pay_token").eq("id", eventId).maybeSingle();
+  const { data: event } = await admin.from("events").select("pay_token, event_date").eq("id", eventId).maybeSingle();
   const payToken = (event?.pay_token as string | null) ?? "";
+  const eventDate = (event?.event_date as string | null) ?? null;
+  const payLinkAllowed = !eventDate || !eventDateIsPast(eventDate, await loadCompanyTodayYmd(admin));
   let out = html;
-  if (out.includes("[payment link]")) out = out.split("[payment link]").join(payToken ? `${appUrl()}/pay/${payToken}` : "");
+  if (out.includes("[payment link]")) {
+    out = out.split("[payment link]").join(payToken && payLinkAllowed ? `${appUrl()}/pay/${payToken}` : "");
+  }
   if (out.includes("[proposal link]") || out.includes("[journey link]")) {
     const proposal = payToken ? `${appUrl()}/proposal/${payToken}` : "";
     out = out.split("[proposal link]").join(proposal).split("[journey link]").join(proposal);

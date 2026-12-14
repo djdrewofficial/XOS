@@ -1,9 +1,10 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { splitSchedule } from "@/lib/scheduleLock";
 import { eventTotal, type XEvent } from "@/lib/types";
+import { companyLocalDate, DEFAULT_COMPANY_TZ, loadCompanyTodayYmd } from "@/lib/companyTimezone";
 import { loadPayerModelFlag } from "@/lib/payer/loadContext";
 import { loadEventPayerMoney } from "@/lib/payer/eventMoneyServer";
-import { clientMayPayOnline } from "@/lib/payer/visibility";
+import { clientMayPayOnline, eventDateIsPast } from "@/lib/payer/visibility";
 
 /* What a public pay page (and the create-order endpoint) needs: the event
    behind a pay_token and what's owed. Total math mirrors the event page:
@@ -63,7 +64,16 @@ export async function payTokenFinancialsHidden(supabase: SupabaseClient, token: 
   return data === true;
 }
 
-/** Null for an unknown token AND for a venue-paid event — so the pay/welcome pages
+/** Event behind this pay token is dated before today (company timezone), so
+    loadPayInfo refused it — pages say online pay is closed, not "invalid link". */
+export async function payTokenEventPast(supabase: SupabaseClient, token: string): Promise<boolean> {
+  const { data: event } = await supabase.from("events").select("event_date").eq("pay_token", token).maybeSingle();
+  const eventDate = (event?.event_date as string | null) ?? null;
+  if (!eventDate) return false;
+  return eventDateIsPast(eventDate, await loadCompanyTodayYmd(supabase));
+}
+
+/** Null for an unknown token, a past event date, AND for a venue-paid event — so the pay/welcome pages
     and every pay API (PayPal create/capture, Zelle claim) refuse those events.
     With payer_model_enabled a venue-paid event stays open while the couple owes
     their own lines, and every number is the couple's side only. */
@@ -76,15 +86,31 @@ export async function loadPayInfo(supabase: SupabaseClient, token: string): Prom
     .eq("pay_token", token)
     .maybeSingle();
   if (!event) return null;
-  const [{ data: hidden }, payerModelEnabled] = await Promise.all([
+  const [{ data: hidden }, payerModelEnabled, { data: company }] = await Promise.all([
     supabase.rpc("event_financials_hidden", { p_event_id: event.id }),
     loadPayerModelFlag(supabase),
+    supabase.from("company_settings").select("timezone").eq("id", true).maybeSingle(),
   ]);
+  const tz = (company?.timezone as string | null) || DEFAULT_COMPANY_TZ;
+  const todayYmd = companyLocalDate(tz);
+  const past = eventDateIsPast((event.event_date as string | null) ?? null, todayYmd);
+  // Past events never open for online pay (staff can still record payments in-app).
+  if (past) return null;
   const legacyHidden = hidden === true;
   if (legacyHidden && !payerModelEnabled) return null;
   const byPayer = payerModelEnabled ? await loadEventPayerMoney(supabase, event.id) : null;
   if (legacyHidden && !byPayer) return null;
-  if (byPayer && !clientMayPayOnline({ payerModelEnabled: true, legacyHidden, clientBalance: byPayer.split.clientBalance })) return null;
+  if (
+    byPayer &&
+    !clientMayPayOnline({
+      payerModelEnabled: true,
+      legacyHidden,
+      clientBalance: byPayer.split.clientBalance,
+      eventDatePast: past,
+    })
+  ) {
+    return null;
+  }
 
   const [{ data: addons }, { data: payments }, { data: scheduled }, { data: pset }, { data: jset }] =
     await Promise.all([

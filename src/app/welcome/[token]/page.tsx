@@ -1,14 +1,20 @@
 import type { Metadata } from "next";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { loadPayInfo, payTokenFinancialsHidden } from "@/lib/payInfo";
+import { loadPayInfo, payTokenEventPast, payTokenFinancialsHidden } from "@/lib/payInfo";
 import { payVerifyRequired, isPayVerified, PAY_SESSION_COOKIE } from "@/lib/payVerify";
 import WelcomePayment from "@/components/WelcomePayment";
 import PayGate from "@/components/PayGate";
+import {
+  detectClientStoreDeviceFromHeaders,
+  storeCtaForDevice,
+  type ClientStoreCta,
+} from "@/lib/clientAppStores";
 
 /* PUBLIC payment step — where the sign flow forwards a newly booked client to
-   set up autopay or make a one-time payment. The celebration + planning portal
-   (Vibo) lives on the next screen, after payment. */
+   set up autopay or make a one-time payment. Planning continues in the Xpress
+   app (App Store / Play when live); the web planning page is the Android
+   fallback while Play is in review. */
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { robots: { index: false, follow: false } };
@@ -31,10 +37,50 @@ function Shell({ children }: { children: React.ReactNode }) {
 
 const money = (n: number) => n.toLocaleString("en-US", { style: "currency", currency: "USD" });
 
+/** Primary "start planning" CTA: App Store (iOS/desktop) or Android coming-soon + web planning. */
+function PlanningCta({
+  storeCta,
+  webHref,
+  primaryClass,
+  label = "Start planning — get the app →",
+  skipLabel = "Skip to the app →",
+  skip = false,
+}: {
+  storeCta: ClientStoreCta;
+  webHref: string;
+  primaryClass: string;
+  label?: string;
+  skipLabel?: string;
+  skip?: boolean;
+}) {
+  if (storeCta.kind === "link") {
+    return (
+      <a href={storeCta.url} target="_blank" rel="noopener noreferrer" className={primaryClass}>
+        {skip ? skipLabel : label}
+      </a>
+    );
+  }
+  return (
+    <div className={skip ? "mt-1 text-center" : "mt-4 text-center"}>
+      <p className="text-sm text-zinc-600 dark:text-zinc-400">
+        {storeCta.message}. You can keep planning on the web for now.
+      </p>
+      <a href={webHref} className={skip ? "mt-1 inline-block text-xs font-semibold text-brand underline dark:text-brand-lighter" : primaryClass}>
+        {skip ? "Skip to planning on the web →" : "Plan on the web →"}
+      </a>
+    </div>
+  );
+}
+
 export default async function WelcomePage({ params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
   const supabase = createAdminClient();
-  const info = await loadPayInfo(supabase, token);
+  const [info, hdrs] = await Promise.all([loadPayInfo(supabase, token), headers()]);
+  const storeCta = storeCtaForDevice(detectClientStoreDeviceFromHeaders(hdrs));
+  const webPlanHref = `/vibo/${token}`;
+  const primaryBtn =
+    "mt-4 inline-block rounded-xl bg-gradient-to-r from-brand to-brand-light px-6 py-2.5 text-sm font-bold text-white shadow-lg shadow-brand/30";
+  const skipClass = "mt-1 block text-center text-xs font-semibold text-brand underline dark:text-brand-lighter";
 
   if (!info && (await payTokenFinancialsHidden(supabase, token))) {
     return (
@@ -44,13 +90,19 @@ export default async function WelcomePage({ params }: { params: Promise<{ token:
           <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
             Your entertainment is arranged through your venue — let&apos;s start planning your music.
           </p>
-          <a
-            href={`/vibo/${token}`}
-            className="mt-4 inline-block rounded-xl bg-gradient-to-r from-brand to-brand-light px-6 py-2.5 text-sm font-bold text-white shadow-lg"
-          >
-            Start planning in Vibo →
-          </a>
+          <PlanningCta storeCta={storeCta} webHref={webPlanHref} primaryClass={primaryBtn} />
         </div>
+      </Shell>
+    );
+  }
+
+  if (!info && (await payTokenEventPast(supabase, token))) {
+    return (
+      <Shell>
+        <p className="text-center text-sm text-zinc-600 dark:text-zinc-400">
+          Your event date has passed, so online payment is closed. Please reach out to us about any remaining
+          balance.
+        </p>
       </Shell>
     );
   }
@@ -102,12 +154,7 @@ export default async function WelcomePage({ params }: { params: Promise<{ token:
           <div className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
             We&apos;ll send your pricing shortly. In the meantime, you can get a head start on planning.
           </div>
-          <a
-            href={`/vibo/${token}`}
-            className="mt-4 inline-block rounded-xl bg-gradient-to-r from-brand to-brand-light px-6 py-2.5 text-sm font-bold text-white shadow-lg shadow-brand/30"
-          >
-            Start planning in Vibo →
-          </a>
+          <PlanningCta storeCta={storeCta} webHref={webPlanHref} primaryClass={primaryBtn} />
         </div>
       ) : paidInFull ? (
         <div className="rounded-xl border border-emerald-300 bg-emerald-50 px-5 py-6 text-center dark:border-emerald-500/30 dark:bg-emerald-500/10">
@@ -116,12 +163,7 @@ export default async function WelcomePage({ params }: { params: Promise<{ token:
           <div className="mt-1 text-sm text-emerald-700 dark:text-emerald-400">
             Nothing is owed right now. Let&apos;s start planning!
           </div>
-          <a
-            href={`/vibo/${token}`}
-            className="mt-4 inline-block rounded-xl bg-gradient-to-r from-brand to-brand-light px-6 py-2.5 text-sm font-bold text-white shadow-lg shadow-brand/30"
-          >
-            Start planning in Vibo →
-          </a>
+          <PlanningCta storeCta={storeCta} webHref={webPlanHref} primaryClass={primaryBtn} />
         </div>
       ) : needsVerify ? (
         <PayGate token={token} />
@@ -150,9 +192,12 @@ export default async function WelcomePage({ params }: { params: Promise<{ token:
           />
 
           <p className="mt-4 text-center text-[11px] text-zinc-400">A receipt is emailed once your payment completes.</p>
-          <a href={`/vibo/${token}`} className="mt-1 block text-center text-xs font-semibold text-brand underline dark:text-brand-lighter">
-            Skip to planning in Vibo →
-          </a>
+          <PlanningCta
+            storeCta={storeCta}
+            webHref={webPlanHref}
+            primaryClass={skipClass}
+            skip
+          />
         </>
       )}
 

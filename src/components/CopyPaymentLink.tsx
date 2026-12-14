@@ -4,18 +4,22 @@ import { useState } from "react";
 import { copyTextToClipboard, truncatePayUrl } from "@/lib/payLink";
 
 /** Staff control: copy the client /pay/<token> URL to text or email the client. */
-export default function CopyPaymentLink({ url }: { url: string | null }) {
+export default function CopyPaymentLink({ url, closed = false }: { url: string | null; closed?: boolean }) {
   const [copied, setCopied] = useState(false);
   const [showFull, setShowFull] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
 
-  if (!url) {
+  if (!url || closed) {
     return (
       <div className="rounded-lg border border-zinc-200 bg-white/50 px-4 py-3 dark:border-white/10 dark:bg-white/[0.02]">
         <button type="button" disabled className="btn-primary w-full px-4 py-2.5 text-sm disabled:opacity-50 md:w-auto">
           Copy payment link
         </button>
-        <p className="mt-1.5 text-xs text-zinc-500">No payment link on this event yet.</p>
+        <p className="mt-1.5 text-xs text-zinc-500">
+          {closed
+            ? "The event date has passed, so the client pay page is closed. Record payments manually."
+            : "No payment link on this event yet."}
+        </p>
       </div>
     );
   }

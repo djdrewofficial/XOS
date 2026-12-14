@@ -121,6 +121,7 @@ import CopyPaymentLink from "@/components/CopyPaymentLink";
 import { resolveRequiredFields, getMissingSigningFields, eventFinancialsHidden } from "@/lib/signingRequirements";
 import { displayPhone } from "@/lib/phone";
 import { buildPayUrl } from "@/lib/payLink";
+import { eventDateIsPast } from "@/lib/payer/visibility";
 import { loadEventsByDate } from "@/lib/calendarEvents";
 import EventDateBadge from "@/components/EventDateBadge";
 import { summarizeHelperActions, type HelperAction } from "@/lib/helperSummary";
@@ -1403,6 +1404,7 @@ export default async function EventDetailPage({
   });
   const workflowView = workflowBundle.view;
   const workflowToday = workflowBundle.todayYmd ?? todayYmdInTz("America/New_York");
+  const payLinkClosed = eventDateIsPast(event.event_date, workflowToday);
   const primaryHelperForStage =
     workflowView?.primaryHelperId != null
       ? (helpers ?? []).find((h) => h.id === workflowView.primaryHelperId) ?? null
@@ -4046,7 +4048,7 @@ export default async function EventDetailPage({
             open={schedSplit.open}
           />
         )}
-        {!financialsHidden && <CopyPaymentLink url={buildPayUrl(event.pay_token)} />}
+        {!financialsHidden && <CopyPaymentLink url={buildPayUrl(event.pay_token)} closed={payLinkClosed} />}
         {moneyTabModel ? (
           <EventMoneyTab
             totals={{
@@ -4756,7 +4758,7 @@ export default async function EventDetailPage({
           field staff never reach this page). Easy to tap on mobile next to helpers. */}
       {!financialsHidden && (
         <div className="mb-4">
-          <CopyPaymentLink url={buildPayUrl(event.pay_token)} />
+          <CopyPaymentLink url={buildPayUrl(event.pay_token)} closed={payLinkClosed} />
         </div>
       )}
 

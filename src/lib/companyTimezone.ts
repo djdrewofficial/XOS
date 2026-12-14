@@ -1,6 +1,8 @@
 /** Company-local calendar dates. Netlify (and most serverless) run in UTC; the
     business is America/New_York. Prefer company_settings.timezone when known. */
 
+import type { SupabaseClient } from "@supabase/supabase-js";
+
 export const DEFAULT_COMPANY_TZ = "America/New_York";
 
 /** YYYY-MM-DD in `timeZone` for the given instant (default: now). */
@@ -80,4 +82,10 @@ export function companyLocalDateLabel(
     month: "short",
     day: "numeric",
   }).format(at);
+}
+
+/** Today (YYYY-MM-DD) in company_settings.timezone, falling back to America/New_York. */
+export async function loadCompanyTodayYmd(supabase: SupabaseClient, at: Date = new Date()): Promise<string> {
+  const { data } = await supabase.from("company_settings").select("timezone").eq("id", true).maybeSingle();
+  return companyLocalDate((data?.timezone as string | null) || DEFAULT_COMPANY_TZ, at);
 }

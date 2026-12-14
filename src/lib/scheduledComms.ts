@@ -246,7 +246,11 @@ function hasIds(ids: string[] | null | undefined): boolean {
 }
 
 /** Same gates as the scheduler, except the exact-day check (the list shows a window). */
-export function templateMatchesEvent(template: ScheduleTemplate, event: ScheduleEventFacts): boolean {
+export function templateMatchesEvent(
+  template: ScheduleTemplate,
+  event: ScheduleEventFacts,
+  opts?: { todayYmd?: string },
+): boolean {
   if (hasIds(template.schedStatusIds) && (!event.statusId || !template.schedStatusIds.includes(event.statusId))) {
     return false;
   }
@@ -276,6 +280,18 @@ export function templateMatchesEvent(template: ScheduleTemplate, event: Schedule
   }
   if (template.schedEmployeeMode === "excluded") {
     if (event.djEmployeeIds.some((id) => template.schedEmployeeIds.includes(id))) return false;
+  }
+  if (template.schedPayments !== "any") {
+    // Mirror run_scheduled_emails: payment-status templates skip past events.
+    const today =
+      opts?.todayYmd ??
+      new Intl.DateTimeFormat("en-CA", {
+        timeZone: "America/New_York",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(new Date());
+    if (event.eventDate && event.eventDate.slice(0, 10) < today.slice(0, 10)) return false;
   }
   if (template.schedPayments === "none" && event.paymentsSum !== 0) return false;
   if (template.schedPayments === "partial" && !(event.paymentsSum > 0 && event.paymentsSum < event.schedulerTotal)) {
@@ -558,7 +574,7 @@ export function buildScheduledComms(input: {
   const seen = new Set<string>();
 
   for (const template of input.templates) {
-    if (!templateMatchesEvent(template, input.event)) continue;
+    if (!templateMatchesEvent(template, input.event, { todayYmd: today })) continue;
     const targetDate = targetDateFor(template, input.event);
     if (!targetDate || targetDate < earliest) continue;
     const run = input.runs.find((r) => r.templateId === template.id && r.targetDate === targetDate);

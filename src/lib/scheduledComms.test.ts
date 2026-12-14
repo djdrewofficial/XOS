@@ -196,12 +196,46 @@ describe("template match gates", () => {
   });
 
   it("compares payments with the scheduler's total, including a zero-dollar paid-in-full", () => {
-    assert.equal(templateMatchesEvent(template({ schedPayments: "none" }), facts({ paymentsSum: 10 })), false);
-    assert.equal(templateMatchesEvent(template({ schedPayments: "partial" }), facts({ paymentsSum: 10, schedulerTotal: 100 })), true);
-    assert.equal(templateMatchesEvent(template({ schedPayments: "partial" }), facts({ paymentsSum: 0, schedulerTotal: 100 })), false);
-    assert.equal(templateMatchesEvent(template({ schedPayments: "paid_full" }), facts({ paymentsSum: 100, schedulerTotal: 100 })), true);
-    assert.equal(templateMatchesEvent(template({ schedPayments: "paid_full" }), facts({ paymentsSum: 0, schedulerTotal: 0 })), true);
-    assert.equal(templateMatchesEvent(template({ schedPayments: "paid_full" }), facts({ paymentsSum: 40, schedulerTotal: 100 })), false);
+    // Pin today so fixture eventDate 2026-12-05 stays upcoming for payment filters.
+    const today = { todayYmd: "2026-11-04" };
+    assert.equal(templateMatchesEvent(template({ schedPayments: "none" }), facts({ paymentsSum: 10 }), today), false);
+    assert.equal(
+      templateMatchesEvent(template({ schedPayments: "partial" }), facts({ paymentsSum: 10, schedulerTotal: 100 }), today),
+      true,
+    );
+    assert.equal(
+      templateMatchesEvent(template({ schedPayments: "partial" }), facts({ paymentsSum: 0, schedulerTotal: 100 }), today),
+      false,
+    );
+    assert.equal(
+      templateMatchesEvent(template({ schedPayments: "paid_full" }), facts({ paymentsSum: 100, schedulerTotal: 100 }), today),
+      true,
+    );
+    assert.equal(
+      templateMatchesEvent(template({ schedPayments: "paid_full" }), facts({ paymentsSum: 0, schedulerTotal: 0 }), today),
+      true,
+    );
+    assert.equal(
+      templateMatchesEvent(template({ schedPayments: "paid_full" }), facts({ paymentsSum: 40, schedulerTotal: 100 }), today),
+      false,
+    );
+    // Past event_date: payment-status templates do not match (balance-due nag stop).
+    assert.equal(
+      templateMatchesEvent(
+        template({ schedPayments: "partial" }),
+        facts({ eventDate: "2026-01-01", paymentsSum: 10, schedulerTotal: 100 }),
+        { todayYmd: "2026-12-14" },
+      ),
+      false,
+    );
+    assert.equal(
+      templateMatchesEvent(
+        template({ schedPayments: "any" }),
+        facts({ eventDate: "2026-01-01" }),
+        { todayYmd: "2026-12-14" },
+      ),
+      true,
+    );
   });
 });
 

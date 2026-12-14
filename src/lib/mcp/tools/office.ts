@@ -113,7 +113,7 @@ async function dueScheduledMessages(admin: SupabaseClient, eventId: string) {
   const messages = [];
   for (const raw of templates ?? []) {
     const template = mapTemplate(raw as TemplateRow);
-    if (!template || !templateMatchesEvent(template, facts)) continue;
+    if (!template || !templateMatchesEvent(template, facts, { todayYmd: today })) continue;
     const target = targetDateFor(template, facts);
     if (target !== today) continue;
     if (template.isSms) {

@@ -38,8 +38,18 @@ export function evaluateSteps(args: {
       source = null;
     }
 
-    const overdue = !done && isStepOverdue(step, args.event, args.todayYmd, args.stageStartedOn);
-    return { step, done, source, statusText, overdue };
+    // Past events: online pay is closed, so never offer a copy-pay-link
+    // action. Money auto-checks stay visible when the couple still owes —
+    // the office needs to see that. If they owe nothing, evaluate normally.
+    const until = daysUntilEvent(args.event.event_date, args.todayYmd);
+    const past = until != null && until < 0;
+    const outStep =
+      past && step.builtin_action === "copy_pay_link"
+        ? { ...step, builtin_action: null }
+        : step;
+
+    const overdue = !done && isStepOverdue(outStep, args.event, args.todayYmd, args.stageStartedOn);
+    return { step: outStep, done, source, statusText, overdue };
   });
 }
 
