@@ -13,6 +13,7 @@ import { processSmsOutbox } from "@/lib/highlevel";
 import { syncSubjectLoginPhone } from "@/lib/loginPhoneAdmin";
 import { appJoinCodeEmailParts, joinLinkTagValues } from "@/lib/eventAccessServer";
 import { placeAppJoinCode, placeJoinLinkTags } from "@/lib/eventAccess";
+import { XPRESS_ANDROID_PLAY_STORE_URL, XPRESS_IOS_APP_STORE_URL } from "@/lib/clientAppStores";
 
 export type AccountType = "staff" | "client" | "event_guest";
 
@@ -234,16 +235,11 @@ export async function sendAccountInvite(args: {
     const link = await recoveryActionLink(admin, email, setPasswordUrlFor(args.type));
     const greeting = args.name ? `Hi ${args.name},` : "Hello,";
 
-    // clients get app-download links alongside their login
-    let appLinks: AppLinks | null = null;
-    if (args.type === "client") {
-      const { data: js } = await admin
-        .from("journey_settings")
-        .select("vibo_ios_url, vibo_android_url, vibo_web_url")
-        .eq("id", true)
-        .maybeSingle();
-      if (js) appLinks = { ios: js.vibo_ios_url, android: js.vibo_android_url, web: js.vibo_web_url };
-    }
+    // clients get Xpress app-download links alongside their login (not Vibo)
+    const appLinks: AppLinks | null =
+      args.type === "client"
+        ? { ios: XPRESS_IOS_APP_STORE_URL, android: XPRESS_ANDROID_PLAY_STORE_URL, web: null }
+        : null;
 
     const contentHtml = inviteHtml(greeting, link, args.type, appLinks) + (args.appendHtml ?? "");
     const mail = await sendBrandedEmail({
