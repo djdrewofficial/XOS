@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { loadPayInfo, payTokenFinancialsHidden } from "@/lib/payInfo";
+import { loadPayInfo, payTokenEventPast, payTokenFinancialsHidden } from "@/lib/payInfo";
 import { payVerifyRequired, isPayVerified, PAY_SESSION_COOKIE } from "@/lib/payVerify";
 import WelcomePayment from "@/components/WelcomePayment";
 import PayGate from "@/components/PayGate";
@@ -51,6 +51,17 @@ export default async function WelcomePage({ params }: { params: Promise<{ token:
             Start planning in Vibo →
           </a>
         </div>
+      </Shell>
+    );
+  }
+
+  if (!info && (await payTokenEventPast(supabase, token))) {
+    return (
+      <Shell>
+        <p className="text-center text-sm text-zinc-600 dark:text-zinc-400">
+          Your event date has passed, so online payment is closed. Please reach out to us about any remaining
+          balance.
+        </p>
       </Shell>
     );
   }

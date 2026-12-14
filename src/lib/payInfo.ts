@@ -1,7 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { splitSchedule } from "@/lib/scheduleLock";
 import { eventTotal, type XEvent } from "@/lib/types";
-import { companyLocalDate, DEFAULT_COMPANY_TZ } from "@/lib/companyTimezone";
+import { companyLocalDate, DEFAULT_COMPANY_TZ, loadCompanyTodayYmd } from "@/lib/companyTimezone";
 import { loadPayerModelFlag } from "@/lib/payer/loadContext";
 import { loadEventPayerMoney } from "@/lib/payer/eventMoneyServer";
 import { clientMayPayOnline, eventDateIsPast } from "@/lib/payer/visibility";
@@ -64,7 +64,16 @@ export async function payTokenFinancialsHidden(supabase: SupabaseClient, token: 
   return data === true;
 }
 
-/** Null for an unknown token AND for a venue-paid event — so the pay/welcome pages
+/** Event behind this pay token is dated before today (company timezone), so
+    loadPayInfo refused it — pages say online pay is closed, not "invalid link". */
+export async function payTokenEventPast(supabase: SupabaseClient, token: string): Promise<boolean> {
+  const { data: event } = await supabase.from("events").select("event_date").eq("pay_token", token).maybeSingle();
+  const eventDate = (event?.event_date as string | null) ?? null;
+  if (!eventDate) return false;
+  return eventDateIsPast(eventDate, await loadCompanyTodayYmd(supabase));
+}
+
+/** Null for an unknown token, a past event date, AND for a venue-paid event — so the pay/welcome pages
     and every pay API (PayPal create/capture, Zelle claim) refuse those events.
     With payer_model_enabled a venue-paid event stays open while the couple owes
     their own lines, and every number is the couple's side only. */

@@ -5,7 +5,8 @@ import { splitSchedule } from "@/lib/scheduleLock";
 import { sanitizeEmailHtml } from "@/lib/sanitizeEmailHtml";
 import { loadPayerModelFlag } from "@/lib/payer/loadContext";
 import { loadEventPayerMoney } from "@/lib/payer/eventMoneyServer";
-import { coupleVisibleLines, shouldHideAllFinancials } from "@/lib/payer/visibility";
+import { coupleVisibleLines, eventDateIsPast, shouldHideAllFinancials } from "@/lib/payer/visibility";
+import { loadCompanyTodayYmd } from "@/lib/companyTimezone";
 import type { Payer } from "@/lib/payer/types";
 
 /* Client-facing "My Event" data for the planner: package + add-ons + financials
@@ -66,13 +67,16 @@ export async function loadEventAccount(admin: SupabaseClient, eventId: string, r
   if (!ev) return null;
 
   // one rule everywhere: per-event flag → venue-paid package / Booked EV status / type
-  const [{ data: hiddenFlag }, payerModelEnabled] = await Promise.all([
+  const [{ data: hiddenFlag }, payerModelEnabled, todayYmd] = await Promise.all([
     admin.rpc("event_financials_hidden", { p_event_id: eventId }),
     loadPayerModelFlag(admin),
+    loadCompanyTodayYmd(admin),
   ]);
   const hidden = hiddenFlag === true;
+  // Past events never offer online pay (same gate as loadPayInfo); balances still show.
+  const payClosed = eventDateIsPast((ev.event_date as string | null) ?? null, todayYmd);
   if (payerModelEnabled) {
-    const byPayer = await loadEventAccountByPayer(admin, ev as Record<string, unknown>, role, hidden);
+    const byPayer = await loadEventAccountByPayer(admin, ev as Record<string, unknown>, role, hidden, payClosed);
     if (byPayer) return byPayer;
   }
   // Staff always see; hosts never see money on a venue-paid event.
@@ -171,7 +175,7 @@ export async function loadEventAccount(admin: SupabaseClient, eventId: string, r
   }));
 
   return {
-    financialsVisible, payToken: financialsVisible ? ((ev.pay_token as string) ?? null) : null, feePct, paypalEnabled, zelle,
+    financialsVisible, payToken: financialsVisible && !payClosed ? ((ev.pay_token as string) ?? null) : null, feePct, paypalEnabled, zelle,
     packageName, packageDescription, includedHours, packagePrice, addons, travelFee, overtimeFee,
     discounts, total, paid, balance, billingTerms: financialsVisible ? ev.billing_terms ?? null : null, payments, schedule,
   };
@@ -184,6 +188,7 @@ async function loadEventAccountByPayer(
   ev: Record<string, unknown>,
   role: PlannerRole,
   legacyHidden: boolean,
+  payClosed: boolean,
 ): Promise<EventAccount | null> {
   const eventId = ev.id as string;
   const [money, pkgRes, venueRes, schedRes] = await Promise.all([
@@ -273,7 +278,7 @@ async function loadEventAccountByPayer(
 
   return {
     financialsVisible: true,
-    payToken: (ev.pay_token as string) ?? null,
+    payToken: payClosed ? null : ((ev.pay_token as string) ?? null),
     feePct,
     paypalEnabled,
     zelle,

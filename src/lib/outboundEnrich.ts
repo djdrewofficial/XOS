@@ -1,6 +1,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createHash } from "node:crypto";
 import { docTypeClientLabel } from "./documentBlocks";
+import { loadCompanyTodayYmd } from "./companyTimezone";
+import { eventDateIsPast } from "./payer/visibility";
 import { finalizeOutbound, type OutboundFile, type PlannedAttachment } from "./outboundPlan";
 
 export type EnrichMessage = {
@@ -102,17 +104,7 @@ export async function enrichOutbound(
     .maybeSingle();
   const payToken = (ev?.pay_token as string | null) ?? null;
   const eventDate = (ev?.event_date as string | null) ?? null;
-  let payLinkAllowed = true;
-  if (eventDate) {
-    const { data: companyTz } = await supabase.from("company_settings").select("timezone").eq("id", true).maybeSingle();
-    const todayYmd = new Intl.DateTimeFormat("en-CA", {
-      timeZone: (companyTz?.timezone as string | null) || "America/New_York",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    }).format(new Date());
-    payLinkAllowed = eventDate.slice(0, 10) >= todayYmd;
-  }
+  const payLinkAllowed = !eventDate || !eventDateIsPast(eventDate, await loadCompanyTodayYmd(supabase));
   const { data: js } = await supabase.from("journey_settings").select("proposal_flow_enabled, proposal_doc_template_id").eq("id", true).maybeSingle();
   const proposalFlow = js?.proposal_flow_enabled === true;
   let typeProposalTpl: string | null = null;

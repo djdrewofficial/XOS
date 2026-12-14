@@ -60,7 +60,9 @@ describe("Copy payment link wiring", () => {
     assert.match(page, /import CopyPaymentLink from "@\/components\/CopyPaymentLink"/);
     assert.match(page, /import \{ buildPayUrl \} from "@\/lib\/payLink"/);
     assert.match(page, /!financialsHidden &&/);
-    assert.match(page, /<CopyPaymentLink url=\{buildPayUrl\(event\.pay_token\)\} \/>/);
+    assert.match(page, /<CopyPaymentLink url=\{buildPayUrl\(event\.pay_token\)\} closed=\{payLinkClosed\} \/>/);
+    // Past events: the client pay page is closed, so staff get no link to send.
+    assert.match(page, /const payLinkClosed = eventDateIsPast\(event\.event_date, workflowToday\);/);
     assert.match(page, /BookingHelperBar/);
     // Field staff use a separate money-free page — no payment link there.
     const field = readFileSync(join(root, "src/app/(app)/events/[id]/FieldStaffEventPage.tsx"), "utf8");
