@@ -71,3 +71,31 @@ describe("trusted device proof wiring", () => {
     assert.match(verify, /skipTouch/);
   });
 });
+
+describe("trusted device proof never outlives its DB verify", () => {
+  it("a cached proof is not re-minted with a later expiry", async () => {
+    const { verifyTrustedDeviceCookie } = await import("./trustedDeviceVerify.ts");
+    const { formatTrustedDeviceCookie, trustedDeviceSecretFromBytes } = await import("./trustedDevice.ts");
+    const cookie = formatTrustedDeviceCookie(deviceId, trustedDeviceSecretFromBytes(new Uint8Array(32).fill(7)));
+    const now = Math.floor(Date.now() / 1000);
+
+    // Near expiry: still trusted, but no fresh proof — the next request must hit the DB.
+    const nearExpiry = { ...makeTrustedDeviceProof(userId, deviceId, now, now), exp: now + 5 };
+    const r1 = await verifyTrustedDeviceCookie(cookie, userId, pepper, {
+      proofCookie: await signTrustedDeviceProof(nearExpiry, pepper),
+    });
+    assert.equal(r1.trusted, true);
+    assert.equal(r1.proofValue, undefined);
+
+    // Touch due: the re-signed proof keeps the original expiry.
+    const touchDue = makeTrustedDeviceProof(userId, deviceId, now - TRUSTED_DEVICE_TOUCH_INTERVAL_SEC, now - 30);
+    const r2 = await verifyTrustedDeviceCookie(cookie, userId, pepper, {
+      proofCookie: await signTrustedDeviceProof(touchDue, pepper),
+    });
+    assert.equal(r2.trusted, true);
+    assert.ok(r2.proofValue);
+    const reissued = await readTrustedDeviceProof(r2.proofValue, pepper, userId, deviceId);
+    assert.equal(reissued?.exp, touchDue.exp);
+    assert.ok((r2.proofMaxAge ?? 0) <= TRUSTED_DEVICE_PROOF_TTL_SEC - 30);
+  });
+});

@@ -15,7 +15,6 @@ import {
   timingSafeEqualHex,
 } from "@/lib/trustedDevice";
 import {
-  TRUSTED_DEVICE_PROOF_TTL_SEC,
   TRUSTED_DEVICE_TOUCH_INTERVAL_SEC,
   makeTrustedDeviceProof,
   readTrustedDeviceProof,
@@ -135,20 +134,21 @@ async function finishWithProof(
           () => undefined,
         );
     }
-    nextProof = makeTrustedDeviceProof(proof.uid, proof.did, nowSec, nowSec);
-  } else if (!fromCache || proof.exp - nowSec < TRUSTED_DEVICE_PROOF_TTL_SEC / 3) {
-    // Mint/refresh the short proof so the next burst of prefetches stays cached.
-    nextProof = makeTrustedDeviceProof(proof.uid, proof.did, proof.touchAt, nowSec);
-  } else {
+    // A cached proof keeps its original expiry: only a DB verify may extend it,
+    // otherwise an active tab would never re-check revoked_at / expires_at.
+    nextProof = fromCache ? { ...proof, touchAt: nowSec } : makeTrustedDeviceProof(proof.uid, proof.did, nowSec, nowSec);
+  } else if (fromCache) {
     return { trusted: true };
   }
 
+  const maxAge = nextProof.exp - nowSec;
+  if (maxAge <= 0) return { trusted: true };
   try {
     const proofValue = await signTrustedDeviceProof(nextProof, pepper);
     return {
       trusted: true,
       proofValue,
-      proofMaxAge: TRUSTED_DEVICE_PROOF_TTL_SEC,
+      proofMaxAge: maxAge,
     };
   } catch {
     return { trusted: true };
