@@ -5,7 +5,7 @@ import ViboDownload from "@/components/ViboDownload";
 import ViboInvite from "@/components/ViboInvite";
 import RawEmbed from "@/components/RawEmbed";
 import { loadEventJourney } from "@/lib/eventJourney";
-import { detectClientStoreDevice } from "@/lib/clientAppStores";
+import { detectClientStoreDeviceFromHeaders } from "@/lib/clientAppStores";
 import { safeAbsoluteHttpUrl } from "@/lib/safeRedirect";
 
 /* PUBLIC Vibo planning page — the post-payment "let's start planning" screen.
@@ -74,7 +74,7 @@ export default async function ViboPage({ params }: { params: Promise<{ token: st
   const embed = vimeoEmbed(s.vibo_video_url ?? null);
   const showMeeting = journey.step_book_meeting && !!journey.calendar_embed;
   const heading = journey.final_page_heading || "Let's start planning";
-  const device = detectClientStoreDevice(hdrs.get("user-agent"));
+  const device = detectClientStoreDeviceFromHeaders(hdrs);
 
   return (
     <Shell wide={showMeeting}>

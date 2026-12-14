@@ -1274,7 +1274,6 @@ export async function describeJoinLink(token: string): Promise<
       pageUrl: string;
       schemeUrl: string;
       code: string | null;
-      storeUrl: string | null;
       /** True when the event is in Demo Mode (sample planner data). */
       demoMode: boolean;
     }
@@ -1316,7 +1315,6 @@ export async function describeJoinLink(token: string): Promise<
       pageUrl: joinLinkUrl(siteOrigin(), normalized),
       schemeUrl: appJoinScheme(normalized),
       code,
-      storeUrl: await appUrl(admin),
       demoMode: Boolean(evFlags?.demo_mode),
     };
   } catch {

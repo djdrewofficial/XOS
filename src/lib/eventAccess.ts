@@ -109,21 +109,6 @@ export function safeAppUrl(raw: string | null | undefined): string | null {
   }
 }
 
-/** Prefer a dedicated env URL, then ios / android / web fallbacks.
-    Couple-facing store CTAs should use clientAppStores instead of journey_settings. */
-export function pickAppUrl(
-  envUrl: string | null | undefined,
-  settings?: { ios?: string | null; android?: string | null; web?: string | null } | null,
-): string | null {
-  return (
-    safeAppUrl(envUrl) ||
-    safeAppUrl(settings?.ios) ||
-    safeAppUrl(settings?.android) ||
-    safeAppUrl(settings?.web) ||
-    null
-  );
-}
-
 export function resolveJoinCodeKey(env: {
   EVENT_JOIN_CODE_KEY?: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;

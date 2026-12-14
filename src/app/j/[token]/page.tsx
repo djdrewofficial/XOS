@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { DM_Serif_Display, Montserrat } from "next/font/google";
 import { describeJoinLink } from "@/lib/eventAccessServer";
-import { storeCtaForUserAgent } from "@/lib/clientAppStores";
+import { detectClientStoreDeviceFromHeaders, storeCtaForDevice } from "@/lib/clientAppStores";
 import { DemoModeBanner } from "@/components/DemoModeBanner";
 import CopyLinkButton from "./CopyLinkButton";
 
@@ -69,7 +69,7 @@ function Shell({ children }: { children: React.ReactNode }) {
 export default async function JoinLinkPage({ params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
   const [link, hdrs] = await Promise.all([describeJoinLink(token), headers()]);
-  const storeCta = storeCtaForUserAgent(hdrs.get("user-agent"));
+  const storeCta = storeCtaForDevice(detectClientStoreDeviceFromHeaders(hdrs));
 
   if (!link.ok) {
     return (
@@ -148,9 +148,32 @@ export default async function JoinLinkPage({ params }: { params: Promise<{ token
           {storeCta.label}
         </a>
       ) : (
-        <p style={{ margin: "12px 0 0", textAlign: "center", fontSize: 14, lineHeight: "22px", color: "#5a4f6e" }}>
-          {storeCta.message}. You can keep using this page and the web portal.
-        </p>
+        <>
+          <p style={{ margin: "12px 0 0", textAlign: "center", fontSize: 14, lineHeight: "22px", color: "#5a4f6e" }}>
+            {storeCta.message}. You can keep using this page and the web portal.
+          </p>
+          <a
+            className="join-outline"
+            href="/portal"
+            rel="noreferrer"
+            style={{
+              display: "block",
+              marginTop: 8,
+              padding: "12px 18px",
+              background: "#ffffff",
+              border: "1.5px solid #4b328e",
+              borderRadius: 8,
+              color: "#4b328e",
+              fontSize: 15,
+              lineHeight: "22px",
+              fontWeight: 700,
+              textAlign: "center",
+              textDecoration: "none",
+            }}
+          >
+            Plan on the web
+          </a>
+        </>
       )}
 
       {link.code && (

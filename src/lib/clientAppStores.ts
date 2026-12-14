@@ -24,12 +24,26 @@ export type ClientStoreCta =
   | { kind: "link"; url: string; label: string }
   | { kind: "coming_soon"; message: string };
 
-/** Detect device class from a User-Agent string (server or client). */
-export function detectClientStoreDevice(userAgent: string | null | undefined): ClientStoreDevice {
+/** Detect device class from a User-Agent string, with the optional
+    Sec-CH-UA-Platform hint as a fallback. iPadOS in desktop mode reports a Mac
+    UA and lands on "desktop", which also gets the App Store link. Android Chrome
+    in "desktop site" mode sends a Linux UA but still sends platform "Android". */
+export function detectClientStoreDevice(
+  userAgent: string | null | undefined,
+  platformHint?: string | null,
+): ClientStoreDevice {
   const ua = userAgent ?? "";
   if (/iphone|ipad|ipod/i.test(ua)) return "ios";
-  if (/android/i.test(ua)) return "android";
+  if (/android|harmonyos/i.test(ua)) return "android";
+  const platform = (platformHint ?? "").replace(/"/g, "").trim().toLowerCase();
+  if (platform === "ios") return "ios";
+  if (platform === "android") return "android";
   return "desktop";
+}
+
+/** Read the device class from request headers (UA + Sec-CH-UA-Platform). */
+export function detectClientStoreDeviceFromHeaders(hdrs: { get(name: string): string | null }): ClientStoreDevice {
+  return detectClientStoreDevice(hdrs.get("user-agent"), hdrs.get("sec-ch-ua-platform"));
 }
 
 function trimmedPlayUrl(playUrl: string | null | undefined): string | null {
@@ -57,8 +71,9 @@ export function storeCtaForDevice(
 export function storeCtaForUserAgent(
   userAgent: string | null | undefined,
   playUrl: string | null | undefined = XPRESS_ANDROID_PLAY_STORE_URL,
+  platformHint?: string | null,
 ): ClientStoreCta {
-  return storeCtaForDevice(detectClientStoreDevice(userAgent), playUrl);
+  return storeCtaForDevice(detectClientStoreDevice(userAgent, platformHint), playUrl);
 }
 
 /** Default store URL for emails/SMS (device unknown): iPhone App Store only. */
