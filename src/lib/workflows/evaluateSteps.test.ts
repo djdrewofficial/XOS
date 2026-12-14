@@ -70,7 +70,55 @@ describe("evaluateSteps", () => {
     assert.equal(evaluated.find((e) => e.step.id === "a")?.overdue, true);
   });
 
-  it("closes pay-link / money steps after the event date", () => {
+  it("past events keep unpaid money steps open and suppress copy_pay_link only", () => {
+    const steps = [
+      step({
+        id: "pay",
+        name: "Copy pay link",
+        completion: "manual",
+        auto_check: null,
+        builtin_action: "copy_pay_link",
+        position: 0,
+      }),
+      step({
+        id: "bal",
+        name: "Balance",
+        auto_check: "client_owes_zero",
+        builtin_action: "copy_pay_link",
+        position: 1,
+      }),
+      step({
+        id: "dep",
+        name: "Deposit",
+        auto_check: "deposit_paid",
+        position: 2,
+      }),
+    ];
+    const evaluated = evaluateSteps({
+      steps,
+      event: {
+        ...event,
+        event_date: "2026-12-01",
+        balance_due: 500,
+        deposit_value: 450,
+        payments_approved_total: 0,
+      },
+      statuses: [],
+      todayYmd: "2026-12-14",
+    });
+    const pay = evaluated.find((e) => e.step.id === "pay");
+    const bal = evaluated.find((e) => e.step.id === "bal");
+    const dep = evaluated.find((e) => e.step.id === "dep");
+    assert.equal(pay?.done, false);
+    assert.equal(pay?.step.builtin_action, null);
+    assert.equal(bal?.done, false);
+    assert.match(bal?.statusText ?? "", /Client owes \$500/);
+    assert.equal(bal?.step.builtin_action, null);
+    assert.equal(dep?.done, false);
+    assert.match(dep?.statusText ?? "", /Need \$450/);
+  });
+
+  it("past events with zero balance evaluate money steps normally (still no pay-link action)", () => {
     const steps = [
       step({
         id: "pay",
@@ -90,14 +138,17 @@ describe("evaluateSteps", () => {
     ];
     const evaluated = evaluateSteps({
       steps,
-      event: { ...event, event_date: "2026-12-01", balance_due: 500 },
+      event: { ...event, event_date: "2026-12-01", balance_due: 0 },
       statuses: [],
       todayYmd: "2026-12-14",
     });
-    assert.equal(evaluated.find((e) => e.step.id === "pay")?.done, true);
-    assert.equal(evaluated.find((e) => e.step.id === "pay")?.statusText, "Event date passed");
-    assert.equal(evaluated.find((e) => e.step.id === "bal")?.done, true);
-    assert.equal(evaluated.find((e) => e.step.id === "bal")?.overdue, false);
+    const pay = evaluated.find((e) => e.step.id === "pay");
+    const bal = evaluated.find((e) => e.step.id === "bal");
+    assert.equal(pay?.done, false);
+    assert.equal(pay?.step.builtin_action, null);
+    assert.equal(bal?.done, true);
+    assert.equal(bal?.statusText, "Balance at $0");
+    assert.equal(bal?.step.builtin_action, null);
   });
 });
 

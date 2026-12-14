@@ -26,6 +26,7 @@ const EV_PAST = "e0000000-0000-4000-8000-000000000023";
 const EV_TODAY = "e0000000-0000-4000-8000-000000000024";
 const EV_DISCOUNTED = "e0000000-0000-4000-8000-000000000025";
 const EV_NO_PARTNER = "e0000000-0000-4000-8000-000000000026";
+const EV_PAYLINK = "e0000000-0000-4000-8000-000000000027";
 const VENUE_NO_PARTNER = "ed69948b-54d6-4371-a36a-f20e5f496a0b";
 
 type Row = Record<string, unknown>;
@@ -282,16 +283,81 @@ describe("00268 payment auto-tag + past-event reminders", { timeout: 240_000 }, 
     await db.exec(`update company_settings set payer_model_enabled = true where id = true`);
   });
 
-  it("run_payment_reminders skips past event_date", async () => {
+  it("run_payment_reminders keeps <pay_link> URL in SMS (substitute before render_merge_tags)", async () => {
+    const smsTpl = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
+    const ruleLabel = "Pay-link SMS render test";
+    // Isolate: deactivate every other reminder rule so only this probe fires.
     await db.exec(`
+      update payment_reminder_rules set is_active = false where label <> '${ruleLabel}';
+
+      insert into email_templates (id, name, group_name, subject, body_html, is_active, is_sms)
+      values ('${smsTpl}', 'Pay link SMS probe', 'Payment Reminders', 'SMS',
+              'pay here: <pay_link>', true, true)
+      on conflict (id) do update set body_html = excluded.body_html, is_active = true, is_sms = true;
+
+      insert into events (id, name, client_id, event_date, venue_id, package_id, travel_fee, overtime_fee,
+                          discount1_amount, discount2_amount, pay_token)
+      values ('${EV_PAYLINK}', 'Pay-link probe', '${clientId}', public.xos_company_today() + 14, '${VENUE}', '${STD_PKG}',
+              0, 0, 0, 0, gen_random_uuid())
+      on conflict (id) do update set event_date = excluded.event_date, client_id = excluded.client_id;
+
+      delete from payment_reminder_sends where rule_id in (
+        select id from payment_reminder_rules where label = '${ruleLabel}');
+      delete from scheduled_payments where event_id = '${EV_PAYLINK}';
+      delete from sms_log where event_id = '${EV_PAYLINK}';
+
+      insert into scheduled_payments (event_id, seq, amount, due_date, label, payer)
+      values ('${EV_PAYLINK}', 1, 250, (public.xos_company_today()), 'Balance', 'client');
+
+      insert into payment_reminder_rules (label, offset_days, is_active, send_email, send_sms, sms_template_id)
+      select '${ruleLabel}', 0, true, false, true, '${smsTpl}'::uuid
+      where not exists (select 1 from payment_reminder_rules where label = '${ruleLabel}');
+      update payment_reminder_rules
+        set offset_days = 0, is_active = true, send_email = false, send_sms = true,
+            sms_template_id = '${smsTpl}'::uuid
+      where label = '${ruleLabel}';
+    `);
+    const payToken = (await one(db, `select pay_token::text as t from events where id = $1`, [EV_PAYLINK]))?.t as string;
+    await asServiceRole(db, async () => {
+      await db.query(`select public.run_payment_reminders()`);
+    });
+    const sms = await one(
+      db,
+      `select body from sms_log where event_id = $1 order by created_at desc limit 1`,
+      [EV_PAYLINK],
+    );
+    assert.ok(sms?.body, "expected an SMS row");
+    assert.match(String(sms?.body), /pay here: https:\/\/xos\.xpressdjs\.com\/pay\//);
+    assert.ok(String(sms?.body).includes(payToken), `SMS should include pay_token ${payToken}; body=${sms?.body}`);
+    assert.doesNotMatch(String(sms?.body), /<pay_link>/);
+    // Seeded rules ship inactive; leave them that way for later tests.
+    await db.exec(`update payment_reminder_rules set is_active = false where label = '${ruleLabel}'`);
+  });
+
+  it("run_payment_reminders skips past event_date", async () => {
+    const ruleLabel = "Past-event test";
+    await db.exec(`
+      insert into events (id, name, client_id, event_date, venue_id, package_id, travel_fee, overtime_fee,
+                          discount1_amount, discount2_amount, pay_token)
+      values ('${EV_TODAY}', 'Today Client-paid', '${clientId}', public.xos_company_today(), '${VENUE}', '${STD_PKG}',
+              0, 0, 0, 0, gen_random_uuid())
+      on conflict (id) do update set event_date = excluded.event_date, client_id = excluded.client_id;
+
+      -- Isolate to this probe rule so claim counts stay deterministic.
+      update payment_reminder_rules set is_active = false where label <> '${ruleLabel}';
+
+      delete from payment_reminder_sends where scheduled_payment_id in (
+        select id from scheduled_payments where event_id in ('${EV_PAST}', '${EV_TODAY}'));
+      delete from scheduled_payments where event_id in ('${EV_PAST}', '${EV_TODAY}');
+
       insert into scheduled_payments (event_id, seq, amount, due_date, label, payer)
       values ('${EV_PAST}', 1, 500, (public.xos_company_today()), 'Balance', 'client'),
              ('${EV_TODAY}', 1, 500, (public.xos_company_today()), 'Balance', 'client');
       insert into payment_reminder_rules (label, offset_days, is_active, send_email, send_sms)
-      select 'Past-event test', 0, true, false, false
-      where not exists (select 1 from payment_reminder_rules where label = 'Past-event test');
+      select '${ruleLabel}', 0, true, false, false
+      where not exists (select 1 from payment_reminder_rules where label = '${ruleLabel}');
       update payment_reminder_rules set offset_days = 0, is_active = true, send_email = false, send_sms = false
-      where label = 'Past-event test';
+      where label = '${ruleLabel}';
     `);
     const before = await one(db, `select count(*)::int as n from payment_reminder_sends`);
     const result = await asServiceRole(db, async () => {
@@ -314,8 +380,9 @@ describe("00268 payment auto-tag + past-event reminders", { timeout: 240_000 }, 
       `select count(*)::int as n
        from payment_reminder_sends s
        join scheduled_payments sp on sp.id = s.scheduled_payment_id
-       where sp.event_id = $1`,
-      [EV_TODAY],
+       join payment_reminder_rules r on r.id = s.rule_id
+       where sp.event_id = $1 and r.label = $2`,
+      [EV_TODAY, ruleLabel],
     );
     assert.equal(todayClaims?.n, 1, "an event dated today is still payable and gets its reminder");
     assert.ok(typeof before?.n === "number" && typeof after?.n === "number");

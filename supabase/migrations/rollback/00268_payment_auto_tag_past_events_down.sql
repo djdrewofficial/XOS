@@ -7,7 +7,9 @@
 -- render_merge_tags and run_scheduled_emails were patched IN PLACE (prod is
 -- ahead of the repo copies), so the spliced text is removed rather than an old
 -- repo definition being restored. run_payment_reminders was replaced wholesale
--- from 00256 and is restored to that body verbatim.
+-- from 00256 and is restored to that body verbatim (byte-identical to 00256,
+-- including substitute-<pay_link>-AFTER-render_merge_tags). Do not "fix"
+-- pay_link order here — that would break the deep-equal rollback test.
 
 -- 1. Auto-tag trigger + helper.
 drop trigger if exists payments_set_venue_check_payer on public.payments;
