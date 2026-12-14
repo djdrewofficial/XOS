@@ -28,8 +28,10 @@ comment on column public.payments.payer_source is
   'rule = stored from line rules; auto = Check on a venue-charged event; override / backfill are never overwritten by triggers.';
 
 -- ---------------------------------------------------------------------------
--- 2. Venue-charged? Same rule the balance resolver uses (any venue line with
---    gross amount > 0). Security definer, no session gate — for triggers.
+-- 2. Venue-charged? Same rule as event_balances_by_payer / splitEventMoney:
+--    venue charges AFTER the discount split (discount comes off the client
+--    side first, the excess off the venue side) must be > 0. Security definer,
+--    no session gate — for triggers (event_balances_by_payer rejects field staff).
 -- ---------------------------------------------------------------------------
 create or replace function public.event_has_venue_charges(p_event_id uuid)
 returns boolean
@@ -41,7 +43,15 @@ as $$
 declare
   v_yes boolean;
 begin
-  select coalesce(sum(l.amount) filter (where l.payer = 'venue'), 0) > 0.009
+  select coalesce(sum(l.amount) filter (where l.payer = 'venue'), 0)
+           - case when bool_or(l.payer = 'venue')
+                  then greatest(
+                         (select abs(coalesce(ev.discount1_amount, 0) + coalesce(ev.discount2_amount, 0))
+                            from public.events ev where ev.id = p_event_id)
+                         - greatest(coalesce(sum(l.amount) filter (where l.payer = 'client'), 0), 0),
+                         0)
+                  else 0 end
+         > 0.009
     into v_yes
   from (
     select public.effective_line_payer(
@@ -78,8 +88,11 @@ revoke all on function public.event_has_venue_charges(uuid) from public, anon, a
 grant execute on function public.event_has_venue_charges(uuid) to service_role;
 
 -- ---------------------------------------------------------------------------
--- 3. BEFORE trigger: Check + venue-charged → payer=venue, source=auto.
---    Never overwrites override / backfill. Flag off → no-op.
+-- 3. BEFORE trigger: Check + venue-charged → payer=venue, source=auto, partner
+--    = the event venue's partner (null when the venue has none). An inferred
+--    venue tag (auto / rule) that stops applying — method corrected off Check,
+--    payment moved to another event — goes back to client. Untagged non-Check
+--    rows stay untagged. Never touches override / backfill. Flag off → no-op.
 -- ---------------------------------------------------------------------------
 create or replace function public.trg_payments_set_venue_check_payer()
 returns trigger
@@ -98,26 +111,26 @@ begin
     return new;
   end if;
 
-  if public.xos_payment_method_kind(new.method) is distinct from 'check' then
-    return new;
+  if new.event_id is not null
+     and public.xos_payment_method_kind(new.method) = 'check'
+     and public.event_has_venue_charges(new.event_id) then
+    select bp.id
+      into v_partner
+    from public.events e
+    join public.billing_partners bp
+      on bp.venue_id = e.venue_id and bp.is_active
+    where e.id = new.event_id
+    order by bp.created_at, bp.id
+    limit 1;
+
+    new.payer := 'venue';
+    new.billing_partner_id := v_partner;
+    new.payer_source := 'auto';
+  elsif new.payer = 'venue' and new.payer_source in ('auto', 'rule') then
+    new.payer := 'client';
+    new.billing_partner_id := null;
+    new.payer_source := 'rule';
   end if;
-
-  if new.event_id is null or not public.event_has_venue_charges(new.event_id) then
-    return new;
-  end if;
-
-  select bp.id
-    into v_partner
-  from public.events e
-  join public.billing_partners bp
-    on bp.venue_id = e.venue_id and bp.is_active
-  where e.id = new.event_id
-  order by bp.created_at, bp.id
-  limit 1;
-
-  new.payer := 'venue';
-  new.billing_partner_id := coalesce(new.billing_partner_id, v_partner);
-  new.payer_source := 'auto';
   return new;
 end;
 $$;
@@ -149,7 +162,23 @@ grant execute on function public.xos_company_today() to authenticated, service_r
 
 -- ---------------------------------------------------------------------------
 -- 5. Payment reminders: never queue for events whose event_date is past.
+--    Replaced wholesale from 00256 (+ one filter line), so stop if prod's body
+--    is neither 00256's nor this one (same preflight as 00256).
 -- ---------------------------------------------------------------------------
+do $$
+declare
+  v_md5 text;
+begin
+  select md5(regexp_replace(btrim(p.prosrc), '\s+', ' ', 'g')) into v_md5
+  from pg_proc p where p.oid = to_regprocedure('public.run_payment_reminders()');
+  if v_md5 is null then
+    raise exception '00268 preflight: run_payment_reminders() is missing';
+  end if;
+  if v_md5 not in ('d13a1d5b424a4a55a9d333c31d4cb47e', '4ff46baa30e0718fc873cfe7e8b87e71') then
+    raise exception '00268 preflight: run_payment_reminders() differs from 00256 (md5 %). Reconcile before applying.', v_md5;
+  end if;
+end $$;
+
 create or replace function public.run_payment_reminders()
 returns jsonb
 language plpgsql
@@ -258,8 +287,8 @@ declare
 begin
   d := pg_get_functiondef('public.run_scheduled_emails()'::regprocedure);
   if position('e.event_date is not null and e.event_date < v_today' in d) = 0 then
-    if position(anchor in d) = 0 then
-      raise exception 'run_scheduled_emails: sched_payments anchor not found — not patched';
+    if (length(d) - length(replace(d, anchor, ''))) / length(anchor) <> 1 then
+      raise exception 'run_scheduled_emails: sched_payments anchor not found exactly once — not patched';
     end if;
     execute replace(d, anchor, block);
   end if;
@@ -288,23 +317,21 @@ begin
   if position('e.event_date is not null and e.event_date < public.xos_company_today()' in d) > 0 then
     return;
   end if;
-  if position(anchor_field in d) > 0 then
+  if (length(d) - length(replace(d, anchor_field, ''))) / length(anchor_field) = 1 then
     execute replace(d, anchor_field, past_prefix || anchor_field);
     return;
   end if;
-  if position(anchor_plain in d) > 0 then
+  if position(anchor_field in d) = 0
+     and (length(d) - length(replace(d, anchor_plain, ''))) / length(anchor_plain) = 1 then
     execute replace(d, anchor_plain, past_prefix || anchor_plain);
     return;
   end if;
-  raise exception 'render_merge_tags: hide-financials anchor not found — not patched';
+  raise exception 'render_merge_tags: hide-financials anchor not found exactly once — not patched';
 end
 $mig$;
 
--- Rollback (manual, when applied):
---   drop trigger if exists payments_set_venue_check_payer on public.payments;
---   drop function if exists public.trg_payments_set_venue_check_payer();
---   drop function if exists public.event_has_venue_charges(uuid);
---   drop function if exists public.xos_company_today();
---   -- restore payments.payer_source check without 'auto';
---   -- restore run_payment_reminders / run_scheduled_emails / render_merge_tags
---      from 00256 / 00228 / prior definitions.
+-- Rollback: supabase/migrations/rollback/00268_payment_auto_tag_past_events_down.sql
+-- (revert the app deploy first — it writes payer_source = 'auto'). It un-splices
+-- render_merge_tags / run_scheduled_emails in place (prod is ahead of the repo
+-- copies), restores run_payment_reminders to 00256 verbatim, moves 'auto' rows
+-- to 'rule' before restoring the payer_source check, then drops the new objects.
