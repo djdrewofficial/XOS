@@ -135,6 +135,57 @@ describe("renderFeeTable options", () => {
     assert.doesNotMatch(html, /\$2,450/);
     assert.doesNotMatch(html, /Total Investment/);
   });
+
+  it("uses client_facing_name for the package when set", () => {
+    const html = renderFeeTable(
+      bundle({ financialsHidden: false, total: 2700, payments: [] }),
+      { showQty: false, showDescriptions: false },
+    );
+    assert.match(html, /The Xperience Package/);
+    assert.doesNotMatch(html, />The Xperience</);
+  });
+
+  it("falls back to package name when client_facing_name is empty", () => {
+    const html = renderFeeTable(
+      bundle({
+        financialsHidden: false,
+        total: 2700,
+        payments: [],
+        event: {
+          ...bundle({ financialsHidden: false, total: 2700, payments: [] }).event,
+          package: {
+            name: "Toscana Xpress Package (Before Dec 2026)",
+            client_facing_name: "",
+            default_price: 2450,
+            description: null,
+          },
+        },
+      }),
+      { showQty: false, showDescriptions: false },
+    );
+    assert.match(html, /Toscana Xpress Package \(Before Dec 2026\)/);
+  });
+
+  it("falls back to package name when client_facing_name is null", () => {
+    const html = renderFeeTable(
+      bundle({
+        financialsHidden: false,
+        total: 2700,
+        payments: [],
+        event: {
+          ...bundle({ financialsHidden: false, total: 2700, payments: [] }).event,
+          package: {
+            name: "Toscana Xpress Package (Before Dec 2026)",
+            client_facing_name: null,
+            default_price: 2450,
+            description: null,
+          },
+        },
+      }),
+      { showQty: false, showDescriptions: false },
+    );
+    assert.match(html, /Toscana Xpress Package \(Before Dec 2026\)/);
+  });
 });
 
 describe("renderPaymentsReceived notes option", () => {
