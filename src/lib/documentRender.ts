@@ -21,6 +21,7 @@ import {
   type ReceiptPayment,
 } from "@/lib/paymentReceiptMerge";
 import { unpaidScheduleRows as unpaidByDueDate, type SchedRow } from "@/lib/scheduleLock";
+import { resolveClientFacingName } from "@/lib/clientFacingName";
 import { money } from "@/lib/types";
 
 /* Server-side document generation: merges text blocks via render_merge_tags and
@@ -232,7 +233,7 @@ export function feeSummary(b: EventBundle): {
   const e = b.event;
   const pkgPrice = Number(e.package_price_override ?? e.package_price_locked ?? e.package?.default_price ?? 0);
   const packageLine = e.package
-    ? { name: e.package.client_facing_name || e.package.name, description: b.pinnedDescription, amount: pkgPrice }
+    ? { name: resolveClientFacingName(e.package.name, e.package.client_facing_name), description: b.pinnedDescription, amount: pkgPrice }
     : null;
   const addonLines = b.addons.map((a) => ({
     name: `${(a.addon?.client_facing_name as string | null) || a.addon?.name || "Add-On"}${a.quantity > 1 ? ` × ${a.quantity}` : ""}`,
@@ -282,7 +283,7 @@ export function renderFeeTable(b: EventBundle, options?: DocBlockOptions): strin
     const items: string[] = [];
     if (e.package)
       items.push(
-        `<tr><td><strong>${esc(e.package.client_facing_name || e.package.name)}</strong>${descHtml(
+        `<tr><td><strong>${esc(resolveClientFacingName(e.package.name, e.package.client_facing_name))}</strong>${descHtml(
           b.pinnedDescription,
           showDescriptions,
         )}</td></tr>`,
@@ -323,7 +324,7 @@ export function renderFeeTable(b: EventBundle, options?: DocBlockOptions): strin
 
     if (e.package) {
       const pkgPrice = Number(e.package_price_override ?? e.package_price_locked ?? e.package?.default_price ?? 0);
-      pushLine(e.package.client_facing_name || e.package.name, b.pinnedDescription, 1, pkgPrice, pkgPrice);
+      pushLine(resolveClientFacingName(e.package.name, e.package.client_facing_name), b.pinnedDescription, 1, pkgPrice, pkgPrice);
     }
     for (const a of b.addons) {
       const unit = Number(a.price_override ?? a.price_locked ?? a.addon?.default_price ?? 0);
@@ -354,7 +355,7 @@ export function renderFeeTable(b: EventBundle, options?: DocBlockOptions): strin
   const pkgPrice = Number(e.package_price_override ?? e.package_price_locked ?? e.package?.default_price ?? 0);
   if (e.package) {
     rows.push(
-      `<tr><td><strong>${esc(e.package.client_facing_name || e.package.name)}</strong>${descHtml(
+      `<tr><td><strong>${esc(resolveClientFacingName(e.package.name, e.package.client_facing_name))}</strong>${descHtml(
         b.pinnedDescription,
         showDescriptions,
       )}</td><td class="xdoc-amount">${money(pkgPrice)}</td></tr>`,
