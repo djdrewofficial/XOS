@@ -1,9 +1,11 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 import { createAdminClient } from "@/lib/supabase/admin";
 import ViboDownload from "@/components/ViboDownload";
 import ViboInvite from "@/components/ViboInvite";
 import RawEmbed from "@/components/RawEmbed";
 import { loadEventJourney } from "@/lib/eventJourney";
+import { detectClientStoreDeviceFromHeaders } from "@/lib/clientAppStores";
 import { safeAbsoluteHttpUrl } from "@/lib/safeRedirect";
 
 /* PUBLIC Vibo planning page — the post-payment "let's start planning" screen.
@@ -42,13 +44,14 @@ function vimeoEmbed(url: string | null): string | null {
 export default async function ViboPage({ params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
   const supabase = createAdminClient();
-  const [{ data: event }, { data: js }] = await Promise.all([
+  const [{ data: event }, { data: js }, hdrs] = await Promise.all([
     supabase.from("events").select("name, custom_fields, journey_type_id, client:clients(first_name)").eq("pay_token", token).maybeSingle(),
     supabase
       .from("journey_settings")
-      .select("vibo_intro, vibo_video_url, vibo_ios_url, vibo_android_url, vibo_web_url")
+      .select("vibo_intro, vibo_video_url")
       .eq("id", true)
       .maybeSingle(),
+    headers(),
   ]);
 
   if (!event) {
@@ -67,13 +70,11 @@ export default async function ViboPage({ params }: { params: Promise<{ token: st
   const s = (js ?? {}) as {
     vibo_intro?: string;
     vibo_video_url?: string | null;
-    vibo_ios_url?: string | null;
-    vibo_android_url?: string | null;
-    vibo_web_url?: string | null;
   };
   const embed = vimeoEmbed(s.vibo_video_url ?? null);
   const showMeeting = journey.step_book_meeting && !!journey.calendar_embed;
   const heading = journey.final_page_heading || "Let's start planning";
+  const device = detectClientStoreDeviceFromHeaders(hdrs);
 
   return (
     <Shell wide={showMeeting}>
@@ -110,14 +111,14 @@ export default async function ViboPage({ params }: { params: Promise<{ token: st
 
       {embed && (
         <div className="mb-4 aspect-video overflow-hidden rounded-xl bg-black">
-          <iframe src={embed} className="h-full w-full" allow="autoplay; fullscreen; picture-in-picture" allowFullScreen title="About Vibo" />
+          <iframe src={embed} className="h-full w-full" allow="autoplay; fullscreen; picture-in-picture" allowFullScreen title="About planning" />
         </div>
       )}
 
       {s.vibo_intro && <p className="mb-4 text-center text-sm text-zinc-600 dark:text-zinc-300">{s.vibo_intro}</p>}
 
       <div className="space-y-3">
-        <ViboDownload iosUrl={s.vibo_ios_url ?? null} androidUrl={s.vibo_android_url ?? null} webUrl={s.vibo_web_url ?? null} />
+        <ViboDownload device={device} />
 
         {viboLink ? (
           <>

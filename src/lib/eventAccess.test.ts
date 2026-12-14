@@ -40,7 +40,6 @@ import {
   placeJoinLinkTags,
   parseInviteInput,
   phoneMatchKey,
-  pickAppUrl,
   placeAppJoinCode,
   planInviteClaim,
   rateLimitDecision,
@@ -118,13 +117,10 @@ describe("join codes", () => {
     assert.equal(joinCodeExpiry(NOW) - NOW, 90 * 24 * HOUR);
   });
 
-  it("prefers the dedicated key and a real app link", () => {
+  it("prefers the dedicated key", () => {
     assert.equal(resolveJoinCodeKey({ EVENT_JOIN_CODE_KEY: " dedicated ", SUPABASE_SERVICE_ROLE_KEY: "fallback" }), "dedicated");
     assert.equal(resolveJoinCodeKey({ SUPABASE_SERVICE_ROLE_KEY: "fallback" }), "fallback");
     assert.throws(() => resolveJoinCodeKey({}), /EVENT_JOIN_CODE_KEY/);
-    assert.equal(pickAppUrl(" https://testflight.apple.com/join/abc ", { ios: "https://apps.apple.com/app/id1" }), "https://testflight.apple.com/join/abc");
-    assert.equal(pickAppUrl("javascript:alert(1)", { ios: "https://apps.apple.com/app/id1" }), "https://apps.apple.com/app/id1");
-    assert.equal(pickAppUrl("", { web: "https://xos.xpressdjs.com/portal" }), "https://xos.xpressdjs.com/portal");
   });
 });
 
@@ -540,19 +536,25 @@ describe("join links", () => {
     assert.match(page, /#4b328e/);
     assert.match(page, /#fe3a3b/);
     assert.match(page, /describeJoinLink/);
+    assert.match(page, /detectClientStoreDeviceFromHeaders\(hdrs\)/);
+    assert.match(page, /storeCtaForDevice/);
     assert.match(page, /Open in the app/);
-    assert.match(page, /Get the app/);
+    assert.match(page, /storeCta\.label/);
     assert.match(page, /join as a host/);
     assert.match(page, /join as a guest/);
     assert.match(page, /This link doesn&apos;t work/);
     assert.match(page, /Ask the couple or your DJ for a new one/);
-    assert.match(page, /Search the App Store for Xpress Entertainment/);
+    assert.match(page, /storeCta\.message/);
+    assert.match(page, /You can keep using this page and the web portal/);
+    assert.match(page, /href="\/portal"/);
+    assert.match(page, /Plan on the web/);
     assert.match(page, /If the app asks for a code/);
     assert.match(page, /link\.code/);
     assert.match(page, /rel="noreferrer"/);
     assert.match(page, /referrer:\s*"no-referrer"/);
     assert.match(page, /robots:\s*\{\s*index:\s*false/);
     assert.doesNotMatch(page, /fonts\.googleapis|gtag|clarity|posthog/);
+    assert.doesNotMatch(page, /vibo-2-0|id1523045467|com\.vibodj|vibo_ios_url/);
     assert.equal(page.includes("\u2014"), false);
 
     assert.match(copy, /Copy link/);

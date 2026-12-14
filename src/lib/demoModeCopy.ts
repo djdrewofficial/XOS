@@ -1,9 +1,8 @@
 /** Shared Demo Mode copy for banners and outbound “Send App Demo” messages.
     Pure strings — safe for unit tests. */
 
-/** Official iPhone App Store listing. Never point clients at Google Play / Android. */
-export const XPRESS_IOS_APP_STORE_URL =
-  "https://apps.apple.com/us/app/xpress-entertainment/id6788780432";
+/** Official iPhone App Store listing (canonical copy lives in clientAppStores). */
+export { XPRESS_IOS_APP_STORE_URL } from "@/lib/clientAppStores";
 
 export type DemoBannerAudience = "staff" | "client";
 
