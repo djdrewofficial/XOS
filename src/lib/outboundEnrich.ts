@@ -95,8 +95,24 @@ export async function enrichOutbound(
 
   if (!msg.event_id) return finish(html);
 
-  const { data: ev } = await supabase.from("events").select("pay_token, event_type_id").eq("id", msg.event_id).maybeSingle();
+  const { data: ev } = await supabase
+    .from("events")
+    .select("pay_token, event_type_id, event_date")
+    .eq("id", msg.event_id)
+    .maybeSingle();
   const payToken = (ev?.pay_token as string | null) ?? null;
+  const eventDate = (ev?.event_date as string | null) ?? null;
+  let payLinkAllowed = true;
+  if (eventDate) {
+    const { data: companyTz } = await supabase.from("company_settings").select("timezone").eq("id", true).maybeSingle();
+    const todayYmd = new Intl.DateTimeFormat("en-CA", {
+      timeZone: (companyTz?.timezone as string | null) || "America/New_York",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+    payLinkAllowed = eventDate.slice(0, 10) >= todayYmd;
+  }
   const { data: js } = await supabase.from("journey_settings").select("proposal_flow_enabled, proposal_doc_template_id").eq("id", true).maybeSingle();
   const proposalFlow = js?.proposal_flow_enabled === true;
   let typeProposalTpl: string | null = null;
@@ -115,7 +131,8 @@ export async function enrichOutbound(
   }
 
   if (tagPresent(html, "payment_link") || tagPresent(html, "payment_button")) {
-    const payUrl = payToken ? `${deps.appUrl()}/pay/${payToken}` : "";
+    // Past events: blank the pay link (mirrors render_merge_tags + loadPayInfo).
+    const payUrl = payToken && payLinkAllowed ? `${deps.appUrl()}/pay/${payToken}` : "";
     html = replaceTag(html, "payment_link", payUrl);
     html = replaceTag(html, "payment_button", payUrl ? deps.signButtonHtml(payUrl, "Pay Online") : "");
   }

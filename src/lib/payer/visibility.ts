@@ -62,15 +62,29 @@ export function shouldHideAllFinancials(input: {
 }
 
 /** Pay page / PayPal: a venue-paid event opens only while the couple still owes
-    their own lines; every other event keeps today's page (including Paid in full). */
+    their own lines; every other event keeps today's page (including Paid in full).
+    Past event dates (company-local YYYY-MM-DD) never open for online pay. */
 export function clientMayPayOnline(input: {
   payerModelEnabled: boolean;
   legacyHidden: boolean;
   clientBalance: number;
+  /** When true, the event date is before today in the company timezone. */
+  eventDatePast?: boolean;
 }): boolean {
+  if (input.eventDatePast) return false;
   if (!input.legacyHidden) return true;
   if (!input.payerModelEnabled) return false;
   return input.clientBalance > 0.009;
+}
+
+/** True when event_date (YYYY-MM-DD) is strictly before todayYmd. Null date = not past. */
+export function eventDateIsPast(
+  eventDate: string | null | undefined,
+  todayYmd: string,
+): boolean {
+  const d = (eventDate ?? "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
+  return d < todayYmd.slice(0, 10);
 }
 
 /** Receipts: skip venue-tagged payments when the flag is on. */

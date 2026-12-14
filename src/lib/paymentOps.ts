@@ -25,27 +25,58 @@ export type RecordPaymentInput = {
   billingPartnerId?: string | null;
 };
 
+export type PaymentPayerCols = {
+  payer: "client" | "venue";
+  billing_partner_id: string | null;
+  payer_source: "rule" | "override" | "auto";
+};
+
+/** Pure mirror of trg_payments_set_venue_check_payer + decidePaymentPayer inference. */
+export function paymentPayerDecision(input: {
+  venueCharges: number;
+  method: string | null | undefined;
+  explicitPayer?: "client" | "venue" | null;
+  eventPartnerId: string | null;
+  billingPartnerId?: string | null;
+}): PaymentPayerCols {
+  const checkVenue = input.venueCharges > 0.009 && paymentMethodKind(input.method) === "check";
+  const inferred: "client" | "venue" = checkVenue ? "venue" : "client";
+  const explicit =
+    input.explicitPayer === "client" || input.explicitPayer === "venue" ? input.explicitPayer : null;
+  const payer = explicit ?? inferred;
+  let partnerId: string | null = null;
+  if (payer === "venue") {
+    if (input.billingPartnerId && input.eventPartnerId && input.billingPartnerId !== input.eventPartnerId) {
+      throw new Error("That billing partner is not this event's venue.");
+    }
+    partnerId = input.eventPartnerId;
+    if (!partnerId) {
+      throw new Error("This event's venue has no active billing partner, so a venue payment can't be recorded.");
+    }
+  }
+  const payer_source: PaymentPayerCols["payer_source"] =
+    explicit && explicit !== inferred ? "override" : checkVenue && payer === "venue" ? "auto" : "rule";
+  return { payer, billing_partner_id: partnerId, payer_source };
+}
+
 /** Payer columns for a new payment, or null when payer_model_enabled is off
-    (classic insert, no new columns touched). */
+    (classic insert, no new columns touched). Mirrors trg_payments_set_venue_check_payer:
+    a Check on a venue-charged event → venue + payer_source='auto'. Explicit payer
+    that disagrees with the inference is an override (trigger will not overwrite). */
 export async function decidePaymentPayer(
   supabase: SupabaseClient,
   input: Pick<RecordPaymentInput, "eventId" | "method" | "payer" | "billingPartnerId">,
-): Promise<{ payer: "client" | "venue"; billing_partner_id: string | null; payer_source: "rule" | "override" } | null> {
+): Promise<PaymentPayerCols | null> {
   const money = await loadEventPayerMoney(supabase, input.eventId);
   if (!money) return null;
-  const inferred: "client" | "venue" =
-    money.split.venueCharges > 0.009 && paymentMethodKind(input.method) === "check" ? "venue" : "client";
-  const payer = input.payer === "client" || input.payer === "venue" ? input.payer : inferred;
-  let partnerId: string | null = null;
-  if (payer === "venue") {
-    const eventPartner = partnerForVenue(money.ctx.partners, money.ctx.venueId);
-    if (input.billingPartnerId && eventPartner && input.billingPartnerId !== eventPartner.id) {
-      throw new Error("That billing partner is not this event's venue.");
-    }
-    partnerId = eventPartner?.id ?? null;
-    if (!partnerId) throw new Error("This event's venue has no active billing partner, so a venue payment can't be recorded.");
-  }
-  return { payer, billing_partner_id: partnerId, payer_source: payer === inferred ? "rule" : "override" };
+  const eventPartner = partnerForVenue(money.ctx.partners, money.ctx.venueId);
+  return paymentPayerDecision({
+    venueCharges: money.split.venueCharges,
+    method: input.method,
+    explicitPayer: input.payer,
+    eventPartnerId: eventPartner?.id ?? null,
+    billingPartnerId: input.billingPartnerId,
+  });
 }
 
 /** Record a received payment and run payment_received automations. Same path as
@@ -67,6 +98,8 @@ export async function recordPayment(
   };
   const payerCols = await decidePaymentPayer(supabase, input);
   if (payerCols) Object.assign(row, payerCols);
+  // Returning id only; receipt skip re-reads payer after the BEFORE trigger runs
+  // so a path that omitted payer cols still sees venue/auto before thank-yous fire.
   const { data: inserted, error } = await supabase.from("payments").insert(row).select("id").single();
   if (error) throw new Error(error.message);
   await runAutomations(supabase, input.eventId, "payment_received", {

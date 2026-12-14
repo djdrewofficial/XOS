@@ -2,7 +2,7 @@
 
 export type Payer = "client" | "venue";
 
-export type PayerSource = "rule" | "override" | "backfill";
+export type PayerSource = "rule" | "override" | "backfill" | "auto";
 
 export type LineKind = "package" | "addon" | "overtime" | "travel" | "setup_fee" | "fees" | "any";
 

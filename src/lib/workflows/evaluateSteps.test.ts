@@ -69,6 +69,36 @@ describe("evaluateSteps", () => {
     assert.equal(evaluated.find((e) => e.step.id === "c")?.done, true);
     assert.equal(evaluated.find((e) => e.step.id === "a")?.overdue, true);
   });
+
+  it("closes pay-link / money steps after the event date", () => {
+    const steps = [
+      step({
+        id: "pay",
+        name: "Copy pay link",
+        completion: "manual",
+        auto_check: null,
+        builtin_action: "copy_pay_link",
+        position: 0,
+      }),
+      step({
+        id: "bal",
+        name: "Balance",
+        auto_check: "client_owes_zero",
+        builtin_action: "copy_pay_link",
+        position: 1,
+      }),
+    ];
+    const evaluated = evaluateSteps({
+      steps,
+      event: { ...event, event_date: "2026-12-01", balance_due: 500 },
+      statuses: [],
+      todayYmd: "2026-12-14",
+    });
+    assert.equal(evaluated.find((e) => e.step.id === "pay")?.done, true);
+    assert.equal(evaluated.find((e) => e.step.id === "pay")?.statusText, "Event date passed");
+    assert.equal(evaluated.find((e) => e.step.id === "bal")?.done, true);
+    assert.equal(evaluated.find((e) => e.step.id === "bal")?.overdue, false);
+  });
 });
 
 describe("formatTimingLabel / isStepOverdue", () => {

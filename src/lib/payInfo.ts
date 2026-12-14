@@ -1,9 +1,10 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { splitSchedule } from "@/lib/scheduleLock";
 import { eventTotal, type XEvent } from "@/lib/types";
+import { companyLocalDate, DEFAULT_COMPANY_TZ } from "@/lib/companyTimezone";
 import { loadPayerModelFlag } from "@/lib/payer/loadContext";
 import { loadEventPayerMoney } from "@/lib/payer/eventMoneyServer";
-import { clientMayPayOnline } from "@/lib/payer/visibility";
+import { clientMayPayOnline, eventDateIsPast } from "@/lib/payer/visibility";
 
 /* What a public pay page (and the create-order endpoint) needs: the event
    behind a pay_token and what's owed. Total math mirrors the event page:
@@ -76,15 +77,31 @@ export async function loadPayInfo(supabase: SupabaseClient, token: string): Prom
     .eq("pay_token", token)
     .maybeSingle();
   if (!event) return null;
-  const [{ data: hidden }, payerModelEnabled] = await Promise.all([
+  const [{ data: hidden }, payerModelEnabled, { data: company }] = await Promise.all([
     supabase.rpc("event_financials_hidden", { p_event_id: event.id }),
     loadPayerModelFlag(supabase),
+    supabase.from("company_settings").select("timezone").eq("id", true).maybeSingle(),
   ]);
+  const tz = (company?.timezone as string | null) || DEFAULT_COMPANY_TZ;
+  const todayYmd = companyLocalDate(tz);
+  const past = eventDateIsPast((event.event_date as string | null) ?? null, todayYmd);
+  // Past events never open for online pay (staff can still record payments in-app).
+  if (past) return null;
   const legacyHidden = hidden === true;
   if (legacyHidden && !payerModelEnabled) return null;
   const byPayer = payerModelEnabled ? await loadEventPayerMoney(supabase, event.id) : null;
   if (legacyHidden && !byPayer) return null;
-  if (byPayer && !clientMayPayOnline({ payerModelEnabled: true, legacyHidden, clientBalance: byPayer.split.clientBalance })) return null;
+  if (
+    byPayer &&
+    !clientMayPayOnline({
+      payerModelEnabled: true,
+      legacyHidden,
+      clientBalance: byPayer.split.clientBalance,
+      eventDatePast: past,
+    })
+  ) {
+    return null;
+  }
 
   const [{ data: addons }, { data: payments }, { data: scheduled }, { data: pset }, { data: jset }] =
     await Promise.all([

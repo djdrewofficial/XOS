@@ -38,6 +38,20 @@ export function evaluateSteps(args: {
       source = null;
     }
 
+    // Past events: do not offer client payment (copy pay link / open money checks).
+    const until = daysUntilEvent(args.event.event_date, args.todayYmd);
+    if (!done && until != null && until < 0) {
+      const moneyCheck =
+        step.auto_check === "client_owes_zero" ||
+        step.auto_check === "balance_schedule_ok" ||
+        step.auto_check === "deposit_paid";
+      if (step.builtin_action === "copy_pay_link" || moneyCheck) {
+        done = true;
+        statusText = "Event date passed";
+        source = "auto";
+      }
+    }
+
     const overdue = !done && isStepOverdue(step, args.event, args.todayYmd, args.stageStartedOn);
     return { step, done, source, statusText, overdue };
   });

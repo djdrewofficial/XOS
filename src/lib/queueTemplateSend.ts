@@ -206,10 +206,21 @@ async function substituteClientLinks(
   template: { attach_template_id: string | null; attach_mode: string | null },
   eventId: string,
 ): Promise<string> {
-  const { data: event } = await admin.from("events").select("pay_token").eq("id", eventId).maybeSingle();
+  const { data: event } = await admin.from("events").select("pay_token, event_date").eq("id", eventId).maybeSingle();
   const payToken = (event?.pay_token as string | null) ?? "";
+  const { data: companyTz } = await admin.from("company_settings").select("timezone").eq("id", true).maybeSingle();
+  const todayYmd = new Intl.DateTimeFormat("en-CA", {
+    timeZone: (companyTz?.timezone as string | null) || "America/New_York",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+  const eventDate = (event?.event_date as string | null) ?? null;
+  const payLinkAllowed = !eventDate || eventDate.slice(0, 10) >= todayYmd;
   let out = html;
-  if (out.includes("[payment link]")) out = out.split("[payment link]").join(payToken ? `${appUrl()}/pay/${payToken}` : "");
+  if (out.includes("[payment link]")) {
+    out = out.split("[payment link]").join(payToken && payLinkAllowed ? `${appUrl()}/pay/${payToken}` : "");
+  }
   if (out.includes("[proposal link]") || out.includes("[journey link]")) {
     const proposal = payToken ? `${appUrl()}/proposal/${payToken}` : "";
     out = out.split("[proposal link]").join(proposal).split("[journey link]").join(proposal);
