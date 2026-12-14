@@ -57,28 +57,50 @@ export default function NotificationBell() {
   const [items, setItems] = useState<Notification[]>([]);
   const [unread, setUnread] = useState(0);
   const soundOn = useRef(false);
+  const soundLoaded = useRef(false);
   const prevUnread = useRef<number | null>(null);
   const boxRef = useRef<HTMLDivElement>(null);
+  // Deduplicate Strict Mode double-mount + overlapping interval/manual loads.
+  const inflight = useRef<Promise<void> | null>(null);
+  const mounted = useRef(true);
 
   const load = useCallback(async () => {
-    const supabase = createClient();
-    const [{ data }, { count }, { data: cs }] = await Promise.all([
-      supabase.from("notifications").select("*").order("created_at", { ascending: false }).limit(20),
-      supabase.from("notifications").select("id", { count: "exact", head: true }).is("read_at", null),
-      supabase.from("company_settings").select("notif_sound").eq("id", true).maybeSingle(),
-    ]);
-    soundOn.current = Boolean(cs?.notif_sound);
-    setItems((data as Notification[]) ?? []);
-    const n = count ?? 0;
-    if (prevUnread.current !== null && n > prevUnread.current && soundOn.current) beep();
-    prevUnread.current = n;
-    setUnread(n);
+    if (inflight.current) return inflight.current;
+    const run = (async () => {
+      const supabase = createClient();
+      const settingsPromise = soundLoaded.current
+        ? Promise.resolve({ data: null as { notif_sound?: boolean } | null })
+        : supabase.from("company_settings").select("notif_sound").eq("id", true).maybeSingle();
+      const [{ data }, { count }, { data: cs }] = await Promise.all([
+        supabase.from("notifications").select("*").order("created_at", { ascending: false }).limit(20),
+        supabase.from("notifications").select("id", { count: "exact", head: true }).is("read_at", null),
+        settingsPromise,
+      ]);
+      if (!mounted.current) return;
+      if (!soundLoaded.current) {
+        soundOn.current = Boolean(cs?.notif_sound);
+        soundLoaded.current = true;
+      }
+      setItems((data as Notification[]) ?? []);
+      const n = count ?? 0;
+      if (prevUnread.current !== null && n > prevUnread.current && soundOn.current) beep();
+      prevUnread.current = n;
+      setUnread(n);
+    })().finally(() => {
+      inflight.current = null;
+    });
+    inflight.current = run;
+    return run;
   }, []);
 
   useEffect(() => {
+    mounted.current = true;
     void load();
     const t = setInterval(() => void load(), 60_000);
-    return () => clearInterval(t);
+    return () => {
+      mounted.current = false;
+      clearInterval(t);
+    };
   }, [load]);
 
   useEffect(() => {

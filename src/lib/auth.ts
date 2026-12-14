@@ -75,12 +75,12 @@ export async function getMobileMe(supabase: Client, token: string): Promise<Me |
     Shared by getMe (web/cookie) and getMobileMe (mobile/Bearer) so both honor the
     identical RBAC. `user` is the already-authenticated auth user. */
 async function resolveMe(sb: Client, user: { id: string; email?: string }): Promise<Me> {
-  // accounts is the source of truth for who this login is.
-  const { data: account } = await sb
-    .from("accounts")
-    .select("account_type, employee_id")
-    .eq("auth_user_id", user.id)
-    .maybeSingle();
+  // accounts + employees by auth id in parallel. Prefer accounts.employee_id when
+  // it points at a different row (same order the web used to resolve sequentially).
+  const [{ data: account }, { data: empByAuth }] = await Promise.all([
+    sb.from("accounts").select("account_type, employee_id").eq("auth_user_id", user.id).maybeSingle(),
+    sb.from("employees").select("id, permission_tier, landing_page").eq("auth_user_id", user.id).maybeSingle(),
+  ]);
 
   // External users (client / event guest) → portal, no admin screens.
   if (account && account.account_type !== "staff") {
@@ -95,11 +95,15 @@ async function resolveMe(sb: Client, user: { id: string; email?: string }): Prom
     };
   }
 
-  // Staff: resolve the employee + tier.
-  const empQuery = account?.employee_id
-    ? sb.from("employees").select("id, permission_tier, landing_page").eq("id", account.employee_id)
-    : sb.from("employees").select("id, permission_tier, landing_page").eq("auth_user_id", user.id);
-  const { data: emp } = await empQuery.maybeSingle();
+  let emp = empByAuth;
+  if (account?.employee_id && account.employee_id !== empByAuth?.id) {
+    const { data: empById } = await sb
+      .from("employees")
+      .select("id, permission_tier, landing_page")
+      .eq("id", account.employee_id)
+      .maybeSingle();
+    emp = empById;
+  }
 
   // No employee row → this user has no staff identity. DENY by default. The one
   // exception is a configured owner email (OWNER_EMAILS), which break-glass
@@ -142,11 +146,13 @@ async function resolveMe(sb: Client, user: { id: string; email?: string }): Prom
     };
   }
 
-  const [{ data: roleRows }, { data: userRows }] = await Promise.all([
+  // Permissions + role landing default in parallel (user landing short-circuits).
+  const [{ data: roleRows }, { data: userRows }, landing] = await Promise.all([
     sb.from("role_permissions").select("module, access").eq("role", role),
     employeeId
       ? sb.from("employee_permissions").select("module, access").eq("employee_id", employeeId)
       : Promise.resolve({ data: [] as { module: string; access: Access }[] }),
+    resolveLanding(sb, role, emp?.landing_page ?? null),
   ]);
 
   const can = resolveAccessMap(
@@ -155,7 +161,6 @@ async function resolveMe(sb: Client, user: { id: string; email?: string }): Prom
     (userRows ?? []) as { module: string; access: Access }[],
   );
 
-  const landing = await resolveLanding(sb, role, emp?.landing_page ?? null);
   return { userId: user.id, accountType: "staff", employeeId, role, can, landing, fieldStaff: isFieldStaffRole(role) };
 }
 

@@ -9,6 +9,7 @@ import { MFA_EMAIL_COOKIE, readMfaEmailStepUp, sessionIdFromAccessToken } from "
 import { MFA_PASSKEY_COOKIE, readMfaPasskeyStepUp } from "@/lib/passkeyStepUpCookie";
 import { permCacheSecret } from "@/lib/permSnapshot";
 import { TRUSTED_DEVICE_COOKIE } from "@/lib/trustedDevice";
+import { TRUSTED_DEVICE_PROOF_COOKIE } from "@/lib/trustedDeviceProof";
 import { verifyTrustedDeviceCookie } from "@/lib/trustedDeviceVerify";
 
 /* Sign in to the photo gallery with XOS. The gallery's "Sign in with XOS" button
@@ -63,7 +64,11 @@ export async function GET(req: Request) {
   const trustedDevice =
     passkeyStepUp || emailStepUp || aal.currentLevel === "aal2"
       ? false
-      : await verifyTrustedDeviceCookie(jar.get(TRUSTED_DEVICE_COOKIE)?.value, me.userId, stepUpSecret);
+      : (
+          await verifyTrustedDeviceCookie(jar.get(TRUSTED_DEVICE_COOKIE)?.value, me.userId, stepUpSecret, {
+            proofCookie: jar.get(TRUSTED_DEVICE_PROOF_COOKIE)?.value,
+          })
+        ).trusted;
   const decision = decideMfaGate({
     aalKnown: true,
     currentLevel: aal.currentLevel,

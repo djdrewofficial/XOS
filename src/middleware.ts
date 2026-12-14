@@ -26,6 +26,11 @@ import { MFA_PASSKEY_COOKIE, readMfaPasskeyStepUp } from "@/lib/passkeyStepUpCoo
 import { TRUSTED_DEVICE_COOKIE } from "@/lib/trustedDevice";
 import { verifyTrustedDeviceCookie } from "@/lib/trustedDeviceVerify";
 import {
+  TRUSTED_DEVICE_PROOF_COOKIE,
+  isPrefetchRequest,
+  trustedDeviceProofCookieOptions,
+} from "@/lib/trustedDeviceProof";
+import {
   IMPERSONATION_COOKIE,
   IMPERSONATION_MARK_COOKIE,
   IMPERSONATION_RECONCILE_PATH,
@@ -126,6 +131,9 @@ export async function middleware(request: NextRequest) {
   let permSet: { value: string; maxAge: number } | null = null;
   let clearMfaCookie = false;
   let clearPasskeyCookie = false;
+  let trustedProofSet: { value: string; maxAge: number } | null = null;
+  let clearTrustedProof = false;
+  const prefetch = isPrefetchRequest(request.headers);
 
   const finish = (res: NextResponse) => {
     for (const c of pendingAuthCookies) res.cookies.set(c.name, c.value, c.options);
@@ -146,6 +154,15 @@ export async function middleware(request: NextRequest) {
         path: "/",
         maxAge: 0,
       });
+    }
+    if (clearTrustedProof) {
+      res.cookies.set(TRUSTED_DEVICE_PROOF_COOKIE, "", trustedDeviceProofCookieOptions(0));
+    } else if (trustedProofSet) {
+      res.cookies.set(
+        TRUSTED_DEVICE_PROOF_COOKIE,
+        trustedProofSet.value,
+        trustedDeviceProofCookieOptions(trustedProofSet.maxAge),
+      );
     }
     if (permSet) {
       res.cookies.set(PERM_COOKIE, permSet.value, {
@@ -436,13 +453,25 @@ export async function middleware(request: NextRequest) {
           sessionId,
         );
         // Only hit the trusted-device table when short proofs did not already allow.
+        // A short-lived signed proof cookie skips the select; touch RPC at most
+        // every 15 minutes and never on prefetch. aal2 / enroll / challenge
+        // decisions stay identical.
         let trustedDevice = false;
         if (!passkeyStepUp && !(emailEnrolled && emailStepUp) && aal?.currentLevel !== "aal2") {
-          trustedDevice = await verifyTrustedDeviceCookie(
+          const verified = await verifyTrustedDeviceCookie(
             request.cookies.get(TRUSTED_DEVICE_COOKIE)?.value,
             user.id,
             stepUpSecret,
+            {
+              proofCookie: request.cookies.get(TRUSTED_DEVICE_PROOF_COOKIE)?.value,
+              skipTouch: prefetch,
+            },
           );
+          trustedDevice = verified.trusted;
+          if (verified.clearProof) clearTrustedProof = true;
+          if (verified.proofValue && verified.proofMaxAge) {
+            trustedProofSet = { value: verified.proofValue, maxAge: verified.proofMaxAge };
+          }
         }
         decision = decideMfaGate({
           aalKnown: Boolean(aal),

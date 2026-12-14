@@ -1,6 +1,11 @@
 /** Lookup + hash check for a trusted-device cookie. Safe for middleware
     (no next/headers, no server-only). A match means this browser was
-    remembered for this user and has not been revoked or expired. */
+    remembered for this user and has not been revoked or expired.
+
+    After a successful DB verify (or a still-valid short proof cookie), middleware
+    can skip the select until the proof expires. The touch RPC runs at most
+    every 15 minutes — matching the DB write throttle — and is skipped on
+    prefetch requests. */
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import {
@@ -9,6 +14,14 @@ import {
   parseTrustedDeviceCookie,
   timingSafeEqualHex,
 } from "@/lib/trustedDevice";
+import {
+  TRUSTED_DEVICE_TOUCH_INTERVAL_SEC,
+  makeTrustedDeviceProof,
+  readTrustedDeviceProof,
+  signTrustedDeviceProof,
+  trustedDeviceProofShouldTouch,
+  type TrustedDeviceProof,
+} from "@/lib/trustedDeviceProof";
 
 function adminClient(): SupabaseClient | null {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -19,28 +32,51 @@ function adminClient(): SupabaseClient | null {
   });
 }
 
+export type TrustedDeviceVerifyResult = {
+  trusted: boolean;
+  /** Signed proof cookie to set on the response (httpOnly). */
+  proofValue?: string;
+  proofMaxAge?: number;
+  /** Clear a stale/invalid proof cookie. */
+  clearProof?: boolean;
+};
+
+export type VerifyTrustedDeviceOptions = {
+  /** Existing short-lived proof cookie from a prior verify. */
+  proofCookie?: string;
+  /** Prefetch / speculative requests: never call the touch RPC. */
+  skipTouch?: boolean;
+};
+
 /**
  * True when the cookie names an active trusted device for this user.
- * Touches last_used_at at most every 15 minutes (DB function).
+ * Uses a short-lived signed proof cookie to avoid a DB round-trip on every
+ * request; touches last_used_at at most every 15 minutes.
  */
 export async function verifyTrustedDeviceCookie(
   cookieValue: string | undefined,
   userId: string,
   pepper: string | undefined,
-): Promise<boolean> {
-  if (!pepper || pepper.length < 16 || !userId) return false;
+  opts: VerifyTrustedDeviceOptions = {},
+): Promise<TrustedDeviceVerifyResult> {
+  if (!pepper || pepper.length < 16 || !userId) return { trusted: false, clearProof: true };
   const parts = parseTrustedDeviceCookie(cookieValue);
-  if (!parts) return false;
+  if (!parts) return { trusted: false, clearProof: true };
+
+  const cached = await readTrustedDeviceProof(opts.proofCookie, pepper, userId, parts.deviceId);
+  if (cached) {
+    return finishWithProof(cached, pepper, opts.skipTouch === true, /*fromCache*/ true);
+  }
 
   let expected: string;
   try {
     expected = await hashTrustedDeviceSecret(parts.secret, pepper);
   } catch {
-    return false;
+    return { trusted: false, clearProof: true };
   }
 
   const admin = adminClient();
-  if (!admin) return false;
+  if (!admin) return { trusted: false, clearProof: true };
 
   const { data, error } = await admin
     .from("staff_trusted_devices")
@@ -53,16 +89,68 @@ export async function verifyTrustedDeviceCookie(
     if (!isMissingTrustedDeviceSchema(error.message)) {
       console.error("trusted device lookup:", error.code ?? "", error.message);
     }
-    return false;
+    return { trusted: false, clearProof: true };
   }
-  if (!data || data.revoked_at) return false;
-  if (typeof data.expires_at !== "string" || Date.parse(data.expires_at) <= Date.now()) return false;
-  if (typeof data.token_hash !== "string" || !timingSafeEqualHex(data.token_hash, expected)) return false;
+  if (!data || data.revoked_at) return { trusted: false, clearProof: true };
+  if (typeof data.expires_at !== "string" || Date.parse(data.expires_at) <= Date.now()) {
+    return { trusted: false, clearProof: true };
+  }
+  if (typeof data.token_hash !== "string" || !timingSafeEqualHex(data.token_hash, expected)) {
+    return { trusted: false, clearProof: true };
+  }
 
-  // Best-effort; a touch failure must not block a valid device.
-  await admin.rpc("xos_trusted_device_touch", { p_id: parts.deviceId, p_user_id: userId }).then(
-    () => undefined,
-    () => undefined,
-  );
-  return true;
+  const nowSec = Math.floor(Date.now() / 1000);
+  // Prefetch-only verifies should still trigger a touch on the next real request.
+  const touchAt = opts.skipTouch ? nowSec - TRUSTED_DEVICE_TOUCH_INTERVAL_SEC : nowSec;
+  const proof = makeTrustedDeviceProof(userId, parts.deviceId, touchAt, nowSec);
+  return finishWithProof(proof, pepper, opts.skipTouch === true, /*fromCache*/ false, admin, userId, parts.deviceId);
+}
+
+async function finishWithProof(
+  proof: TrustedDeviceProof,
+  pepper: string,
+  skipTouch: boolean,
+  fromCache: boolean,
+  admin?: SupabaseClient | null,
+  userId?: string,
+  deviceId?: string,
+): Promise<TrustedDeviceVerifyResult> {
+  const nowSec = Math.floor(Date.now() / 1000);
+  let nextProof = proof;
+  // Always touch after a fresh DB hit (unless prefetch); from cache, only every 15 min.
+  const shouldTouch = !skipTouch && (!fromCache || trustedDeviceProofShouldTouch(proof, nowSec));
+
+  if (shouldTouch) {
+    const client = admin ?? adminClient();
+    if (client && (userId || proof.uid) && (deviceId || proof.did)) {
+      // Best-effort; a touch failure must not block a valid device.
+      await client
+        .rpc("xos_trusted_device_touch", {
+          p_id: deviceId ?? proof.did,
+          p_user_id: userId ?? proof.uid,
+        })
+        .then(
+          () => undefined,
+          () => undefined,
+        );
+    }
+    // A cached proof keeps its original expiry: only a DB verify may extend it,
+    // otherwise an active tab would never re-check revoked_at / expires_at.
+    nextProof = fromCache ? { ...proof, touchAt: nowSec } : makeTrustedDeviceProof(proof.uid, proof.did, nowSec, nowSec);
+  } else if (fromCache) {
+    return { trusted: true };
+  }
+
+  const maxAge = nextProof.exp - nowSec;
+  if (maxAge <= 0) return { trusted: true };
+  try {
+    const proofValue = await signTrustedDeviceProof(nextProof, pepper);
+    return {
+      trusted: true,
+      proofValue,
+      proofMaxAge: maxAge,
+    };
+  } catch {
+    return { trusted: true };
+  }
 }

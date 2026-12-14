@@ -1,7 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
-import Link from "next/link";
+import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import DayEventCards from "@/components/dashboard/DayEventCards";
 import {
@@ -10,43 +9,42 @@ import {
   selectionAfterDayClick,
   selectionAfterEventClick,
   type CalendarSelection,
-  type CalDetailedEvent,
 } from "@/lib/dayEvents";
+import type { MonthCalendarPayload } from "@/lib/dashboardCalendar";
 
 const MONTH_NAMES = [
   "January", "February", "March", "April", "May", "June",
   "July", "August", "September", "October", "November", "December",
 ];
 
-type Cell = { date: string; inMonth: boolean; dayNum: number };
+function hrefForMonth(m: string) {
+  return `/?m=${m}`;
+}
 
-export default function MonthCalendarClient({
-  cells,
-  eventsByDate,
-  holidaysByDate,
-  timeOffByDate,
-  today,
-  monthLabel,
-  year,
-  month,
-  prevHref,
-  nextHref,
-  eventsThisMonth,
-}: {
-  cells: Cell[];
-  eventsByDate: Record<string, CalDetailedEvent[]>;
-  holidaysByDate: Record<string, string>;
-  timeOffByDate: Record<string, string[]>;
-  today: string;
-  monthLabel: string;
-  year: number;
-  /** 0-based month of the displayed calendar. */
-  month: number;
-  prevHref: string;
-  nextHref: string;
-  eventsThisMonth: number;
-}) {
+function syncMonthUrl(m: string) {
+  // Update the address bar without a full App Router navigation / RSC reload.
+  if (typeof window === "undefined") return;
+  const next = hrefForMonth(m);
+  if (window.location.pathname + window.location.search !== next) {
+    window.history.replaceState(window.history.state, "", next);
+  }
+}
+
+async function fetchMonth(m: string): Promise<MonthCalendarPayload> {
+  const res = await fetch(`/api/dashboard/calendar?m=${encodeURIComponent(m)}`, {
+    credentials: "same-origin",
+    headers: { Accept: "application/json" },
+  });
+  if (!res.ok) throw new Error(`calendar ${res.status}`);
+  return (await res.json()) as MonthCalendarPayload;
+}
+
+export default function MonthCalendarClient({ initial }: { initial: MonthCalendarPayload }) {
   const router = useRouter();
+  const [data, setData] = useState(initial);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [, startTransition] = useTransition();
   const [selection, setSelection] = useState<CalendarSelection>({ date: null, eventId: null });
   // Updated synchronously so a fast second tap (before React re-renders) still
   // sees the event as already selected and opens it.
@@ -56,12 +54,83 @@ export default function MonthCalendarClient({
     setSelection(next);
   };
 
-  // guard against a missing/invalid prop so the dropdowns never render NaN
-  const safeYear = Number.isFinite(year) ? year : new Date().getFullYear();
-  const safeMonth = Number.isFinite(month) ? month : new Date().getMonth();
+  const cacheRef = useRef(new Map<string, MonthCalendarPayload>([[initial.m, initial]]));
+  const inflightRef = useRef(new Map<string, Promise<MonthCalendarPayload>>());
+  const activeM = useRef(initial.m);
 
-  const jump = (y: number, m: number) =>
-    router.push(`/?m=${y}-${String(m + 1).padStart(2, "0")}`);
+  // If the server re-renders with a different initial month (rare full reload), sync.
+  useEffect(() => {
+    cacheRef.current.set(initial.m, initial);
+    setData(initial);
+    activeM.current = initial.m;
+  }, [initial]);
+
+  const loadMonth = useCallback(async (m: string, opts?: { navigate?: boolean }) => {
+    const navigate = opts?.navigate === true;
+    const cached = cacheRef.current.get(m);
+    if (cached) {
+      if (activeM.current === m) {
+        setData(cached);
+        setError(null);
+        setLoading(false);
+        if (navigate) syncMonthUrl(m);
+      }
+      return cached;
+    }
+
+    let pending = inflightRef.current.get(m);
+    if (!pending) {
+      pending = fetchMonth(m).finally(() => {
+        inflightRef.current.delete(m);
+      });
+      inflightRef.current.set(m, pending);
+    }
+
+    if (navigate && activeM.current === m) {
+      setLoading(true);
+      setError(null);
+    }
+    try {
+      const payload = await pending;
+      cacheRef.current.set(m, payload);
+      // Prefetch fills the cache only. Stale responses for a month the user
+      // already left must not overwrite the visible calendar.
+      if (activeM.current === m) {
+        setData(payload);
+        if (navigate) syncMonthUrl(m);
+        setLoading(false);
+      }
+      return payload;
+    } catch {
+      if (activeM.current === m) {
+        if (navigate) setError("Couldn't load that month. Try again.");
+        setLoading(false);
+      }
+      return null;
+    }
+  }, []);
+
+  // Prefetch adjacent months so ←/→ feel instant.
+  useEffect(() => {
+    void loadMonth(data.prevM);
+    void loadMonth(data.nextM);
+  }, [data.prevM, data.nextM, loadMonth]);
+
+  const goToM = (m: string) => {
+    activeM.current = m;
+    applySelection({ date: null, eventId: null });
+    startTransition(() => {
+      void loadMonth(m, { navigate: true });
+    });
+  };
+
+  const jump = (y: number, monthIndex: number) => {
+    goToM(`${y}-${String(monthIndex + 1).padStart(2, "0")}`);
+  };
+
+  // guard against a missing/invalid prop so the dropdowns never render NaN
+  const safeYear = Number.isFinite(data.year) ? data.year : new Date().getFullYear();
+  const safeMonth = Number.isFinite(data.month) ? data.month : new Date().getMonth();
 
   // years run from 2022 up to a few years past whatever month is on screen
   const START_YEAR = 2022;
@@ -69,7 +138,7 @@ export default function MonthCalendarClient({
   const years: number[] = [];
   for (let y = START_YEAR; y <= endYear; y++) years.push(y);
 
-  const selectedEvents = selection.date ? eventsByDate[selection.date] ?? [] : [];
+  const selectedEvents = selection.date ? data.eventsByDate[selection.date] ?? [] : [];
 
   // A pill tap selects that event and opens its day. A second tap on the same
   // already-selected pill opens the event page. stopPropagation so the day
@@ -84,12 +153,46 @@ export default function MonthCalendarClient({
   };
 
   return (
-    <div className="card overflow-hidden">
+    <div className="card relative overflow-hidden">
+      {loading && (
+        <div
+          className="absolute inset-0 z-10 flex items-start justify-center bg-white/50 pt-16 dark:bg-zinc-950/50"
+          aria-live="polite"
+          aria-busy="true"
+        >
+          <span className="rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-white shadow dark:bg-white dark:text-zinc-900">
+            Loading month…
+          </span>
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 px-4 py-3 dark:border-white/[0.06]">
         <div className="flex flex-wrap items-center gap-1.5">
-          <Link href={prevHref} className="btn-ghost px-3 py-1.5 text-xs">←</Link>
-          <Link href={nextHref} className="btn-ghost px-3 py-1.5 text-xs">→</Link>
-          <Link href="/" className="btn-ghost px-3 py-1.5 text-xs">today</Link>
+          <button
+            type="button"
+            onClick={() => goToM(data.prevM)}
+            className="btn-ghost px-3 py-1.5 text-xs"
+            aria-label="Previous month"
+          >
+            ←
+          </button>
+          <button
+            type="button"
+            onClick={() => goToM(data.nextM)}
+            className="btn-ghost px-3 py-1.5 text-xs"
+            aria-label="Next month"
+          >
+            →
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const now = new Date();
+              jump(now.getFullYear(), now.getMonth());
+            }}
+            className="btn-ghost px-3 py-1.5 text-xs"
+          >
+            today
+          </button>
           <select
             aria-label="Jump to month"
             value={safeMonth}
@@ -111,9 +214,15 @@ export default function MonthCalendarClient({
             ))}
           </select>
         </div>
-        <h2 className="text-lg font-bold text-zinc-900 dark:text-white">{monthLabel}</h2>
-        <div className="text-xs text-zinc-500">{eventsThisMonth} events this month</div>
+        <h2 className="text-lg font-bold text-zinc-900 dark:text-white">{data.monthLabel}</h2>
+        <div className="text-xs text-zinc-500">{data.eventsThisMonth} events this month</div>
       </div>
+
+      {error && (
+        <div className="border-b border-red-200 bg-red-50 px-4 py-2 text-xs font-semibold text-red-700 dark:border-red-900/40 dark:bg-red-950/40 dark:text-red-300">
+          {error}
+        </div>
+      )}
 
       <div className="grid grid-cols-7 border-b border-zinc-200 bg-black/[0.02] dark:border-white/[0.06] dark:bg-white/[0.03]">
         {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d) => (
@@ -123,12 +232,12 @@ export default function MonthCalendarClient({
         ))}
       </div>
 
-      <div className="grid grid-cols-7">
-        {cells.map((cell, i) => {
-          const dayEvents = eventsByDate[cell.date] ?? [];
-          const off = timeOffByDate[cell.date] ?? [];
-          const holiday = holidaysByDate[cell.date];
-          const isToday = cell.date === today;
+      <div className={`grid grid-cols-7 ${loading ? "opacity-60" : ""}`}>
+        {data.cells.map((cell, i) => {
+          const dayEvents = data.eventsByDate[cell.date] ?? [];
+          const off = data.timeOffByDate[cell.date] ?? [];
+          const holiday = data.holidaysByDate[cell.date];
+          const isToday = cell.date === data.today;
           const isSelected = cell.date === selection.date;
           return (
             <div
