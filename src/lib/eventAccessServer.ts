@@ -6,6 +6,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { sendBrandedEmail } from "@/lib/mailgun";
 import { processSmsOutbox } from "@/lib/highlevel";
 import { appUrl as siteOrigin } from "@/lib/signing";
+import { defaultOutboundStoreUrl } from "@/lib/clientAppStores";
 import {
   canRemoveCoupleMember,
   canResendInvite,
@@ -35,7 +36,6 @@ import {
   normalizeJoinCode,
   normalizeJoinToken,
   phoneMatchKey,
-  pickAppUrl,
   placeAppJoinCode,
   planInviteClaim,
   resolveJoinCodeKey,
@@ -184,17 +184,10 @@ function joinKey(): string {
   return resolveJoinCodeKey(process.env);
 }
 
-async function appUrl(admin: Admin): Promise<string | null> {
-  const { data } = await admin
-    .from("journey_settings")
-    .select("vibo_ios_url, vibo_android_url, vibo_web_url")
-    .eq("id", true)
-    .maybeSingle();
-  return pickAppUrl(process.env.CLIENT_APP_STORE_URL, {
-    ios: data?.vibo_ios_url,
-    android: data?.vibo_android_url,
-    web: data?.vibo_web_url,
-  });
+/** Outbound invite/code emails: iPhone App Store (optional CLIENT_APP_STORE_URL override).
+    Never use journey_settings Vibo store URLs. Device-aware CTAs live on /j/<token>. */
+async function appUrl(_admin: Admin): Promise<string | null> {
+  return defaultOutboundStoreUrl(process.env.CLIENT_APP_STORE_URL);
 }
 
 async function timeZone(admin: Admin): Promise<string> {

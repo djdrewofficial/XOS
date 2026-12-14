@@ -109,7 +109,8 @@ export function safeAppUrl(raw: string | null | undefined): string | null {
   }
 }
 
-/** Env wins. Otherwise the App Store / Play / web links staff already saved. */
+/** Prefer a dedicated env URL, then ios / android / web fallbacks.
+    Couple-facing store CTAs should use clientAppStores instead of journey_settings. */
 export function pickAppUrl(
   envUrl: string | null | undefined,
   settings?: { ios?: string | null; android?: string | null; web?: string | null } | null,
