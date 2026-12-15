@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { decideMfaGate } from "./mfaGate.ts";
 import { liveMcpScopesForUser, resolveOAuthStaffUser } from "./mcp/oauth/staffUser.ts";
-import { eventSource } from "./eventSource.ts";
+import { eventSource, isMissingRelationError, resetOfficeEventsTableCache } from "./eventSource.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const migration = readFileSync(join(root, "supabase/migrations/00269_audit_a1_a4_access_fixes.sql"), "utf8");
@@ -59,6 +59,25 @@ describe("A1 app-layer active staff", () => {
   it("office eventSource reads xos_staff_events after column revokes", () => {
     assert.equal(eventSource(false).events, "xos_staff_events");
     assert.equal(eventSource(true).events, "xos_fs_events");
+  });
+
+  it("treats PostgREST missing-table errors as deploy-fallback signals", () => {
+    assert.equal(isMissingRelationError({ code: "PGRST205", message: "Could not find the table" }), true);
+    assert.equal(isMissingRelationError({ code: "42P01", message: "relation does not exist" }), true);
+    assert.equal(isMissingRelationError({ code: "42501", message: "permission denied for column" }), false);
+    resetOfficeEventsTableCache();
+  });
+
+  it("routes office event reads through resolveEventSource / selectEventRow helpers", () => {
+    const eventSourceSrc = readFileSync(join(root, "src/lib/eventSource.ts"), "utf8");
+    assert.match(eventSourceSrc, /resolveOfficeEventsTable/);
+    assert.match(eventSourceSrc, /resolveEventSource/);
+    assert.match(eventSourceSrc, /selectEventRow/);
+    assert.match(eventsActions, /selectEventRow/);
+    const chip = readFileSync(join(root, "src/components/EventChip.tsx"), "utf8");
+    assert.match(chip, /resolveEventSource/);
+    const docRender = readFileSync(join(root, "src/lib/documentRender.ts"), "utf8");
+    assert.match(docRender, /createAdminClient/);
   });
 });
 

@@ -129,4 +129,65 @@ describe("00269 audit A1–A4 access fixes", { timeout: 180_000 }, () => {
     });
     assert.equal(rows[0]?.internal_notes, "SECRET NOTE");
   });
+
+  it("A2: staff select * / update returning / payments embed still work; hosts denied on secrets", async () => {
+    // Seed a payment so we can exercise event:events(...) style joins.
+    await asServiceRole(db, async () => {
+      await db.exec(`
+        insert into payments (id, event_id, amount, method, status, paid_at)
+        values ('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', '${eventId}', 100, 'cash', 'approved', now())
+        on conflict (id) do nothing;
+      `);
+    });
+
+    const staffStar = await asUser(db, activeStaff, async () => {
+      const r = await db.query(`select * from xos_staff_events where id = $1`, [eventId]);
+      return r.rows as { internal_notes: string | null; pay_token: string | null }[];
+    });
+    assert.equal(staffStar.length, 1);
+    assert.equal(staffStar[0].internal_notes, "SECRET NOTE");
+    assert.ok(staffStar[0].pay_token);
+
+    // UPDATE … RETURNING safe cols on base events (staff write policy).
+    const returned = await asUser(db, activeStaff, async () => {
+      const r = await db.query(
+        `update events set name = name where id = $1 returning id, name`,
+        [eventId],
+      );
+      return r.rows as { id: string; name: string }[];
+    });
+    assert.equal(returned.length, 1);
+    assert.equal(returned[0].id, eventId);
+
+    // Returning a revoked column from base events fails for authenticated staff.
+    const retSecretErr = await asUser(db, activeStaff, () =>
+      errorOf(() =>
+        db.query(`update events set name = name where id = $1 returning internal_notes`, [eventId]),
+      ),
+    );
+    assert.ok(retSecretErr && /permission denied|column/i.test(retSecretErr), retSecretErr ?? "expected deny");
+
+    // Embed-style join from payments → events (safe cols) works for staff.
+    const embed = await asUser(db, activeStaff, async () => {
+      const r = await db.query(
+        `select p.id, e.name, e.event_date
+           from payments p
+           join events e on e.id = p.event_id
+          where p.id = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'`,
+      );
+      return r.rows;
+    });
+    assert.equal(embed.length, 1);
+
+    // Host denied on secrets (and select * which includes them).
+    const hostStarErr = await asUser(db, couple, () =>
+      errorOf(() => db.query(`select * from events where id = $1`, [eventId])),
+    );
+    assert.ok(hostStarErr && /permission denied|column/i.test(hostStarErr), hostStarErr ?? "expected deny");
+
+    const hostSecretErr = await asUser(db, couple, () =>
+      errorOf(() => db.query(`select internal_notes, pay_token from events where id = $1`, [eventId])),
+    );
+    assert.ok(hostSecretErr && /permission denied|column/i.test(hostSecretErr), hostSecretErr ?? "expected deny");
+  });
 });

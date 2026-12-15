@@ -57,10 +57,12 @@ export default function EventChip({
   const load = useCallback(async () => {
     setLoading(true);
     const supabase = createClient();
+    const { resolveEventSource } = await import("@/lib/eventSource");
+    const src = await resolveEventSource(supabase, false);
     const [{ data: event }, { data: payments }, { data: schedule }, { data: staff }, { data: notes }] =
       await Promise.all([
         supabase
-          .from("events")
+          .from(src.events)
           .select(
             "id, name, event_date, setup_time, start_time, end_time, guest_count, deposit_value, overtime_fee, travel_fee, discount1_amount, discount2_amount, package_price_override, package_price_locked, internal_notes, custom_fields, event_type:event_types(name), status:event_statuses(name, color, text_color), client:clients(id, first_name, last_name, cell_phone, email), venue:venues(name, address, city), package:packages(name, default_price)"
           )

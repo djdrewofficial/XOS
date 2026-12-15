@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getMe } from "@/lib/auth";
-import { eventSource } from "@/lib/eventSource";
+import { resolveEventSource } from "@/lib/eventSource";
 
 function clean(v: FormDataEntryValue | null): string | null {
   const s = (v ?? "").toString().trim();
@@ -51,7 +51,7 @@ export async function submitReceipt(formData: FormData) {
   if (!purchasedOn) throw new Error("Enter the purchase date.");
 
   if (eventId) {
-    const src = eventSource(me.fieldStaff);
+    const src = await resolveEventSource(supabase, me.fieldStaff);
     const { data: assign } = await supabase
       .from(src.eventStaff)
       .select("id")

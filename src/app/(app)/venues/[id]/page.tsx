@@ -6,7 +6,7 @@ import { updateVenue, addVenueContact, removeVenueContact, addVenueRoom, geocode
 import SaveButton from "@/components/SaveButton";
 
 import { getMe } from "@/lib/auth";
-import { eventSource } from "@/lib/eventSource";
+import { resolveEventSource } from "@/lib/eventSource";
 
 export const dynamic = "force-dynamic";
 
@@ -19,7 +19,7 @@ export default async function VenueDetailPage({
   const supabase = await createClient();
   // field staff: fee-free venue view + only their assigned events (00217/00218)
   const fieldStaff = !!(await getMe(supabase))?.fieldStaff;
-  const src = eventSource(fieldStaff);
+  const src = await resolveEventSource(supabase, fieldStaff);
 
   const [{ data: venueRow }, { data: contacts }, { data: rooms }, { data: categories }, { data: events }] = await Promise.all([
     supabase.from(src.venues).select("*").eq("id", id).single(),

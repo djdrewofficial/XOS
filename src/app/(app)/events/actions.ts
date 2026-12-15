@@ -1445,16 +1445,18 @@ export async function updateEventLinks(eventId: string, formData: FormData) {
   await requireModule("events", "edit", { mode: "throw" });
   await officeOnly();
   const supabase = await createClient();
-  const { data: event } = await supabase
-    .from("events")
-    .select("custom_fields")
-    .eq("id", eventId)
-    .single();
+  const { selectEventRow } = await import("@/lib/eventSource");
+  const { data: event } = await selectEventRow<{ custom_fields?: Record<string, string> | null }>(
+    supabase,
+    eventId,
+    "custom_fields",
+  );
   const cf = { ...((event?.custom_fields as Record<string, string>) ?? {}) };
   cf.vibo_link = clean(formData.get("vibo_link")) ?? "";
   cf.gdrive_timeline = clean(formData.get("gdrive_timeline")) ?? "";
   cf.gdrive_folder = clean(formData.get("gdrive_folder")) ?? "";
   cf.photobooth_gallery = clean(formData.get("photobooth_gallery")) ?? "";
+  // UPDATE of revoked columns is fine without SELECT; do not .select() secrets back.
   const { error } = await supabase.from("events").update({ custom_fields: cf }).eq("id", eventId);
   if (error) throw new Error(error.message);
   revalidatePath(`/events/${eventId}`);

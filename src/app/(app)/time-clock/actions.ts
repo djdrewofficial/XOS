@@ -5,7 +5,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getMe, requireModule } from "@/lib/auth";
 import { requireOffice } from "@/lib/fieldStaff";
-import { eventSource } from "@/lib/eventSource";
+import { resolveEventSource } from "@/lib/eventSource";
 import {
   buildDayShiftHandoffPunches,
   findOpenPunch,
@@ -142,7 +142,7 @@ async function loadEmployeeAssignments(
   empId: string,
   fieldStaff: boolean,
 ): Promise<StaffHomeAssignment[]> {
-  const src = eventSource(fieldStaff);
+  const src = await resolveEventSource(supabase, fieldStaff);
   const { data } = await supabase
     .from(src.eventStaff)
     .select(
@@ -172,7 +172,7 @@ async function loadAssignmentById(
   fieldStaff: boolean,
   eventStaffId: string,
 ): Promise<StaffHomeAssignment | null> {
-  const src = eventSource(fieldStaff);
+  const src = await resolveEventSource(supabase, fieldStaff);
   const { data } = await supabase
     .from(src.eventStaff)
     .select(

@@ -109,7 +109,7 @@ import {
 import EventFireflies, { type FFMeeting, type FFSuggestion } from "@/components/EventFireflies";
 import { firefliesConfigured } from "@/lib/fireflies";
 import { moduleAccess, getMe } from "@/lib/auth";
-import { eventSource } from "@/lib/eventSource";
+import { resolveEventSource } from "@/lib/eventSource";
 import { helperAllowed } from "@/lib/helperAccess";
 import type { ConvRow } from "@/components/InboxShell";
 import SigningChecklist from "@/components/SigningChecklist";
@@ -306,13 +306,16 @@ export default async function EventDetailPage({
     { data: journeySettings },
     { data: emailTemplates },
   ] = await Promise.all([
-    supabase
-      .from(eventSource(false).events)
-      .select(
-        "*, client:clients(*), status:event_statuses(*), venue:venues(*), package:packages(*), event_type:event_types(*), salesperson:employees(*), inquiry_source:inquiry_sources(*)"
-      )
-      .eq("id", id)
-      .maybeSingle<XEvent & { inquiry_source: { name: string } | null }>(),
+    (async () => {
+      const src = await resolveEventSource(supabase, false);
+      return supabase
+        .from(src.events)
+        .select(
+          "*, client:clients(*), status:event_statuses(*), venue:venues(*), package:packages(*), event_type:event_types(*), salesperson:employees(*), inquiry_source:inquiry_sources(*)"
+        )
+        .eq("id", id)
+        .maybeSingle<XEvent & { inquiry_source: { name: string } | null }>();
+    })(),
     supabase.from("scheduled_payments").select("*").eq("event_id", id).order("seq"),
     supabase.from("payments").select("*").eq("event_id", id).is("deleted_at", null).order("paid_at"),
     supabase.from("event_notes").select("*").eq("event_id", id).order("created_at", { ascending: false }),
