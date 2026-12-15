@@ -127,12 +127,12 @@ describe("sign-in files", () => {
     assert.doesNotMatch(notes, /chatComplete|openai/);
     assert.doesNotMatch(avoid, /chatComplete|openai/);
     const mobileAssistant = readFileSync(join(root, "src/app/api/mobile/assistant/route.ts"), "utf8");
-    const webAssistant = readFileSync(join(root, "src/app/api/assistant/chat/route.ts"), "utf8");
+    // Web top-bar assistant chat was removed; mobile keeps the Bearer route.
+    assert.equal(existsSync(join(root, "src/app/api/assistant/chat/route.ts")), false);
     // M4: use getMobileMe (same RBAC as web) — never invent master_admin from a bare login.
     assert.match(mobileAssistant, /getMobileMe/);
     assert.match(mobileAssistant, /accountType !== "staff"/);
     assert.match(mobileAssistant, /master_admin/);
-    assert.match(webAssistant, /requireApiMaster/);
     assert.match(readFileSync(join(root, "src/lib/openai.ts"), "utf8"), /OPENAI_API_KEY/);
   });
 });

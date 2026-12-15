@@ -281,7 +281,8 @@ describe("AI consent schema and call sites", () => {
     assert.doesNotMatch(read("src/lib/eventAI.ts"), /contractClientHasAiConsent/);
     assert.doesNotMatch(read("src/lib/eventAI.ts"), /AI_CONSENT_BLOCKED/);
     assert.doesNotMatch(read("src/lib/eventAI.ts"), /answerAllowed|songLineAllowed|clientContactAllowed|consentedPeopleForEvent/);
-    assert.doesNotMatch(read("src/app/api/events/[id]/run-of-show/route.ts"), /contractClientHasAiConsent|AI_CONSENT_BLOCKED/);
+    assert.equal(existsSync(join(root, "src/app/api/events/[id]/run-of-show/route.ts")), false);
+    assert.doesNotMatch(read("src/lib/runOfShow.ts"), /contractClientHasAiConsent|AI_CONSENT_BLOCKED/);
     assert.doesNotMatch(read("src/lib/morningBriefing.ts"), /rowsForAi|consentedEventIds/);
     assert.doesNotMatch(read("src/app/(app)/events/[id]/spotify-export-actions.ts"), /contractClientHasAiConsent/);
     assert.doesNotMatch(read("src/app/(app)/events/[id]/page.tsx"), /AiConsentBadge/);
@@ -296,7 +297,8 @@ describe("AI consent schema and call sites", () => {
     assert.doesNotMatch(read("src/lib/highlevel.ts"), /marketingLatest\.size/);
     assert.doesNotMatch(read("src/lib/highlevel.ts"), /historyReadOk\s*\n\s*\?/);
     assert.match(read("src/lib/smsMarketingConsent.ts"), /if \(input\.history == null\) return false/);
-    assert.match(read("src/app/api/assistant/chat/route.ts"), /assistantTextHasDirectContact/);
+    assert.equal(existsSync(join(root, "src/app/api/assistant/chat/route.ts")), false);
+    assert.match(read("src/app/api/mobile/assistant/route.ts"), /assistantTextHasDirectContact/);
     assert.match(read("supabase/migrations/00215_sms_marketing_consent.sql"), /sms_marketing_consent_events/);
     assert.equal(existsSync(join(root, "src/app/api/music/recommend/route.ts")), false);
     assert.match(read("src/app/api/mobile/ai-consent/route.ts"), /action !== "grant" && action !== "withdraw"/);

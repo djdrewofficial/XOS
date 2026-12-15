@@ -107,9 +107,7 @@ import {
   type TemplateRow,
 } from "@/lib/scheduledComms";
 import EventFireflies, { type FFMeeting, type FFSuggestion } from "@/components/EventFireflies";
-import RunOfShowButton from "@/components/RunOfShowButton";
 import { firefliesConfigured } from "@/lib/fireflies";
-import { isOpenAIConfigured } from "@/lib/openai";
 import { moduleAccess, getMe } from "@/lib/auth";
 import { helperAllowed } from "@/lib/helperAccess";
 import type { ConvRow } from "@/components/InboxShell";
@@ -3482,9 +3480,6 @@ export default async function EventDetailPage({
         </div>
       </div>
 
-      {/* Run of Show */}
-      {ffCanEdit && <RunOfShowButton eventId={id} configured={isOpenAIConfigured()} />}
-
       {!eventPageV2 && internalNotesCard}
 
       {/* Fireflies calls */}
@@ -4291,7 +4286,6 @@ export default async function EventDetailPage({
             sourceColumnReady={planningSourceColumnReady}
             canEdit={planningPerms.canEdit}
             canManageAppAccess={planningPerms.canManageAppAccess}
-            readiness={readinessItems}
             dayOf={dayOfMoments}
             crew={hubStaff.map((s) => ({ role: s.role, employee: s.employee }))}
             sourceTools={
@@ -4374,7 +4368,6 @@ export default async function EventDetailPage({
                 <DoNotPlayPanel eventId={id} text={doNotPlayText} songs={doNotPlaySongs} canEdit={planningPerms.canEdit} />
               ) : null
             }
-            runOfShow={planningPerms.canEdit ? <RunOfShowButton eventId={id} configured={isOpenAIConfigured()} /> : null}
             snapshot={{ packageName: pkgName, addons: hubAddons }}
             otherSourceLink={
               resolvedSource === "xos" && viboLink ? (

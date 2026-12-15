@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
 /* XOS Assistant chat for the mobile app. Authenticates with the user's Supabase
    access token (Bearer header) instead of cookies — exempted from the cookie
    login-wall in middleware, verifies the token itself. Master Admin only while
-   the assistant is in training. Mirrors the web /api/assistant/chat. */
+   the assistant is in training. (Web top-bar chat was removed; mobile keeps this route.) */
 export async function POST(req: Request) {
   const token = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
   if (!token) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
