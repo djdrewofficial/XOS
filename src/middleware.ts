@@ -278,11 +278,11 @@ export async function middleware(request: NextRequest) {
   }
 
   // Permission gate: block screens the signed-in user lacks "view" access to.
-  // Master Admin bypasses; a user with no employee row is denied (routed to
-  // /no-access) unless they match the OWNER_EMAILS break-glass list. /no-access
-  // maps to no module, so redirecting there can never loop. The gate fails OPEN
-  // on any unexpected error — a guard must never take the whole app down
-  // (sensitive money/reports pages re-check server-side anyway).
+  // Master Admin bypasses; a user with no (active) employee row is denied
+  // (routed to /no-access) unless they match the OWNER_EMAILS break-glass list.
+  // /no-access maps to no module, so redirecting there can never loop. The gate
+  // fails CLOSED on unexpected errors for protected app routes — login, 2FA,
+  // account security, and password recovery stay reachable so the user can retry.
   if (user) {
     try {
       // Assurance level is read from the session JWT (no extra network hop) and
@@ -298,12 +298,30 @@ export async function middleware(request: NextRequest) {
       );
 
       let gate: Gate;
-      if (cached) {
+      if (cached?.kind === "staff" && cached.empId) {
+        // Permission cookie can outlive a deactivation by up to PERM_TTL_SEC —
+        // always re-check is_active so an existing session loses staff access.
+        const { data: empActive } = await supabase
+          .from("employees")
+          .select("is_active")
+          .eq("id", cached.empId)
+          .maybeSingle();
+        if (!empActive || empActive.is_active === false) {
+          gate = { kind: "nostaff" };
+          permSet = { value: "", maxAge: 0 };
+        } else {
+          gate = cached;
+        }
+      } else if (cached) {
         gate = cached;
       } else {
         const [{ data: acct }, { data: emp }] = await Promise.all([
           supabase.from("accounts").select("account_type").eq("auth_user_id", user.id).maybeSingle(),
-          supabase.from("employees").select("id, permission_tier").eq("auth_user_id", user.id).maybeSingle(),
+          supabase
+            .from("employees")
+            .select("id, permission_tier, is_active")
+            .eq("auth_user_id", user.id)
+            .maybeSingle(),
         ]);
 
         if (acct && acct.account_type !== "staff") {
@@ -318,7 +336,7 @@ export async function middleware(request: NextRequest) {
               maxAge: PERM_TTL_SEC,
             };
           }
-        } else if (emp && isRole(emp.permission_tier)) {
+        } else if (emp && emp.is_active !== false && isRole(emp.permission_tier)) {
           const role = emp.permission_tier;
           const empId = emp.id as string;
           let can: Record<string, Access> | null = null;
@@ -537,7 +555,24 @@ export async function middleware(request: NextRequest) {
         }
       }
     } catch (err) {
-      console.error("permission gate error (failing open):", err);
+      console.error("permission gate error (failing closed):", err);
+      // Keep sign-in / recovery / MFA enrollment reachable so a transient
+      // lookup failure is retryable instead of a lockout.
+      const recovery =
+        pathname.startsWith("/login") ||
+        pathname.startsWith("/2fa") ||
+        pathname.startsWith("/account/security") ||
+        pathname.startsWith("/auth/") ||
+        pathname.startsWith("/api/passkey/") ||
+        pathname.startsWith("/api/auth/");
+      if (!recovery) {
+        const url = request.nextUrl.clone();
+        url.pathname = "/login";
+        url.search = "";
+        url.searchParams.set("error", "session");
+        permSet = { value: "", maxAge: 0 };
+        return finish(NextResponse.redirect(withNext(url, request)));
+      }
     }
   }
 

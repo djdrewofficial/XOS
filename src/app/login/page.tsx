@@ -175,7 +175,13 @@ async function landingFor(userId: string | undefined): Promise<string> {
     ? await supabase.from("employees").select("permission_tier, landing_page").eq("auth_user_id", userId).maybeSingle()
     : { data: null };
   if (emp?.landing_page) return emp.landing_page;
-  const role = emp?.permission_tier || "master_admin";
+  // No employee row → company default (never invent master_admin). Owner
+  // break-glass without a row still lands on "/" via company_settings.
+  if (!emp?.permission_tier) {
+    const { data: cs } = await supabase.from("company_settings").select("landing_page").eq("id", true).maybeSingle();
+    return cs?.landing_page || "/";
+  }
+  const role = emp.permission_tier;
   const { data: rs } = await supabase.from("role_settings").select("landing_page").eq("role", role).maybeSingle();
   if (rs?.landing_page) return rs.landing_page;
   const { data: cs } = await supabase.from("company_settings").select("landing_page").eq("id", true).maybeSingle();

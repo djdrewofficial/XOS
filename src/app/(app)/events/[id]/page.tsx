@@ -109,6 +109,7 @@ import {
 import EventFireflies, { type FFMeeting, type FFSuggestion } from "@/components/EventFireflies";
 import { firefliesConfigured } from "@/lib/fireflies";
 import { moduleAccess, getMe } from "@/lib/auth";
+import { eventSource } from "@/lib/eventSource";
 import { helperAllowed } from "@/lib/helperAccess";
 import type { ConvRow } from "@/components/InboxShell";
 import SigningChecklist from "@/components/SigningChecklist";
@@ -306,7 +307,7 @@ export default async function EventDetailPage({
     { data: emailTemplates },
   ] = await Promise.all([
     supabase
-      .from("events")
+      .from(eventSource(false).events)
       .select(
         "*, client:clients(*), status:event_statuses(*), venue:venues(*), package:packages(*), event_type:event_types(*), salesperson:employees(*), inquiry_source:inquiry_sources(*)"
       )

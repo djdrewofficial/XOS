@@ -103,19 +103,13 @@ async function actorName(supabase: Awaited<ReturnType<typeof createClient>>): Pr
 
 type Tier = "master_admin" | "admin" | "salesperson" | "employee";
 
-/** Current signed-in user's permission tier. No employee row ⇒ treated as the
-    owner (master_admin), matching the dashboard's default (page.tsx). */
-async function currentTier(supabase: Awaited<ReturnType<typeof createClient>>): Promise<Tier> {
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return "employee";
-  const { data: emp } = await supabase
-    .from("employees")
-    .select("permission_tier")
-    .eq("auth_user_id", user.id)
-    .maybeSingle();
-  return ((emp?.permission_tier as Tier | undefined) ?? "master_admin");
+/** Current signed-in user's permission tier via getMe. Lookup failures and
+    missing/inactive employee rows deny (never invent master_admin). Owner
+    break-glass without an employee row still resolves inside getMe. */
+async function currentTier(supabase: Awaited<ReturnType<typeof createClient>>): Promise<Tier | null> {
+  const me = await getMe(supabase);
+  if (!me || me.accountType !== "staff") return null;
+  return me.role as Tier;
 }
 
 /** Throw unless the current user holds one of the allowed tiers. */
@@ -124,7 +118,7 @@ async function requireTier(
   allowed: Tier[]
 ): Promise<void> {
   const tier = await currentTier(supabase);
-  if (!allowed.includes(tier)) throw new Error("Not authorized.");
+  if (!tier || !allowed.includes(tier)) throw new Error("Not authorized.");
 }
 
 function eventPayload(formData: FormData) {

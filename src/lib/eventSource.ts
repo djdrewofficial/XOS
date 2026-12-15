@@ -1,17 +1,23 @@
 /* Where event data is read from, per viewer.
 
-   Office tiers read the base tables. Field staff (employee / marketing — see
-   Me.fieldStaff) read the money-free definer views from migration 00217, which
-   only return events they are assigned to and drop every price / fee / amount
-   column. After migration 00218 the base tables are denied to field staff at
-   the database level, so anything a field-staff page reads MUST go through here.
+   Office tiers read xos_staff_events (migration 00269): a security-definer full
+   row so internal notes / pay tokens stay readable after those columns are
+   revoked from authenticated on the base events table. Field staff (employee /
+   marketing — see Me.fieldStaff) read the money-free definer views from
+   migration 00217, which only return events they are assigned to and drop every
+   price / fee / amount column. After migration 00218 the base tables are denied
+   to field staff at the database level, so anything a field-staff page reads
+   MUST go through here.
+
+   Couples/hosts still query base `events` for the safe columns the client app
+   names; secrets are column-revoked there.
 
    The XOS Mobile app mirrors this file (src/lib/eventSource.ts there) — keep
    the view names and columns in step. */
 
 export type EventSource = {
   fieldStaff: boolean;
-  events: "events" | "xos_fs_events";
+  events: "xos_staff_events" | "xos_fs_events";
   venues: "venues" | "xos_fs_venues";
   packages: "packages" | "xos_fs_packages";
   eventAddons: "event_addons" | "xos_fs_event_addons";
@@ -32,7 +38,7 @@ export function eventSource(fieldStaff: boolean): EventSource {
       }
     : {
         fieldStaff: false,
-        events: "events",
+        events: "xos_staff_events",
         venues: "venues",
         packages: "packages",
         eventAddons: "event_addons",
