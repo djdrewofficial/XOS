@@ -100,6 +100,11 @@ export function actionIsCrewSend(type: string | undefined | null): boolean {
   return !!type && CREW_SEND_TYPES.has(type);
 }
 
+/** Crew-only send helpers (e.g. Employee Event Details) belong on Crew & Gear, not the header primary. */
+export function isCrewSendHelper(helper: Pick<MenuHelper, "actions">): boolean {
+  return groupForHelperActions(helper.actions) === "send_to_crew";
+}
+
 export function helperHasSend(actions: HelperAction[] | null | undefined): boolean {
   return (actions ?? []).some((a) => actionIsSend(a.type));
 }

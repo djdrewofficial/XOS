@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { setEventPlanningSource } from "@/app/(app)/events/actions";
 import SaveButton from "@/components/SaveButton";
 import PlanningAppAccessCard, { type PlanningAppAccessData } from "@/components/event-v2/PlanningAppAccessCard";
+import EventTabLayout from "@/components/event-v2/EventTabLayout";
 import type { PlanningSource } from "@/lib/eventPageV2/planningSource";
 import type { DayOfMoment } from "@/lib/eventPageV2/readiness";
 import { staffOfficeName, type StaffNameFields } from "@/lib/staffDisplayName";
@@ -52,8 +53,20 @@ export default function EventPlanningTab({
   planningCall: ReactNode;
   internalNotes: ReactNode;
 }) {
+  const sidebar = (
+    <>
+      <PlanningAppAccessCard eventId={eventId} data={appAccess} canManage={canManageAppAccess} />
+      {guestReports}
+      <div id="planning-call" className="min-w-0 space-y-3">
+        <h2 className="card-title mb-0">Planning call</h2>
+        {planningCall}
+      </div>
+      {internalNotes}
+    </>
+  );
+
   return (
-    <div className="mx-auto max-w-3xl space-y-5">
+    <EventTabLayout sidebar={sidebar}>
       {/* Source switch */}
       <div className="card p-4 sm:p-5" id="planner">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -172,17 +185,6 @@ export default function EventPlanningTab({
           </ol>
         )}
       </div>
-
-      <PlanningAppAccessCard eventId={eventId} data={appAccess} canManage={canManageAppAccess} />
-
-      {guestReports}
-
-      <div id="planning-call">
-        <h2 className="card-title mb-2">Planning call</h2>
-        {planningCall}
-      </div>
-
-      {internalNotes}
-    </div>
+    </EventTabLayout>
   );
 }

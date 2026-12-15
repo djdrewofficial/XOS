@@ -174,7 +174,12 @@ function V2EventPage({ event, activeTab }: { event: PreviewEvent; activeTab: Eve
           todayYmd: TODAY_YMD,
           headline: event.headline,
           subhead: event.subhead,
-          primaryHelper: event.primaryHelper,
+          // Crew-send helpers render on Crew & Gear, not Overview / header.
+          primaryHelper:
+            event.primaryHelper?.title === "Employee Event Details" ||
+            event.primaryHelper?.button_text?.toLowerCase().includes("crew")
+              ? null
+              : event.primaryHelper,
         }}
         showLegacyChecklist={false}
         legacyChecklist={null}
@@ -252,6 +257,19 @@ function V2EventPage({ event, activeTab }: { event: PreviewEvent; activeTab: Eve
         eventId={event.id}
         currentPackageId={event.pkg.id}
         addAddonAction={noopAction}
+        packageDescription={
+          event.pkg.name
+            ? `Professional DJ/MC coverage for ${event.pkg.hours ?? 5} hours.\nIncludes sound system, wireless mics, and basic dance-floor lighting.`
+            : null
+        }
+        packageDescriptionEditor={
+          <details>
+            <summary className="cursor-pointer font-semibold text-brand hover:underline dark:text-brand-lighter">
+              Edit description
+            </summary>
+            <p className="mt-1 text-[11px] text-zinc-400">Preview only — edits are disabled here.</p>
+          </details>
+        }
         addPaymentForm={
           <form className="mb-3 flex flex-wrap items-end gap-2">
             <input type="number" placeholder="Amount" className="input w-28" readOnly />
@@ -270,13 +288,13 @@ function V2EventPage({ event, activeTab }: { event: PreviewEvent; activeTab: Eve
         }
         expensesBlock={
           <div className="card p-4">
-            <h2 className="card-title">Expenses</h2>
+            <h2 className="card-title">Event expenses</h2>
             <p className="text-sm text-zinc-500">None logged</p>
           </div>
         }
         tripsBlock={
           <div className="card p-4">
-            <h2 className="card-title">Trips</h2>
+            <h2 className="card-title">Trip tracker</h2>
             <p className="text-sm text-zinc-500">None logged</p>
           </div>
         }
@@ -444,6 +462,12 @@ function V2EventPage({ event, activeTab }: { event: PreviewEvent; activeTab: Eve
         overdueOnEvent={[]}
         gearReady
         equipmentChecklist={<p className="text-sm text-zinc-500">Classic equipment checklist (preview).</p>}
+        crewHelper={
+          event.primaryHelper?.title === "Employee Event Details" ||
+          event.primaryHelper?.id === "h-crew"
+            ? event.primaryHelper
+            : { id: "h-crew", button_text: "Employee event details", title: "Employee Event Details" }
+        }
       />
     </div>
   );
@@ -568,7 +592,9 @@ function V2EventPage({ event, activeTab }: { event: PreviewEvent; activeTab: Eve
             </div>
           </div>
           <div className="hidden shrink-0 gap-2 md:flex">
-            {event.primaryHelper && (
+            {event.primaryHelper &&
+              event.primaryHelper.title !== "Employee Event Details" &&
+              event.primaryHelper.id !== "h-crew" && (
               <button type="button" className="btn-primary px-4 py-2 text-sm">
                 {event.primaryHelper.button_text}
               </button>
@@ -583,14 +609,22 @@ function V2EventPage({ event, activeTab }: { event: PreviewEvent; activeTab: Eve
       <EventTabsV2 tabs={tabSpecs} active={activeTab} basePath={basePath} />
 
       <div className="fixed inset-x-0 bottom-0 z-40 flex gap-2 border-t border-zinc-200 bg-white p-3 md:hidden dark:border-white/10 dark:bg-[#0b0913]">
-        {event.primaryHelper && (
+        {event.primaryHelper &&
+          event.primaryHelper.title !== "Employee Event Details" &&
+          event.primaryHelper.id !== "h-crew" && (
           <button type="button" className="btn-primary min-w-0 flex-1 py-2.5 text-sm">
             {event.primaryHelper.button_text}
           </button>
         )}
         <button
           type="button"
-          className={`btn-ghost py-2.5 text-sm ${event.primaryHelper ? "px-4" : "flex-1"}`}
+          className={`btn-ghost py-2.5 text-sm ${
+            event.primaryHelper &&
+            event.primaryHelper.title !== "Employee Event Details" &&
+            event.primaryHelper.id !== "h-crew"
+              ? "px-4"
+              : "flex-1"
+          }`}
         >
           Actions ▾
         </button>
