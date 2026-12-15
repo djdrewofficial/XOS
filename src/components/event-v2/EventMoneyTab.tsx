@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { money } from "@/lib/types";
 import { PayerTag } from "@/components/payer/PayerBalanceStrip";
 import AddonPicker from "@/components/AddonPicker";
@@ -72,6 +72,7 @@ export default function EventMoneyTab({
   pendingPaymentsNotice,
   paymentControls,
   removedPaymentsBlock,
+  afterTotals,
 }: {
   totals: MoneyTabTotals;
   pkg: MoneyTabPackage;
@@ -103,6 +104,8 @@ export default function EventMoneyTab({
   /** Edit / confirm / remove controls per payment id. */
   paymentControls?: Record<string, ReactNode>;
   removedPaymentsBlock?: ReactNode;
+  /** Copy pay link / venue-paid notice / schedule rebalance — after totals, before package. */
+  afterTotals?: ReactNode;
 }) {
   const collectedPct = totals.total > 0 ? Math.min(100, Math.round((totals.collected / totals.total) * 1000) / 10) : 0;
   // Money shows lines/gear only — staff on a box is Crew & Gear, not a reason to show the card.
@@ -190,16 +193,131 @@ export default function EventMoneyTab({
     </div>
   );
 
+  const paymentsCard = (
+    <div className="card p-4">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <h2 className="card-title mb-0">Payments</h2>
+        {canRecordVenueCheck && recordVenueCheckForm}
+      </div>
+      {/* Narrow sidebar: stack the add-payment controls full-width */}
+      <div className="[&_form]:mb-0 [&_form]:flex [&_form]:flex-col [&_form]:items-stretch [&_form]:gap-2 [&_input]:w-full [&_select]:w-full [&_label]:block">
+        {addPaymentForm}
+      </div>
+      {pendingPaymentsNotice}
+      <ul className="mt-3 divide-y divide-zinc-100 dark:divide-white/[0.06]">
+        {payments.map((p) => {
+          const from =
+            p.payer === "venue" ? totals.venueLabel : p.payer === "client" ? "Client" : null;
+          return (
+            <li key={p.id} className="py-2.5 first:pt-0">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-zinc-700 dark:text-zinc-200">
+                    {new Date(p.paidAt).toLocaleDateString()}
+                  </p>
+                  <p className="mt-0.5 text-xs text-zinc-500">
+                    {p.method}
+                    {from ? ` · ${from}` : ""}
+                    {p.reason ? ` · ${p.reason}` : ""}
+                    {p.status === "pending" && (
+                      <span className="ml-1 text-[10px] font-semibold uppercase text-amber-700">Pending</span>
+                    )}
+                  </p>
+                </div>
+                <p
+                  className={`shrink-0 text-sm font-semibold ${
+                    p.status === "pending"
+                      ? "text-amber-600 dark:text-amber-400"
+                      : "text-emerald-600 dark:text-emerald-400"
+                  }`}
+                >
+                  {money(p.amount)}
+                </p>
+              </div>
+              {p.notes && (
+                <p className="mt-1 whitespace-pre-line break-words text-[11px] text-zinc-500 dark:text-zinc-400">
+                  {p.notes}
+                </p>
+              )}
+              {paymentControls?.[p.id] && <div className="mt-1.5 text-xs">{paymentControls[p.id]}</div>}
+            </li>
+          );
+        })}
+        {payments.length === 0 && <li className="py-2 text-sm text-zinc-500">No payments yet.</li>}
+      </ul>
+    </div>
+  );
+
   const sidebar = (
     <>
-      {expensesBlock}
+      {paymentsCard}
+      {removedPaymentsBlock}
       {tripsBlock}
     </>
   );
 
+  const profitSection = profit ? (
+    <div className="min-w-0">
+      <h2 className="card-title">Profit by service</h2>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[20rem] text-left text-sm">
+          <thead>
+            <tr className="border-b border-zinc-100 text-[11px] font-semibold uppercase tracking-wide text-zinc-500 dark:border-white/10">
+              <th className="py-2 pr-3">Box</th>
+              <th className="py-2 pr-3 text-right">Revenue</th>
+              <th className="py-2 pr-3 text-right">Cost</th>
+              <th className="py-2 text-right">Profit</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-zinc-100 dark:divide-white/[0.06]">
+            {profit.rows.map((r) => (
+              <tr key={r.categoryId}>
+                <td className="py-2 pr-3">{r.name}</td>
+                <td className="py-2 pr-3 text-right">{money(r.revenue)}</td>
+                <td className="py-2 pr-3 text-right text-red-700 dark:text-red-300">−{money(r.cost)}</td>
+                <td className={`py-2 text-right font-semibold ${r.profit >= 0 ? "text-emerald-600" : "text-red-600"}`}>
+                  {money(r.profit)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot>
+            <tr className="border-t border-zinc-200 dark:border-white/10">
+              <td className="py-2 pr-3 font-bold">Total</td>
+              <td className="py-2 pr-3 text-right font-bold">{money(profit.totalRevenue)}</td>
+              <td className="py-2 pr-3 text-right font-bold">−{money(profit.totalCost)}</td>
+              <td
+                className={`py-2 text-right text-lg font-black ${
+                  profit.totalProfit >= 0 ? "text-emerald-600" : "text-red-600"
+                }`}
+              >
+                {money(profit.totalProfit)}
+              </td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+      <dl className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
+        <div className="flex justify-between gap-3">
+          <dt className="text-zinc-500">Margin</dt>
+          <dd>{profit.marginPct != null ? `${profit.marginPct}%` : "-"}</dd>
+        </div>
+        <div className="flex justify-between gap-3">
+          <dt className="text-zinc-500">Fee per guest</dt>
+          <dd>{profit.feePerGuest != null ? money(profit.feePerGuest) : "-"}</dd>
+        </div>
+      </dl>
+    </div>
+  ) : null;
+
   return (
     <EventTabLayout sidebar={sidebar}>
-      {/* 1. Package + services / add-ons */}
+      {/* 1. Totals / balance first (above pay link + package) */}
+      {totalsCard}
+
+      {afterTotals}
+
+      {/* 2. Package + services / add-ons */}
       <div className="card p-5">
         {canEdit && feeFields && saveFees ? (
           <InlineEditCard fields={feeFields} save={saveFees} editLabel="Edit fees">
@@ -262,126 +380,23 @@ export default function EventMoneyTab({
         )}
       </div>
 
-      {/* 2. Totals / balance (per payer when enabled) */}
-      {totalsCard}
-
-      {/* 3. Payments */}
-      <div className="card p-5">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="card-title mb-0">Payments</h2>
-          {canRecordVenueCheck && recordVenueCheckForm}
-        </div>
-        {addPaymentForm}
-        {pendingPaymentsNotice}
-        <div className="mt-3 overflow-x-auto">
-          <table className="w-full min-w-[32rem] text-left text-sm">
-            <thead>
-              <tr className="border-b border-zinc-100 text-[11px] font-semibold uppercase tracking-wide text-zinc-500 dark:border-white/10">
-                <th className="py-2 pr-3">Date</th>
-                <th className="py-2 pr-3">Method</th>
-                <th className="py-2 pr-3">From</th>
-                <th className="py-2 pr-3">Reason</th>
-                <th className="py-2 text-right">Amount</th>
-              </tr>
-            </thead>
-            <tbody>
-              {payments.map((p) => (
-                <Fragment key={p.id}>
-                <tr className={paymentControls?.[p.id] || p.notes ? "" : "border-b border-zinc-100 dark:border-white/[0.06]"}>
-                  <td className="py-2 pr-3 text-zinc-700 dark:text-zinc-200">
-                    {new Date(p.paidAt).toLocaleDateString()}
-                  </td>
-                  <td className="py-2 pr-3">{p.method}</td>
-                  <td className="py-2 pr-3">
-                    {p.payer === "venue" ? totals.venueLabel : p.payer === "client" ? "Client" : "-"}
-                    {p.status === "pending" && (
-                      <span className="ml-1 text-[10px] font-semibold uppercase text-amber-700">Pending</span>
-                    )}
-                  </td>
-                  <td className="py-2 pr-3 text-zinc-500">{p.reason ?? "-"}</td>
-                  <td
-                    className={`py-2 text-right font-semibold ${
-                      p.status === "pending" ? "text-amber-600 dark:text-amber-400" : "text-emerald-600 dark:text-emerald-400"
-                    }`}
-                  >
-                    {money(p.amount)}
-                  </td>
-                </tr>
-                {(paymentControls?.[p.id] || p.notes) && (
-                  <tr className="border-b border-zinc-100 dark:border-white/[0.06]">
-                    <td colSpan={5} className="pb-2 text-xs">
-                      {p.notes && (
-                        <div className="mb-1 whitespace-pre-line break-words text-zinc-500 dark:text-zinc-400">{p.notes}</div>
-                      )}
-                      {paymentControls?.[p.id]}
-                    </td>
-                  </tr>
-                )}
-                </Fragment>
-              ))}
-              {payments.length === 0 && (
-                <tr>
-                  <td colSpan={5} className="py-3 text-zinc-500">
-                    No payments yet.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {removedPaymentsBlock}
-
       {scheduleBlock}
 
-      {profit && (
+      {/* Profit + event expenses share one card (expenses feed cost/profit) */}
+      {(profitSection || expensesBlock) && (
         <div className="card p-5">
-          <h2 className="card-title">Profit by service</h2>
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[28rem] text-left text-sm">
-              <thead>
-                <tr className="border-b border-zinc-100 text-[11px] font-semibold uppercase tracking-wide text-zinc-500 dark:border-white/10">
-                  <th className="py-2 pr-3">Box</th>
-                  <th className="py-2 pr-3 text-right">Revenue</th>
-                  <th className="py-2 pr-3 text-right">Cost</th>
-                  <th className="py-2 text-right">Profit</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-zinc-100 dark:divide-white/[0.06]">
-                {profit.rows.map((r) => (
-                  <tr key={r.categoryId}>
-                    <td className="py-2 pr-3">{r.name}</td>
-                    <td className="py-2 pr-3 text-right">{money(r.revenue)}</td>
-                    <td className="py-2 pr-3 text-right text-red-700 dark:text-red-300">−{money(r.cost)}</td>
-                    <td className={`py-2 text-right font-semibold ${r.profit >= 0 ? "text-emerald-600" : "text-red-600"}`}>
-                      {money(r.profit)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-              <tfoot>
-                <tr className="border-t border-zinc-200 dark:border-white/10">
-                  <td className="py-2 pr-3 font-bold">Total</td>
-                  <td className="py-2 pr-3 text-right font-bold">{money(profit.totalRevenue)}</td>
-                  <td className="py-2 pr-3 text-right font-bold">−{money(profit.totalCost)}</td>
-                  <td className={`py-2 text-right text-lg font-black ${profit.totalProfit >= 0 ? "text-emerald-600" : "text-red-600"}`}>
-                    {money(profit.totalProfit)}
-                  </td>
-                </tr>
-              </tfoot>
-            </table>
+          <div className={`grid gap-5 ${profitSection && expensesBlock ? "lg:grid-cols-2" : ""}`}>
+            {profitSection}
+            {expensesBlock && (
+              <div
+                className={`min-w-0 ${
+                  profitSection ? "border-t border-zinc-100 pt-5 lg:border-l lg:border-t-0 lg:pl-5 lg:pt-0 dark:border-white/10" : ""
+                }`}
+              >
+                {expensesBlock}
+              </div>
+            )}
           </div>
-          <dl className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
-            <div className="flex justify-between gap-3">
-              <dt className="text-zinc-500">Margin</dt>
-              <dd>{profit.marginPct != null ? `${profit.marginPct}%` : "-"}</dd>
-            </div>
-            <div className="flex justify-between gap-3">
-              <dt className="text-zinc-500">Fee per guest</dt>
-              <dd>{profit.feePerGuest != null ? money(profit.feePerGuest) : "-"}</dd>
-            </div>
-          </dl>
         </div>
       )}
     </EventTabLayout>
@@ -509,9 +524,9 @@ export function RecordVenueCheckButton({
       <summary className="cursor-pointer list-none rounded-lg bg-amber-400/15 px-3 py-1.5 font-semibold text-amber-900 hover:bg-amber-400/25 dark:text-amber-100 [&::-webkit-details-marker]:hidden">
         Record venue check
       </summary>
-      <form action={action} className="mt-2 flex flex-wrap items-end gap-2 rounded-lg border border-amber-200/60 bg-amber-50/50 p-2 dark:border-amber-500/20 dark:bg-amber-500/5">
+      <form action={action} className="mt-2 flex flex-col gap-2 rounded-lg border border-amber-200/60 bg-amber-50/50 p-2 dark:border-amber-500/20 dark:bg-amber-500/5">
         <input type="hidden" name="billing_partner_id" value={partnerId} />
-        <label>
+        <label className="block">
           <span className="label-xs">Amount</span>
           <input
             type="number"
@@ -519,18 +534,18 @@ export function RecordVenueCheckButton({
             name="amount"
             required
             defaultValue={defaultAmount != null ? defaultAmount.toFixed(2) : undefined}
-            className="input w-28"
+            className="input w-full"
           />
         </label>
-        <label>
+        <label className="block">
           <span className="label-xs">Date</span>
-          <input type="date" name="paid_at" className="input w-36" />
+          <input type="date" name="paid_at" className="input w-full" />
         </label>
-        <label className="min-w-[10rem] flex-1">
+        <label className="block">
           <span className="label-xs">Note</span>
           <input name="notes" placeholder="Check #" className="input w-full" />
         </label>
-        <SaveButton className="btn-primary px-3 py-1.5 text-xs" savedLabel="Recorded">
+        <SaveButton className="btn-primary w-full px-3 py-1.5 text-xs" savedLabel="Recorded">
           Save check
         </SaveButton>
       </form>

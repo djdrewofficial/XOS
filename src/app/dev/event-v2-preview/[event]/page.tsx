@@ -237,14 +237,18 @@ function V2EventPage({ event, activeTab }: { event: PreviewEvent; activeTab: Eve
 
   const money = (
     <div className="space-y-5" data-preview-panel="money">
-      <CopyPaymentLink url={event.payUrl} closed={event.payLinkClosed} />
-      {event.venueBilled && (
-        <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100">
-          Venue-paid event
-        </p>
-      )}
       <EventMoneyTab
         totals={event.totals}
+        afterTotals={
+          <>
+            <CopyPaymentLink url={event.payUrl} closed={event.payLinkClosed} />
+            {event.venueBilled && (
+              <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100">
+                Venue-paid event
+              </p>
+            )}
+          </>
+        }
         pkg={event.pkg}
         boxes={event.boxes}
         emptyBoxes={[]}
@@ -271,12 +275,12 @@ function V2EventPage({ event, activeTab }: { event: PreviewEvent; activeTab: Eve
           </details>
         }
         addPaymentForm={
-          <form className="mb-3 flex flex-wrap items-end gap-2">
-            <input type="number" placeholder="Amount" className="input w-28" readOnly />
-            <select className="input w-36" disabled defaultValue="Zelle">
+          <form className="mb-3 flex flex-col gap-2">
+            <input type="number" placeholder="Amount" className="input w-full" readOnly />
+            <select className="input w-full" disabled defaultValue="Zelle">
               <option>Zelle</option>
             </select>
-            <button type="button" className="btn-ghost px-4 py-2 text-xs">
+            <button type="button" className="btn-ghost w-full px-4 py-2 text-xs">
               Add Payment
             </button>
           </form>
@@ -287,10 +291,10 @@ function V2EventPage({ event, activeTab }: { event: PreviewEvent; activeTab: Eve
           ) : null
         }
         expensesBlock={
-          <div className="card p-4">
+          <>
             <h2 className="card-title">Event expenses</h2>
             <p className="text-sm text-zinc-500">None logged</p>
-          </div>
+          </>
         }
         tripsBlock={
           <div className="card p-4">
