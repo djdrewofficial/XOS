@@ -2218,9 +2218,10 @@ export default async function EventDetailPage({
 
   const feeRow = "flex justify-between py-1.5 text-sm";
 
-  const expensesBlock = (
-        <div className="card p-5">
-          <h2 className="card-title">Event Expenses</h2>
+  // Inner content — v2 Money nests this inside Profit by service; classic wraps its own card.
+  const expensesInner = (
+        <>
+          <h2 className="card-title">Event expenses</h2>
           <form action={addExpense.bind(null, id)} className="mb-4 grid grid-cols-2 gap-2">
             <input type="number" step="0.01" name="amount" placeholder="Amount" required className="input" />
             <input type="date" name="expense_date" className="input" />
@@ -2250,8 +2251,8 @@ export default async function EventDetailPage({
           </form>
           <ul className="divide-y divide-zinc-100 dark:divide-white/[0.06] text-sm">
             {(expenses ?? []).map((x) => (
-              <li key={x.id} className="flex items-center justify-between py-2">
-                <span className="text-zinc-600 dark:text-zinc-400">
+              <li key={x.id} className="flex items-center justify-between gap-2 py-2">
+                <span className="min-w-0 text-zinc-600 dark:text-zinc-400">
                   {x.expense_date} ·{" "}
                   <span className="rounded bg-black/[0.07] dark:bg-white/10 px-1.5 py-0.5 text-[10px] font-bold uppercase text-zinc-700 dark:text-zinc-300">
                     {(x.category as { name?: string } | null)?.name ?? "uncategorized"}
@@ -2259,7 +2260,7 @@ export default async function EventDetailPage({
                   {x.payee && <span className="text-zinc-700 dark:text-zinc-300">{x.payee}</span>}
                   {x.description && <span className="text-zinc-500"> — {x.description}</span>}
                 </span>
-                <span className="flex items-center gap-3">
+                <span className="flex shrink-0 items-center gap-3">
                   <span className="font-semibold text-red-700 dark:text-red-300">{money(x.amount)}</span>
                   <form action={deleteExpense.bind(null, id, x.id)}>
                     <button className="text-xs text-red-600 dark:text-red-400 hover:underline">✕</button>
@@ -2275,8 +2276,9 @@ export default async function EventDetailPage({
               <span className="font-bold text-red-700 dark:text-red-300">{money(expensesTotal)}</span>
             </div>
           )}
-        </div>
+        </>
   );
+  const expensesBlock = <div className="card p-5">{expensesInner}</div>;
 
   const tripsBlock = (
         <div className="card p-5">
@@ -4025,8 +4027,9 @@ export default async function EventDetailPage({
       </div>
     );
 
+    // Stacked for the Money tab sidebar (EventMoneyTab forces full-width controls).
     const moneyAddPaymentForm = (
-      <form action={addPaymentBound} className="mb-3 flex flex-wrap items-end gap-2">
+      <form action={addPaymentBound} className="mb-3 flex flex-col gap-2">
         <input
           type="number"
           step="0.01"
@@ -4034,14 +4037,14 @@ export default async function EventDetailPage({
           placeholder="Amount"
           required
           defaultValue={autofillAmount !== undefined ? autofillAmount.toFixed(2) : undefined}
-          className="input w-28"
+          className="input w-full"
         />
-        <select name="method" className="input w-36">
+        <select name="method" className="input w-full">
           {methodOptions.map((m) => (
             <option key={m} value={m}>{m}</option>
           ))}
         </select>
-        <select name="reason" defaultValue={prefillReason} className="input w-40">
+        <select name="reason" defaultValue={prefillReason} className="input w-full">
           <option value="">— Reason —</option>
           {reasonOptions.map((r) => (
             <option key={r} value={r}>{r}</option>
@@ -4050,7 +4053,7 @@ export default async function EventDetailPage({
         {payerModelEnabled && billingPartnerForForm && (
           <div>
             <label className="label-xs">Received from</label>
-            <select name="payer" defaultValue="" className="input w-44">
+            <select name="payer" defaultValue="" className="input w-full">
               <option value="">Auto (by method)</option>
               <option value="client">Client</option>
               <option value="venue">{billingPartnerForForm.name}</option>
@@ -4058,8 +4061,8 @@ export default async function EventDetailPage({
             <input type="hidden" name="billing_partner_id" value={billingPartnerForForm.id} />
           </div>
         )}
-        <input type="date" name="paid_at" className="input w-40" />
-        <SaveButton className="btn-ghost px-4 py-2 text-xs" savedLabel="Added">Add Payment</SaveButton>
+        <input type="date" name="paid_at" className="input w-full" />
+        <SaveButton className="btn-ghost w-full px-4 py-2 text-xs" savedLabel="Added">Add Payment</SaveButton>
       </form>
     );
 
@@ -4154,7 +4157,7 @@ export default async function EventDetailPage({
                 />
               ) : null
             }
-            expensesBlock={expensesBlock}
+            expensesBlock={expensesInner}
             tripsBlock={tripsBlock}
           />
         ) : (
