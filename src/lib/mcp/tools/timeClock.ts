@@ -351,7 +351,7 @@ export const timeClockTools: LiveTool[] = [
   {
     name: "timeclock_mark_unpaid",
     description:
-      "Revert paid hourly timesheets or general shifts back to locked. Requires a reason and always needs a person to approve in Agent Access.",
+      "Revert paid hourly timesheets or general shifts back to locked, and soft-void their recorded payroll payments (history kept, no longer counted). Requires a reason and always needs a person to approve in Agent Access.",
     scopes: ["money.payroll"],
     confirm: true,
     inputSchema: obj(
