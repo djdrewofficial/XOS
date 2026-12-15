@@ -1027,14 +1027,14 @@ export default function BookingHelperBar({
 
   if (variant === "header") {
     return (
-      <div className="relative flex flex-wrap items-center justify-end gap-2" ref={menuRef}>
+      <div className="relative flex w-full flex-wrap items-center justify-end gap-2" ref={menuRef}>
         {primary && (
           <button
             type="button"
             id={assignHelperAnchors ? `helper-${primary.id}` : undefined}
             onClick={() => open(primary)}
             disabled={!!helperDisabledReason(primary, visCtx) || pending}
-            className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm shadow-md shadow-brand/30 disabled:opacity-50"
+            className="btn-primary inline-flex min-w-0 flex-1 items-center justify-center gap-2 px-4 py-2 text-sm shadow-md shadow-brand/30 disabled:opacity-50 sm:flex-none"
           >
             <FontAwesomeIcon icon={faPaperPlane} className="size-3.5" />
             <span className="max-w-[14rem] truncate">{primary.button_text || primary.title}</span>
@@ -1046,7 +1046,9 @@ export default function BookingHelperBar({
           aria-expanded={menuOpen}
           aria-haspopup="menu"
           onClick={() => setMenuOpen((o) => !o)}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm font-semibold text-zinc-800 shadow-sm hover:bg-zinc-50 dark:border-white/15 dark:bg-white/[0.04] dark:text-zinc-100 dark:hover:bg-white/[0.08]"
+          className={`inline-flex items-center justify-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm font-semibold text-zinc-800 shadow-sm hover:bg-zinc-50 dark:border-white/15 dark:bg-white/[0.04] dark:text-zinc-100 dark:hover:bg-white/[0.08] ${
+            primary ? "" : "flex-1 sm:flex-none"
+          }`}
         >
           Actions
           <FontAwesomeIcon icon={faChevronDown} className="size-3 opacity-70" />

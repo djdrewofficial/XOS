@@ -77,6 +77,29 @@ describe("auto-check library", () => {
     assert.equal(runAutoCheck("client_owes_zero", base({ balance_due: 10 })).done, false);
   });
 
+  it("client_owes_zero uses client_balance under payer model and surfaces venue debt", () => {
+    const venueOpen = base({
+      payer_model_on: true,
+      balance_due: 2450,
+      client_balance: 0,
+      venue_balance: 2450,
+      venue_label: "Villa Toscana Miami",
+    });
+    const r = runAutoCheck("client_owes_zero", venueOpen);
+    assert.equal(r.done, false);
+    assert.match(r.statusText, /Venue balance due \$2450, Villa Toscana Miami/);
+
+    const clientOpen = base({
+      payer_model_on: true,
+      balance_due: 3000,
+      client_balance: 800,
+      venue_balance: 2200,
+    });
+    const c = runAutoCheck("client_owes_zero", clientOpen);
+    assert.equal(c.done, false);
+    assert.match(c.statusText, /Client owes \$800/);
+  });
+
   it("staff checks", () => {
     assert.equal(runAutoCheck("staff_assigned", base()).done, false);
     const staff = [

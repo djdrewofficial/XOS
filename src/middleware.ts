@@ -92,6 +92,15 @@ function gateFromSnap(snap: PermSnap | null): Gate | null {
 }
 
 export async function middleware(request: NextRequest) {
+  // Local-only fixture gallery for event page v2 screenshots. No auth, no
+  // production DB — gated by EVENT_PAGE_V2_PREVIEW=1 (never set in prod).
+  if (
+    process.env.EVENT_PAGE_V2_PREVIEW === "1" &&
+    request.nextUrl.pathname.startsWith("/dev/event-v2-preview")
+  ) {
+    return NextResponse.next();
+  }
+
   // Origin lock: force all human/staff traffic through Cloudflare's WAF. A
   // Cloudflare Transform Rule stamps a secret header on every proxied request;
   // direct hits to the raw *.netlify.app origin lack it and are refused, so an

@@ -107,6 +107,15 @@ export type WorkflowEventFacts = {
   payments_approved_total: number;
   deposit_value: number;
   balance_due: number;
+  /**
+   * Payer-model split (event_balances_by_payer). When `payer_model_on` is true,
+   * money auto-checks and copy-pay-link use `client_balance` instead of
+   * overall `balance_due`. Optional so classic / pre-payer callers stay valid.
+   */
+  payer_model_on?: boolean;
+  client_balance?: number | null;
+  venue_balance?: number | null;
+  venue_label?: string | null;
   has_signed_document: boolean;
   has_run_of_show: boolean;
   equipment_count: number;

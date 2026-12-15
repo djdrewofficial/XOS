@@ -1,5 +1,10 @@
 import { runAutoCheck } from "./checks";
 import { daysSince, daysUntilEvent } from "./dates";
+import {
+  clientBalanceCleared,
+  isPureCopyPayLinkStep,
+  venueBalanceOpen,
+} from "./moneyFacts";
 import type {
   EvaluatedStep,
   EventStepStatusRow,
@@ -17,7 +22,22 @@ export function evaluateSteps(args: {
   const byId = new Map(args.statuses.map((s) => [s.step_id, s]));
   const active = args.steps.filter((s) => s.is_active).sort((a, b) => a.position - b.position);
 
-  return active.map((step) => {
+  const until = daysUntilEvent(args.event.event_date, args.todayYmd);
+  const past = until != null && until < 0;
+  const clientClear = clientBalanceCleared(args.event);
+  // No client pay link when the client side is $0 (venue-billed leftover) or the event is past.
+  const suppressClientPayLink = past || clientClear;
+
+  const evaluated: EvaluatedStep[] = [];
+
+  for (const step of active) {
+    // Past events: drop pure "Copy pay link" office steps entirely — the Money
+    // tab already explains that online pay is closed. Balance auto-checks stay.
+    if (past && isPureCopyPayLinkStep(step)) continue;
+
+    // Venue-billed / client clear: same — do not show a client Copy pay link step.
+    if (!past && clientClear && isPureCopyPayLinkStep(step)) continue;
+
     const row = byId.get(step.id);
     let done = false;
     let source: EvaluatedStep["source"] = row?.source ?? null;
@@ -38,19 +58,25 @@ export function evaluateSteps(args: {
       source = null;
     }
 
-    // Past events: online pay is closed, so never offer a copy-pay-link
-    // action. Money auto-checks stay visible when the couple still owes —
-    // the office needs to see that. If they owe nothing, evaluate normally.
-    const until = daysUntilEvent(args.event.event_date, args.todayYmd);
-    const past = until != null && until < 0;
-    const outStep =
-      past && step.builtin_action === "copy_pay_link"
-        ? { ...step, builtin_action: null }
-        : step;
+    let outStep = step;
+    if (suppressClientPayLink && step.builtin_action === "copy_pay_link") {
+      outStep = { ...step, builtin_action: null };
+    }
+    // Venue-facing balance step: never attach a client pay-link action.
+    if (
+      !done &&
+      step.auto_check === "client_owes_zero" &&
+      clientClear &&
+      venueBalanceOpen(args.event)
+    ) {
+      outStep = { ...outStep, builtin_action: null };
+    }
 
     const overdue = !done && isStepOverdue(outStep, args.event, args.todayYmd, args.stageStartedOn);
-    return { step: outStep, done, source, statusText, overdue };
-  });
+    evaluated.push({ step: outStep, done, source, statusText, overdue });
+  }
+
+  return evaluated;
 }
 
 export function isStepOverdue(
@@ -103,4 +129,49 @@ export function formatTimingLabel(step: WorkflowStepRow): string {
     return `${n} ${unit} after stage start`;
   }
   return "After prior step";
+}
+
+/**
+ * Headline + subhead for the Next Step card. Past events never headline
+ * "Copy pay link"; unpaid balance becomes "Collect balance" with online-pay closed.
+ */
+export function nextStepPresentation(args: {
+  steps: EvaluatedStep[];
+  eventDate: string | null;
+  todayYmd: string;
+  stageName: string;
+  workflowName: string;
+  workflowDescription?: string | null;
+}): { headline: string; subhead: string } {
+  const until = daysUntilEvent(args.eventDate, args.todayYmd);
+  const past = until != null && until < 0;
+  const open = args.steps.filter((s) => !s.done);
+  const first = open[0] ?? null;
+
+  const openMoney =
+    open.find((s) => s.step.auto_check === "client_owes_zero") ??
+    open.find((s) => /balance|owe|collect/i.test(s.step.name) || /owe|balance due/i.test(s.statusText));
+
+  if (past && openMoney) {
+    return {
+      headline: "Collect balance",
+      subhead: "Online payment is closed · record payments manually on the Money tab",
+    };
+  }
+
+  const headline =
+    first && !/^copy pay link$/i.test(first.step.name)
+      ? first.step.name
+      : first && past
+        ? "Collect balance"
+        : first?.step.name ?? `Continue ${args.stageName}`;
+
+  // If the only open step left would have been copy-pay-link naming on a past
+  // event (should already be filtered), still avoid that headline.
+  const safeHeadline = past && /^copy pay link$/i.test(headline) ? "Collect balance" : headline;
+
+  const subhead =
+    args.workflowDescription?.trim() || `${args.workflowName} · ${open.length} open step(s)`;
+
+  return { headline: safeHeadline, subhead };
 }
