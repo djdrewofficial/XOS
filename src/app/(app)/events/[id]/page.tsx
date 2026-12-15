@@ -4065,17 +4065,6 @@ export default async function EventDetailPage({
 
     const moneyContent = (
       <div className="space-y-5">
-        {schedSplit && (
-          <ScheduleRebalance
-            key={`${total}-${scheduleSum}`}
-            eventId={id}
-            total={total}
-            scheduleSum={scheduleSum}
-            locked={schedSplit.locked}
-            open={schedSplit.open}
-          />
-        )}
-        {!financialsHidden && <CopyPaymentLink url={buildPayUrl(event.pay_token)} closed={payLinkClosed} />}
         {moneyTabModel ? (
           <EventMoneyTab
             totals={{
@@ -4087,6 +4076,23 @@ export default async function EventDetailPage({
               venueLabel: billingPartnerForForm?.name ?? "Venue",
               payerModelOn: payerModelEnabled,
             }}
+            afterTotals={
+              <>
+                {schedSplit && (
+                  <ScheduleRebalance
+                    key={`${total}-${scheduleSum}`}
+                    eventId={id}
+                    total={total}
+                    scheduleSum={scheduleSum}
+                    locked={schedSplit.locked}
+                    open={schedSplit.open}
+                  />
+                )}
+                {!financialsHidden && (
+                  <CopyPaymentLink url={buildPayUrl(event.pay_token)} closed={payLinkClosed} />
+                )}
+              </>
+            }
             pkg={{
               id: event.package_id,
               name: event.package?.name ?? null,

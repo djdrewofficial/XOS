@@ -72,6 +72,7 @@ export default function EventMoneyTab({
   pendingPaymentsNotice,
   paymentControls,
   removedPaymentsBlock,
+  afterTotals,
 }: {
   totals: MoneyTabTotals;
   pkg: MoneyTabPackage;
@@ -103,6 +104,8 @@ export default function EventMoneyTab({
   /** Edit / confirm / remove controls per payment id. */
   paymentControls?: Record<string, ReactNode>;
   removedPaymentsBlock?: ReactNode;
+  /** Copy pay link / venue-paid notice / schedule rebalance — after totals, before package. */
+  afterTotals?: ReactNode;
 }) {
   const collectedPct = totals.total > 0 ? Math.min(100, Math.round((totals.collected / totals.total) * 1000) / 10) : 0;
   // Money shows lines/gear only — staff on a box is Crew & Gear, not a reason to show the card.
@@ -199,7 +202,12 @@ export default function EventMoneyTab({
 
   return (
     <EventTabLayout sidebar={sidebar}>
-      {/* 1. Package + services / add-ons */}
+      {/* 1. Totals / balance first (above pay link + package) */}
+      {totalsCard}
+
+      {afterTotals}
+
+      {/* 2. Package + services / add-ons */}
       <div className="card p-5">
         {canEdit && feeFields && saveFees ? (
           <InlineEditCard fields={feeFields} save={saveFees} editLabel="Edit fees">
@@ -261,9 +269,6 @@ export default function EventMoneyTab({
           <p className="text-sm text-zinc-500">No services on this event yet. Use + Add service to start.</p>
         )}
       </div>
-
-      {/* 2. Totals / balance (per payer when enabled) */}
-      {totalsCard}
 
       {/* 3. Payments */}
       <div className="card p-5">

@@ -237,14 +237,18 @@ function V2EventPage({ event, activeTab }: { event: PreviewEvent; activeTab: Eve
 
   const money = (
     <div className="space-y-5" data-preview-panel="money">
-      <CopyPaymentLink url={event.payUrl} closed={event.payLinkClosed} />
-      {event.venueBilled && (
-        <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100">
-          Venue-paid event
-        </p>
-      )}
       <EventMoneyTab
         totals={event.totals}
+        afterTotals={
+          <>
+            <CopyPaymentLink url={event.payUrl} closed={event.payLinkClosed} />
+            {event.venueBilled && (
+              <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100">
+                Venue-paid event
+              </p>
+            )}
+          </>
+        }
         pkg={event.pkg}
         boxes={event.boxes}
         emptyBoxes={[]}
