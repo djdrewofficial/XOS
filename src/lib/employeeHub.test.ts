@@ -34,10 +34,8 @@ describe("employee hub TopBar gates", () => {
     assert.match(top, /canUseGlobalSearch/);
     const layout = readFileSync(join(process.cwd(), "src/app/(app)/layout.tsx"), "utf8");
     assert.match(layout, /fieldStaff=\{!!me\?\.fieldStaff\}/);
-    assert.match(layout, /showAssistant=\{/);
-    assert.match(top, /showAssistant/);
-    assert.match(top, /AssistantBubble/);
-    assert.doesNotMatch(layout, /<AssistantBubble\s*\/>/);
+    assert.doesNotMatch(layout, /showAssistant/);
+    assert.doesNotMatch(top, /showAssistant|AssistantBubble/);
   });
 });
 
