@@ -57,7 +57,6 @@ export default async function AppLayout({
             <TopBar
               can={me?.can}
               fieldStaff={!!me?.fieldStaff}
-              showAssistant={me?.accountType === "staff" && me.role === "master_admin" && !impersonation}
             />
           </div>
           <main className="min-w-0 flex-1 p-4 md:p-6 print:p-0">{children}</main>

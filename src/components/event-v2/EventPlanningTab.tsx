@@ -1,21 +1,11 @@
 import type { ReactNode } from "react";
-import Link from "next/link";
 import { setEventPlanningSource } from "@/app/(app)/events/actions";
 import SaveButton from "@/components/SaveButton";
 import PlanningAppAccessCard, { type PlanningAppAccessData } from "@/components/event-v2/PlanningAppAccessCard";
 import EventTabLayout from "@/components/event-v2/EventTabLayout";
 import type { PlanningSource } from "@/lib/eventPageV2/planningSource";
-import type { DayOfMoment, ReadinessItem } from "@/lib/eventPageV2/readiness";
+import type { DayOfMoment } from "@/lib/eventPageV2/readiness";
 import { staffOfficeName, type StaffNameFields } from "@/lib/staffDisplayName";
-
-function readinessHref(item: ReadinessItem, eventId: string): string {
-  const h = item.href;
-  if (h.kind === "external") return h.href;
-  if (h.kind === "planner") return h.path;
-  const q = new URLSearchParams({ tab: h.tab });
-  const base = `/events/${eventId}?${q.toString()}`;
-  return h.hash ? `${base}#${h.hash}` : base;
-}
 
 function OfficeStaffName({ employee }: { employee: StaffNameFields }) {
   const { primary, secondary, title } = staffOfficeName(employee);
@@ -33,13 +23,11 @@ export default function EventPlanningTab({
   sourceColumnReady = true,
   canEdit,
   canManageAppAccess,
-  readiness,
   dayOf,
   crew,
   snapshot,
   sourceTools,
   doNotPlay,
-  runOfShow,
   otherSourceLink,
   appAccess,
   guestReports,
@@ -52,14 +40,12 @@ export default function EventPlanningTab({
   sourceColumnReady?: boolean;
   canEdit: boolean;
   canManageAppAccess: boolean;
-  readiness: ReadinessItem[];
   dayOf: DayOfMoment[];
   crew: Array<{ role: string; employee: StaffNameFields }>;
   snapshot: { packageName: string | null; addons: Array<{ name: string; qty: number }> };
   /** Active source tools (planner card / vibo tools). */
   sourceTools: ReactNode;
   doNotPlay: ReactNode;
-  runOfShow: ReactNode;
   /** Small link to the other source when one is chosen. */
   otherSourceLink: ReactNode;
   appAccess: PlanningAppAccessData;
@@ -67,9 +53,6 @@ export default function EventPlanningTab({
   planningCall: ReactNode;
   internalNotes: ReactNode;
 }) {
-  const open = readiness.filter((i) => !i.done);
-  const done = readiness.filter((i) => i.done);
-
   const sidebar = (
     <>
       <PlanningAppAccessCard eventId={eventId} data={appAccess} canManage={canManageAppAccess} />
@@ -137,59 +120,6 @@ export default function EventPlanningTab({
       {sourceTools}
       {doNotPlay}
 
-      {/* Readiness */}
-      <div className="card p-4 sm:p-5" id="readiness">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="card-title mb-0">Run of show readiness</h2>
-          <span
-            className={`chip ${
-              open.length === 0
-                ? "bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
-                : "bg-amber-500/15 text-amber-800 dark:text-amber-200"
-            }`}
-          >
-            {open.length === 0 ? "Ready" : `${open.length} open`}
-          </span>
-        </div>
-        <p className="mt-1 text-sm text-zinc-500">
-          What the run of show needs, and what is still missing.
-        </p>
-        <ul className="mt-3 space-y-2">
-          {open.map((item) => (
-            <li
-              key={item.id}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-sm"
-            >
-              <div className="min-w-0">
-                <p className="font-medium text-zinc-800 dark:text-zinc-100">{item.label}</p>
-                {item.detail && <p className="text-xs text-zinc-500">{item.detail}</p>}
-              </div>
-              <Link href={readinessHref(item, eventId)} className="shrink-0 text-xs font-semibold text-brand hover:underline dark:text-brand-lighter">
-                Fill in
-              </Link>
-            </li>
-          ))}
-          {done.map((item) => (
-            <li
-              key={item.id}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-sm dark:border-white/10"
-            >
-              <div className="min-w-0">
-                <p className="font-medium text-zinc-700 dark:text-zinc-200">
-                  <span className="mr-1.5 text-emerald-600 dark:text-emerald-400" aria-hidden>
-                    ✓
-                  </span>
-                  {item.label}
-                </p>
-                {item.detail && <p className="text-xs text-zinc-500">{item.detail}</p>}
-              </div>
-            </li>
-          ))}
-          {readiness.length === 0 && <li className="text-sm text-zinc-500">Checklist unavailable.</li>}
-        </ul>
-        {runOfShow && <div className="mt-4">{runOfShow}</div>}
-      </div>
-
       {/* Day-of preview */}
       <div className="card p-4 sm:p-5" id="day-of">
         <h2 className="card-title">Day-of preview</h2>
@@ -255,7 +185,6 @@ export default function EventPlanningTab({
           </ol>
         )}
       </div>
-
     </EventTabLayout>
   );
 }

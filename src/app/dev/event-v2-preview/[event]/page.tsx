@@ -360,11 +360,6 @@ function V2EventPage({ event, activeTab }: { event: PreviewEvent; activeTab: Eve
         source="xos"
         canEdit
         canManageAppAccess
-        readiness={[
-          { id: "grand_entrance", label: "Grand entrance set", done: false, href: { kind: "tab", tab: "planning" } },
-          { id: "first_dance", label: "First dance song", done: false, href: { kind: "tab", tab: "planning" } },
-          { id: "special_dances", label: "Special dances confirmed", done: true, href: { kind: "tab", tab: "planning" } },
-        ]}
         dayOf={[
           {
             id: "d1",
@@ -385,7 +380,6 @@ function V2EventPage({ event, activeTab }: { event: PreviewEvent; activeTab: Eve
         snapshot={{ packageName: event.packageName, addons: event.addons.map((a) => ({ name: a, qty: 1 })) }}
         sourceTools={<p className="text-sm text-zinc-500">Xpress planner tools (preview)</p>}
         doNotPlay={<p className="text-sm text-zinc-500">No do-not-play list yet.</p>}
-        runOfShow={<p className="text-sm text-zinc-500">Run of show not started.</p>}
         otherSourceLink={<span className="text-xs text-zinc-400">Switch to Vibo</span>}
         appAccess={{
           needsSetup: false,

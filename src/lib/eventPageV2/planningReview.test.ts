@@ -101,9 +101,10 @@ describe("Planning tab restores classic features", () => {
     assert.match(card, /if \(busy\.current\) return;/);
   });
 
-  it("Planning tab still has do-not-play, run of show, package/add-ons, guest reports, Fireflies and notes", () => {
+  it("Planning tab still has do-not-play, package/add-ons, guest reports, Fireflies and notes", () => {
     assert.match(page, /doNotPlay=\{\s*resolvedSource === "xos" \|\| doNotPlaySongs\.length > 0 \|\| doNotPlayText/);
-    assert.match(page, /runOfShow=\{planningPerms\.canEdit \? <RunOfShowButton/);
+    assert.doesNotMatch(page, /RunOfShowButton|runOfShow=/);
+    assert.doesNotMatch(tab, /Run of show readiness|Generate Run of Show/);
     assert.match(page, /snapshot=\{\{ packageName: pkgName, addons: hubAddons \}\}/);
     assert.match(page, /guestReports=\{want\("notes"\) \? <EventModerationPanel/);
     assert.match(page, /<EventFireflies eventId=\{id\} meetings=\{ffMeetings\}/);
