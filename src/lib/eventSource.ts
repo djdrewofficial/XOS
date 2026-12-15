@@ -54,7 +54,12 @@ export function eventSource(fieldStaff: boolean): EventSource {
       };
 }
 
-let officeEventsTableCache: "xos_staff_events" | "events" | undefined;
+/** Only the positive result is process-cached. A missing-view fallback is NOT
+    sticky — otherwise applying 00269 while a warm Netlify instance still held
+    "events" would keep breaking select * until redeploy. After the view exists,
+    the next probe caches xos_staff_events for the process lifetime (no per-request
+    round trip). Concurrent probes share one inflight promise. */
+let officeEventsTableCache: "xos_staff_events" | undefined;
 let officeEventsTableInflight: Promise<"xos_staff_events" | "events"> | null = null;
 
 /** True when PostgREST/Postgres says the relation is missing (pre-00269). */
@@ -71,23 +76,31 @@ export function isColumnPrivilegeError(error: { message?: string; code?: string 
   return /42501|permission denied.*column|permission denied for column/i.test(msg);
 }
 
-/** Reset the missing-view probe (tests / after migration apply in long-lived processes). */
+/** Reset the view probe (tests). */
 export function resetOfficeEventsTableCache(): void {
   officeEventsTableCache = undefined;
   officeEventsTableInflight = null;
 }
 
 /** Preferred office read relation. Falls back to base events when the 00269
-    view is not deployed yet so Netlify can ship app code before the migration. */
+    view is not deployed yet so Netlify can ship app code before the migration.
+    Once the view is seen, that answer is cached for the process — no redeploy
+    needed after applying 00269 (the next request re-probes and sticks on the view). */
 export async function resolveOfficeEventsTable(
   supabase: SupabaseClient,
 ): Promise<"xos_staff_events" | "events"> {
   if (officeEventsTableCache) return officeEventsTableCache;
   if (!officeEventsTableInflight) {
     officeEventsTableInflight = (async () => {
-      const { error } = await supabase.from("xos_staff_events").select("id").limit(1);
-      officeEventsTableCache = isMissingRelationError(error) ? "events" : "xos_staff_events";
-      return officeEventsTableCache;
+      try {
+        const { error } = await supabase.from("xos_staff_events").select("id").limit(1);
+        if (isMissingRelationError(error)) return "events";
+        // View exists (empty result or RLS deny still means the relation is there).
+        officeEventsTableCache = "xos_staff_events";
+        return "xos_staff_events";
+      } finally {
+        officeEventsTableInflight = null;
+      }
     })();
   }
   return officeEventsTableInflight;

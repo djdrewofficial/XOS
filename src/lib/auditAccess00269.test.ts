@@ -68,6 +68,14 @@ describe("A1 app-layer active staff", () => {
     resetOfficeEventsTableCache();
   });
 
+  it("caches only a positive xos_staff_events probe (missing-view is not sticky)", () => {
+    const eventSourceSrc = readFileSync(join(root, "src/lib/eventSource.ts"), "utf8");
+    assert.match(eventSourceSrc, /Only the positive result is process-cached/);
+    assert.match(eventSourceSrc, /officeEventsTableCache = "xos_staff_events"/);
+    assert.doesNotMatch(eventSourceSrc, /officeEventsTableCache = isMissingRelationError/);
+    assert.match(migration, /Recreate \(DROP\+CREATE AS SELECT e\.\*\) whenever events gains columns/);
+  });
+
   it("routes office event reads through resolveEventSource / selectEventRow helpers", () => {
     const eventSourceSrc = readFileSync(join(root, "src/lib/eventSource.ts"), "utf8");
     assert.match(eventSourceSrc, /resolveOfficeEventsTable/);

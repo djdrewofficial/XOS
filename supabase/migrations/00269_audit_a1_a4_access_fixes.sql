@@ -191,6 +191,12 @@ grant select on public.event_couple_view to authenticated, service_role;
 
 -- Office/full staff row (includes secrets). security_invoker=false so column
 -- revokes on the base table do not strip these fields for staff readers.
+--
+-- Column list is frozen at CREATE time (`select e.*` expands then). Whenever
+-- public.events gains new columns (e.g. 00271 client_venue_*), recreate this
+-- view in the same migration (DROP + CREATE … AS SELECT e.*) or staff will not
+-- see the new fields through xos_staff_events. Apply column-adding migrations
+-- before this one when both are pending (00271 before 00269 is correct).
 drop view if exists public.xos_staff_events;
 create view public.xos_staff_events
 with (security_invoker = false, security_barrier = true) as
@@ -200,7 +206,7 @@ where public.xos_is_staff()
   and (public.xos_sees_all_events() or public.xos_is_assigned(e.id));
 
 comment on view public.xos_staff_events is
-  'Full events row for active staff (office or assigned). Use instead of base events when secrets are column-revoked from authenticated (00269).';
+  'Full events row for active staff (office or assigned). Use instead of base events when secrets are column-revoked from authenticated (00269). Recreate (DROP+CREATE AS SELECT e.*) whenever events gains columns — the * list is frozen at create time.';
 
 revoke all on public.xos_staff_events from public, anon, authenticated;
 grant select on public.xos_staff_events to authenticated, service_role;
