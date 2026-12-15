@@ -40,6 +40,7 @@ import {
   helperDisabledReason,
   helperRunsWithoutConfirm,
   helperUndoable,
+  isCrewSendHelper,
   isStatusOnlyHelper,
   statusGroupDotClass,
   statusGroupKind,
@@ -554,13 +555,16 @@ export default function BookingHelperBar({
   const primaryConfigured = primaryHelperId
     ? helpers.find((h) => h.id === primaryHelperId) ?? null
     : null;
+  // Crew-send helpers (Employee Event Details, etc.) live on Crew & Gear — never the giant header CTA.
+  const headerEligible = (h: (typeof helpers)[number] | null | undefined) =>
+    !!h && !isCrewSendHelper(h) && !helperDisabledReason(h, visCtx);
   const primary =
-    (primaryConfigured && !helperDisabledReason(primaryConfigured, visCtx)
+    (headerEligible(primaryConfigured) ? primaryConfigured : null) ??
+    (variant === "header" ? visible.find((h) => headerEligible(h)) ?? null : null) ??
+    // Still surface the stage primary (disabled) when nothing else is available — but not crew-sends.
+    (variant === "header" && primaryConfigured && !isCrewSendHelper(primaryConfigured)
       ? primaryConfigured
-      : null) ??
-    (variant === "header" ? visible[0] ?? null : null) ??
-    // Still surface the stage primary (disabled) when nothing else is available
-    (variant === "header" ? primaryConfigured : null);
+      : null);
 
   // Status-only helpers that target a status — exclude those statuses from the
   // direct-status list so we don't show duplicates.

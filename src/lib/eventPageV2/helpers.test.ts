@@ -9,6 +9,7 @@ import {
   helperRunsWithoutConfirm,
   helpersForActionsMenu,
   helperUndoable,
+  isCrewSendHelper,
   isPureStatusChange,
   isStatusOnlyHelper,
   statusAutomationNames,
@@ -19,6 +20,17 @@ import {
 
 const status = (type: string, extra: Partial<HelperAction> = {}) =>
   ({ type, ...extra }) as HelperAction;
+
+describe("crew-send helpers stay off the header primary", () => {
+  it("detects Employee Event Details style helpers as crew-send", () => {
+    assert.equal(isCrewSendHelper({ actions: [status("send_email_staff")] }), true);
+    assert.equal(isCrewSendHelper({ actions: [status("send_email")] }), false);
+    assert.equal(
+      isCrewSendHelper({ actions: [status("set_status"), status("send_email_staff")] }),
+      false,
+    );
+  });
+});
 
 describe("event page v2 helper grouping (phase 3)", () => {
   it("classifies helpers by action mix into four menu groups", () => {

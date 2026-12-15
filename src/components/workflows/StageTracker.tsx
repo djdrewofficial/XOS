@@ -19,9 +19,11 @@ export default function StageTracker({
         aria-hidden
         className="pointer-events-none absolute inset-y-0 right-0 z-10 hidden w-8 bg-gradient-to-l from-white to-transparent md:block dark:from-[#14121c]"
       />
-      {/* Phone: equal columns so every stage stays on-screen. Desktop: horizontal strip. */}
+      {/* Phone: equal columns so every stage stays on-screen. Desktop: horizontal strip.
+          pt/pb inside the scroll container keeps the current-stage ring-4 from clipping
+          (overflow-x creates a clip box that also clips y). */}
       <ol
-        className="grid items-start gap-0 md:flex md:min-w-max md:overflow-x-auto md:[-ms-overflow-style:none] md:[scrollbar-width:none] md:[&::-webkit-scrollbar]:hidden"
+        className="grid items-start gap-0 pt-2.5 pb-1 md:flex md:min-w-max md:overflow-x-auto md:pt-3 md:pb-1.5 md:[-ms-overflow-style:none] md:[scrollbar-width:none] md:[&::-webkit-scrollbar]:hidden"
         style={{ gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))` }}
       >
         {items.map((item, i) => {

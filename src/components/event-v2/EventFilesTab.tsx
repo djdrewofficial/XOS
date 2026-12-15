@@ -116,7 +116,7 @@ export default function EventFilesTab({
         </div>
       </div>
 
-      <div className="card max-w-2xl p-4 sm:p-5">
+      <div className="card p-4 sm:p-5">
         <h2 className="card-title">Generate document</h2>
         <form action={generateDocument} className="flex flex-wrap items-end gap-2">
           <input type="hidden" name="event_id" value={eventId} />
@@ -199,7 +199,7 @@ export default function EventFilesTab({
 
       <EventFilesSection eventId={eventId} labels={fileLabels} files={files} />
 
-      <div className="card max-w-3xl p-4 sm:p-5">
+      <div className="card p-4 sm:p-5">
         <h2 className="card-title">Contract notes</h2>
         <form action={addContractNote} className="mb-3 flex gap-2">
           <input name="body" placeholder="Add a note about the contract…" className="input min-h-11 w-full" />

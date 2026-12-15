@@ -130,7 +130,7 @@ import { loadsOnTab } from "@/lib/eventTabData";
 import { resolveEventV2Tab, type EventV2Tab } from "@/lib/eventPageV2/tabs";
 import { isEventPageV2ColumnMissing, readEventPageV2Flag } from "@/lib/eventPageV2/flag";
 import { badgeCountsForOpenSteps } from "@/lib/eventPageV2/badges";
-import { statusAutomationNames } from "@/lib/eventPageV2/helpers";
+import { isCrewSendHelper, statusAutomationNames } from "@/lib/eventPageV2/helpers";
 import EventTabsV2, { type EventV2TabSpec } from "@/components/event-v2/EventTabsV2";
 import EventOverviewTab from "@/components/event-v2/EventOverviewTab";
 import EventActivityTab from "@/components/event-v2/EventActivityTab";
@@ -2331,7 +2331,7 @@ export default async function EventDetailPage({
   const packageDescriptionEditor = (
     <details className="mt-2">
       <summary className="cursor-pointer font-semibold text-brand hover:underline dark:text-brand-lighter">
-        Edit description for this event
+        Edit description
       </summary>
       <form action={updateEventPackageDescription.bind(null, id, pkgBaseDescription)} className="mt-2 space-y-2">
         <textarea name="description" rows={6} defaultValue={pkgDescription ?? ""} className="input w-full text-xs" />
@@ -3302,6 +3302,19 @@ export default async function EventDetailPage({
         staff={(staffRows ?? []) as unknown as Parameters<typeof EventCrewGearTab>[0]["staff"]}
         employees={employeesForUi as unknown as Employee[]}
         freeStaff={freeStaffList}
+        crewHelper={
+          primaryHelperForStage &&
+          isCrewSendHelper({
+            actions: (primaryHelperForStage as { actions?: Parameters<typeof isCrewSendHelper>[0]["actions"] }).actions,
+          })
+            ? {
+                id: primaryHelperForStage.id as string,
+                button_text:
+                  (primaryHelperForStage as { button_text?: string }).button_text ?? primaryHelperForStage.title,
+                title: primaryHelperForStage.title as string,
+              }
+            : null
+        }
         packageItems={(packageItemRows ?? []) as Array<{
           id: string;
           name: string;
@@ -3846,13 +3859,19 @@ export default async function EventDetailPage({
     );
 
     const stageView = workflowBundle.enabled && workflowView?.currentStage ? workflowView : null;
-    const primaryHelperForOverview = primaryHelperForStage
-      ? {
-          id: primaryHelperForStage.id as string,
-          button_text: (primaryHelperForStage as { button_text?: string }).button_text ?? primaryHelperForStage.title,
-          title: primaryHelperForStage.title as string,
-        }
-      : null;
+    const primaryHelperIsCrew =
+      !!primaryHelperForStage &&
+      isCrewSendHelper({
+        actions: (primaryHelperForStage as { actions?: Parameters<typeof isCrewSendHelper>[0]["actions"] }).actions,
+      });
+    const primaryHelperForOverview =
+      primaryHelperForStage && !primaryHelperIsCrew
+        ? {
+            id: primaryHelperForStage.id as string,
+            button_text: (primaryHelperForStage as { button_text?: string }).button_text ?? primaryHelperForStage.title,
+            title: primaryHelperForStage.title as string,
+          }
+        : null;
 
     const evDates = event as unknown as {
       quote_sent_date?: string | null;
@@ -4100,6 +4119,7 @@ export default async function EventDetailPage({
             canRecordVenueCheck={canEditEvents && payerModelEnabled && !!billingPartnerForForm}
             feeFields={feeEditFields}
             saveFees={updateEventFinancials.bind(null, id)}
+            packageDescription={event.package ? pkgDescription ?? null : null}
             packageDescriptionEditor={event.package ? packageDescriptionEditor : null}
             addonControls={Object.fromEntries(addonRows.map((ea) => [ea.id, addonEditControls(ea)]))}
             scheduleBlock={<div className="card p-5">{scheduleSection}</div>}

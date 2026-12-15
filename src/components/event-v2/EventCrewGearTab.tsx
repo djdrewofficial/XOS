@@ -7,6 +7,10 @@ import SaveButton from "@/components/SaveButton";
 import CrewStatusLine from "@/components/event-v2/CrewStatusLine";
 import CrewStaffDrawer, { type DrawerStaff } from "@/components/event-v2/CrewStaffDrawer";
 import AssignCasePicker from "@/components/event-v2/AssignCasePicker";
+import EventTabLayout from "@/components/event-v2/EventTabLayout";
+import RunHelperLink from "@/components/workflows/RunHelperLink";
+import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+import { faPaperPlane } from "@fortawesome/free-solid-svg-icons";
 import {
   addManualGearRequirement,
   setRequirementVenueProvides,
@@ -99,6 +103,7 @@ export default function EventCrewGearTab({
   overdueOnEvent,
   gearReady,
   equipmentChecklist,
+  crewHelper = null,
 }: {
   eventId: string;
   eventDate: string | null;
@@ -134,8 +139,11 @@ export default function EventCrewGearTab({
   gearReady: boolean;
   /** Classic checklist (loose items, assign any item/system, per-row notes). */
   equipmentChecklist: React.ReactNode;
+  /** Crew-send helper (e.g. Employee Event Details) — shown here, not as the header primary. */
+  crewHelper?: { id: string; button_text: string; title: string } | null;
 }) {
   const [drawerStaff, setDrawerStaff] = useState<DrawerStaff | null>(null);
+  const [assignOpen, setAssignOpen] = useState(false);
   const [venuePending, startVenue] = useTransition();
   const [gearErr, setGearErr] = useState<string | null>(null);
   const [picker, setPicker] = useState<{
@@ -209,216 +217,303 @@ export default function EventCrewGearTab({
     return m;
   }, [requirements]);
 
-  return (
-    <div className="space-y-5">
-      {shortages.length > 0 && (
-        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-900 dark:text-amber-100">
-          <div className="font-bold">Gear shortage on this date</div>
-          <ul className="mt-1 list-inside list-disc text-xs">
-            {shortages.map((s) => (
-              <li key={s.name}>
-                {s.name}: need {s.needed}, only {s.capacity} in active cases (short {s.short_by})
+  function openStaffDrawer(s: CrewStaffRow) {
+    setDrawerStaff({
+      id: s.id,
+      role: s.role ?? "Staff",
+      pay_type: s.pay_type,
+      flat_wage: s.flat_wage,
+      hourly_rate_override: s.hourly_rate_override,
+      start_time: s.start_time ?? null,
+      end_time: s.end_time ?? null,
+      notes: s.notes ?? null,
+      portal_visible: s.portal_visible ?? false,
+      timesheet_status: s.timesheet_status,
+      timesheet_hours: s.timesheet_hours,
+      timesheet_amount: s.timesheet_amount,
+      employee: (s.employee as Employee | null) ?? null,
+    });
+  }
+
+  const allRoleWarnings = boxes.flatMap((b) => b.roleWarnings);
+  const gearBoxes = boxes.filter((b) => b.gearNeeds.length > 0);
+
+  const sidebar = (
+    <>
+      <div className="card p-4">
+        <h2 className="card-title">Who is free on this date</h2>
+        {!eventDate ? (
+          <p className="text-sm text-zinc-500">Set an event date to see who is free.</p>
+        ) : freeStaff.length === 0 ? (
+          <p className="text-sm text-zinc-500">Everyone active is already booked or on this event.</p>
+        ) : (
+          <ul className="max-h-64 space-y-1 overflow-y-auto text-sm">
+            {freeStaff.map((e) => (
+              <li key={e.id} className="rounded-md px-2 py-1 hover:bg-black/[0.03] dark:hover:bg-white/[0.04]">
+                {displayStaffName(e)}
               </li>
             ))}
           </ul>
-        </div>
-      )}
+        )}
+      </div>
 
-      {overdueOnEvent.length > 0 && (
-        <div className="rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-900 dark:text-red-100">
-          <div className="font-bold">Overdue cases (not checked in by noon next day)</div>
-          <p className="mt-1 text-xs">{overdueOnEvent.map((o) => o.name).join(", ")}</p>
-        </div>
-      )}
+      {venueBlock}
 
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(260px,320px)]">
-        <div className="space-y-5 min-w-0">
-          {boxes.length === 0 && (
-            <div className="card p-5">
-              <p className="text-sm text-zinc-500">No crew or gear needs yet. Assign staff below or add a gear need.</p>
-            </div>
-          )}
-
-          {boxes.map((box) => (
-            <section key={box.categoryId} className="card p-4 sm:p-5">
-              <h2 className="card-title mb-3">{box.name}</h2>
-
-              {box.roleWarnings.length > 0 && (
-                <ul className="mb-3 space-y-1">
-                  {box.roleWarnings.map((w) => (
-                    <li
-                      key={`${w.itemName}-${w.neededRole}`}
-                      className="rounded-md bg-amber-500/10 px-2 py-1 text-xs font-semibold text-amber-800 dark:text-amber-200"
-                    >
-                      {w.itemName}: {w.neededRole} not assigned
-                    </li>
-                  ))}
-                </ul>
-              )}
-
-              <ul className="mb-4 divide-y divide-zinc-100 dark:divide-white/[0.06]">
-                {box.staff.map((s) => {
-                  const name = displayStaffName(s.employee ?? {});
-                  return (
-                    <li key={s.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between">
-                      <div className="min-w-0">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setDrawerStaff({
-                              id: s.id,
-                              role: s.role ?? "Staff",
-                              pay_type: s.pay_type,
-                              flat_wage: s.flat_wage,
-                              hourly_rate_override: s.hourly_rate_override,
-                              start_time: s.start_time ?? null,
-                              end_time: s.end_time ?? null,
-                              notes: s.notes ?? null,
-                              portal_visible: s.portal_visible ?? false,
-                              timesheet_status: s.timesheet_status,
-                              timesheet_hours: s.timesheet_hours,
-                              timesheet_amount: s.timesheet_amount,
-                              employee: (s.employee as Employee | null) ?? null,
-                            })
-                          }
-                          className="text-left text-sm font-bold text-zinc-900 hover:text-brand dark:text-white dark:hover:text-brand-lighter"
-                        >
-                          {name}
-                          <span className="ml-2 text-xs font-normal text-zinc-500">{s.role}</span>
-                        </button>
-                        <div className="mt-1.5">
-                          <CrewStatusLine
-                            eventId={eventId}
-                            staffId={s.id}
-                            status={{
-                              notified_at: s.notified_at,
-                              confirmed_at: s.confirmed_at,
-                              checked_in_at: s.checked_in_at,
-                              checked_out_at: s.checked_out_at,
-                              created_at: s.created_at,
-                            }}
-                          />
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setDrawerStaff({
-                            id: s.id,
-                            role: s.role ?? "Staff",
-                            pay_type: s.pay_type,
-                            flat_wage: s.flat_wage,
-                            hourly_rate_override: s.hourly_rate_override,
-                            start_time: s.start_time ?? null,
-                            end_time: s.end_time ?? null,
-                            notes: s.notes ?? null,
-                            portal_visible: s.portal_visible ?? false,
-                            timesheet_status: s.timesheet_status,
-                            timesheet_hours: s.timesheet_hours,
-                            timesheet_amount: s.timesheet_amount,
-                            employee: (s.employee as Employee | null) ?? null,
-                          })
-                        }
-                        className="self-start rounded-lg bg-black/[0.05] px-2.5 py-1 text-[11px] font-semibold text-zinc-700 dark:bg-white/[0.07] dark:text-zinc-300"
-                      >
-                        Edit
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-
-              {box.gearNeeds.length > 0 && (
-                <div className="space-y-2 border-t border-zinc-100 pt-3 dark:border-white/[0.06]">
-                  <h3 className="label-xs mb-1">Gear</h3>
-                  {gearErr && <p className="text-[11px] text-red-600">{gearErr}</p>}
-                  {box.gearNeeds.map((need) => {
-                    const reqs = reqByType.get(need.gear_type_id) ?? [];
-                    const primary = reqs[0];
-                    return (
-                      <div
-                        key={need.gear_type_id}
-                        className={`flex flex-col gap-2 rounded-lg px-3 py-2 sm:flex-row sm:items-center sm:justify-between ${
-                          need.covered
-                            ? "bg-emerald-500/10"
-                            : "bg-black/[0.03] dark:bg-white/[0.04]"
-                        }`}
-                      >
-                        <div className="text-sm">
-                          <span className="font-semibold text-zinc-900 dark:text-white">{need.name}</span>
-                          <span className="ml-2 text-xs text-zinc-500">
-                            {need.needed} needed, {need.assigned} assigned
-                            {need.venue_provides ? " · venue provides" : ""}
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          {primary && (
-                            <label className="flex items-center gap-1.5 text-[11px] text-zinc-600 dark:text-zinc-400">
-                              <input
-                                type="checkbox"
-                                checked={primary.venue_provides}
-                                disabled={venuePending}
-                                onChange={(e) => {
-                                  const next = e.target.checked;
-                                  setGearErr(null);
-                                  startVenue(async () => {
-                                    try {
-                                      await setRequirementVenueProvides(eventId, primary.id, next);
-                                    } catch (err) {
-                                      setGearErr(err instanceof Error ? err.message : "Could not update.");
-                                    }
-                                  });
-                                }}
-                                className="size-3.5 accent-brand-light"
-                              />
-                              Venue provides
-                            </label>
-                          )}
-                          {primary && !need.venue_provides && (
-                            <button
-                              type="button"
-                              className="rounded-lg bg-brand/15 px-2.5 py-1 text-[11px] font-semibold text-brand dark:text-brand-lighter"
-                              onClick={() =>
-                                setPicker({
-                                  requirementId: primary.id,
-                                  gearTypeId: need.gear_type_id,
-                                  gearTypeName: need.name,
-                                })
-                              }
-                            >
-                              Assign case
-                            </button>
-                          )}
-                          {primary?.source === "manual" && (
-                            <form action={removeGearRequirement.bind(null, eventId, primary.id)}>
-                              <button className="text-[11px] font-semibold text-red-600 hover:underline">Remove</button>
-                            </form>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
+      <div className="card p-4">
+        <h2 className="card-title">Vendors</h2>
+        <ul className="mb-3 space-y-2 text-sm">
+          {vendors.map((v) => (
+            <li key={v.id} className="flex items-start justify-between gap-2">
+              <div>
+                <Link
+                  href={`/vendors/${v.vendor?.id}`}
+                  className="font-semibold text-brand hover:underline dark:text-brand-lighter"
+                >
+                  {v.vendor?.company_name ?? "Vendor"}
+                </Link>
+                <div className="text-[11px] text-zinc-500">{v.role}</div>
+                {v.notes && <div className="text-[11px] text-zinc-600 dark:text-zinc-400">{v.notes}</div>}
+              </div>
+              <form action={removeEventVendor.bind(null, eventId, v.id)}>
+                <button className="text-[11px] font-semibold text-red-600 hover:underline">Remove</button>
+              </form>
+            </li>
           ))}
+          {vendors.length === 0 && <li className="text-zinc-500">None yet.</li>}
+        </ul>
+        <form action={addEventVendor.bind(null, eventId)} className="space-y-2">
+          <EntityPicker kind="vendor" name="vendor_id" required compact />
+          <input name="role" defaultValue="Vendor" className="input w-full text-xs" placeholder="Role" />
+          <input name="notes" className="input w-full text-xs" placeholder="Note (e.g. arrives at 2 PM)" />
+          <SaveButton className="btn-primary w-full px-3 py-1.5 text-xs" savedLabel="Added">
+            Add vendor
+          </SaveButton>
+        </form>
+      </div>
 
-          <div className="card p-5">
-            <h2 className="card-title">Assign staff</h2>
-            <AssignStaffForm eventId={eventId} employees={employees} inputClass={input} showPay={canViewWages} confirmSend />
+      <div className="card p-4">
+        <h2 className="card-title">Load-in notes</h2>
+        <form action={addLogisticsNote.bind(null, eventId)} className="mb-3 flex gap-2">
+          <input name="body" placeholder="Dock, elevator, parking…" className="input w-full text-xs" />
+          <SaveButton className="btn-primary px-3 text-xs" savedLabel="Added">
+            Add
+          </SaveButton>
+        </form>
+        <ul className="space-y-2 text-xs">
+          {logisticsNotes.map((n) => (
+            <li key={n.id} className="rounded-lg bg-black/[0.04] p-2 dark:bg-white/[0.05]">
+              {n.body}
+            </li>
+          ))}
+          {logisticsNotes.length === 0 && <li className="text-zinc-500">No load-in notes yet.</li>}
+        </ul>
+      </div>
+    </>
+  );
+
+  return (
+    <>
+      <EventTabLayout sidebar={sidebar}>
+        {shortages.length > 0 && (
+          <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-900 dark:text-amber-100">
+            <div className="font-bold">Gear shortage on this date</div>
+            <ul className="mt-1 list-inside list-disc text-xs">
+              {shortages.map((s) => (
+                <li key={s.name}>
+                  {s.name}: need {s.needed}, only {s.capacity} in active cases (short {s.short_by})
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {overdueOnEvent.length > 0 && (
+          <div className="rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-900 dark:text-red-100">
+            <div className="font-bold">Overdue cases (not checked in by noon next day)</div>
+            <p className="mt-1 text-xs">{overdueOnEvent.map((o) => o.name).join(", ")}</p>
+          </div>
+        )}
+
+        <section className="card p-4 sm:p-5">
+          <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+            <h2 className="card-title mb-0">Crew</h2>
+            <div className="flex flex-wrap items-center gap-2">
+              {crewHelper && (
+                <RunHelperLink
+                  helperId={crewHelper.id}
+                  className="btn-ghost inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+                >
+                  <FontAwesomeIcon icon={faPaperPlane} className="size-3" />
+                  {crewHelper.button_text || crewHelper.title}
+                </RunHelperLink>
+              )}
+              <button
+                type="button"
+                onClick={() => setAssignOpen((o) => !o)}
+                className="btn-ghost px-3 py-1.5 text-xs"
+              >
+                {assignOpen ? "Close" : staff.length > 0 ? "Edit staff" : "Assign staff"}
+              </button>
+            </div>
           </div>
 
-          {!gearReady && (
-            <div className="card border-amber-500/40 p-5">
-              <h2 className="card-title">One-time setup needed</h2>
-              <p className="text-sm text-zinc-500">
-                Gear by case needs migration <code>00264_gear_by_case.sql</code>. Crew works as normal; classic
-                equipment is still on the event.
-              </p>
-            </div>
+          {allRoleWarnings.length > 0 && (
+            <ul className="mb-3 space-y-1">
+              {allRoleWarnings.map((w) => (
+                <li
+                  key={`${w.itemName}-${w.neededRole}`}
+                  className="rounded-md bg-amber-500/10 px-2 py-1 text-xs font-semibold text-amber-800 dark:text-amber-200"
+                >
+                  {w.itemName}: {w.neededRole} not assigned
+                </li>
+              ))}
+            </ul>
           )}
 
-          {gearReady && (
+          {staff.length === 0 ? (
+            <p className="text-sm text-zinc-500">No crew assigned yet.</p>
+          ) : (
+            <ul className="divide-y divide-zinc-100 dark:divide-white/[0.06]">
+              {staff.map((s) => {
+                const name = displayStaffName(s.employee ?? {});
+                return (
+                  <li key={s.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => openStaffDrawer(s)}
+                        className="text-left text-sm font-bold text-zinc-900 hover:text-brand dark:text-white dark:hover:text-brand-lighter"
+                      >
+                        {name}
+                        <span className="ml-2 text-xs font-normal text-zinc-500">{s.role}</span>
+                      </button>
+                      <div className="mt-1.5">
+                        <CrewStatusLine
+                          eventId={eventId}
+                          staffId={s.id}
+                          status={{
+                            notified_at: s.notified_at,
+                            confirmed_at: s.confirmed_at,
+                            checked_in_at: s.checked_in_at,
+                            checked_out_at: s.checked_out_at,
+                            created_at: s.created_at,
+                          }}
+                        />
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openStaffDrawer(s)}
+                      className="self-start rounded-lg bg-black/[0.05] px-2.5 py-1 text-[11px] font-semibold text-zinc-700 dark:bg-white/[0.07] dark:text-zinc-300"
+                    >
+                      Edit
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          {assignOpen && (
+            <div className="mt-4 border-t border-zinc-100 pt-4 dark:border-white/[0.06]">
+              <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-zinc-500">Assign staff</h3>
+              <AssignStaffForm
+                eventId={eventId}
+                employees={employees}
+                inputClass={input}
+                showPay={canViewWages}
+                confirmSend
+              />
+            </div>
+          )}
+        </section>
+
+        {gearBoxes.map((box) => (
+          <section key={box.categoryId} className="card p-4 sm:p-5">
+            <h2 className="card-title mb-3">{box.name} gear</h2>
+            <div className="space-y-2">
+              {gearErr && <p className="text-[11px] text-red-600">{gearErr}</p>}
+              {box.gearNeeds.map((need) => {
+                const reqs = reqByType.get(need.gear_type_id) ?? [];
+                const primary = reqs[0];
+                return (
+                  <div
+                    key={need.gear_type_id}
+                    className={`flex flex-col gap-2 rounded-lg px-3 py-2 sm:flex-row sm:items-center sm:justify-between ${
+                      need.covered
+                        ? "bg-emerald-500/10"
+                        : "bg-black/[0.03] dark:bg-white/[0.04]"
+                    }`}
+                  >
+                    <div className="text-sm">
+                      <span className="font-semibold text-zinc-900 dark:text-white">{need.name}</span>
+                      <span className="ml-2 text-xs text-zinc-500">
+                        {need.needed} needed, {need.assigned} assigned
+                        {need.venue_provides ? " · venue provides" : ""}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {primary && (
+                        <label className="flex items-center gap-1.5 text-[11px] text-zinc-600 dark:text-zinc-400">
+                          <input
+                            type="checkbox"
+                            checked={primary.venue_provides}
+                            disabled={venuePending}
+                            onChange={(e) => {
+                              const next = e.target.checked;
+                              setGearErr(null);
+                              startVenue(async () => {
+                                try {
+                                  await setRequirementVenueProvides(eventId, primary.id, next);
+                                } catch (err) {
+                                  setGearErr(err instanceof Error ? err.message : "Could not update.");
+                                }
+                              });
+                            }}
+                            className="size-3.5 accent-brand-light"
+                          />
+                          Venue provides
+                        </label>
+                      )}
+                      {primary && !need.venue_provides && (
+                        <button
+                          type="button"
+                          className="rounded-lg bg-brand/15 px-2.5 py-1 text-[11px] font-semibold text-brand dark:text-brand-lighter"
+                          onClick={() =>
+                            setPicker({
+                              requirementId: primary.id,
+                              gearTypeId: need.gear_type_id,
+                              gearTypeName: need.name,
+                            })
+                          }
+                        >
+                          Assign case
+                        </button>
+                      )}
+                      {primary?.source === "manual" && (
+                        <form action={removeGearRequirement.bind(null, eventId, primary.id)}>
+                          <button className="text-[11px] font-semibold text-red-600 hover:underline">Remove</button>
+                        </form>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        ))}
+
+        {!gearReady && (
+          <div className="card border-amber-500/40 p-5">
+            <h2 className="card-title">One-time setup needed</h2>
+            <p className="text-sm text-zinc-500">
+              Gear by case needs migration <code>00264_gear_by_case.sql</code>. Crew works as normal; classic
+              equipment is still on the event.
+            </p>
+          </div>
+        )}
+
+        {gearReady && (
           <div className="card p-5">
             <h2 className="card-title">Add gear need</h2>
             <form action={addManualGearRequirement.bind(null, eventId)} className="flex flex-wrap items-end gap-2">
@@ -440,9 +535,9 @@ export default function EventCrewGearTab({
               <SaveButton savedLabel="Added">Add</SaveButton>
             </form>
           </div>
-          )}
+        )}
 
-          {gearReady && (
+        {gearReady && (
           <div className="card p-5">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <h2 className="card-title mb-0">Cases on this event</h2>
@@ -519,87 +614,15 @@ export default function EventCrewGearTab({
               )}
             </ul>
           </div>
-          )}
+        )}
 
-          <details className="group" open={!gearReady}>
-            <summary className="cursor-pointer select-none text-sm font-semibold text-zinc-600 dark:text-zinc-400">
-              All equipment (loose items, assign any item or case)
-            </summary>
-            <div className="mt-3">{equipmentChecklist}</div>
-          </details>
-        </div>
-
-        <aside className="space-y-5 min-w-0">
-          <div className="card p-4">
-            <h2 className="card-title">Who is free on this date</h2>
-            {!eventDate ? (
-              <p className="text-sm text-zinc-500">Set an event date to see who is free.</p>
-            ) : freeStaff.length === 0 ? (
-              <p className="text-sm text-zinc-500">Everyone active is already booked or on this event.</p>
-            ) : (
-              <ul className="max-h-64 space-y-1 overflow-y-auto text-sm">
-                {freeStaff.map((e) => (
-                  <li key={e.id} className="rounded-md px-2 py-1 hover:bg-black/[0.03] dark:hover:bg-white/[0.04]">
-                    {displayStaffName(e)}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-
-          {venueBlock}
-
-          <div className="card p-4">
-            <h2 className="card-title">Vendors</h2>
-            <ul className="mb-3 space-y-2 text-sm">
-              {vendors.map((v) => (
-                <li key={v.id} className="flex items-start justify-between gap-2">
-                  <div>
-                    <Link
-                      href={`/vendors/${v.vendor?.id}`}
-                      className="font-semibold text-brand hover:underline dark:text-brand-lighter"
-                    >
-                      {v.vendor?.company_name ?? "Vendor"}
-                    </Link>
-                    <div className="text-[11px] text-zinc-500">{v.role}</div>
-                    {v.notes && <div className="text-[11px] text-zinc-600 dark:text-zinc-400">{v.notes}</div>}
-                  </div>
-                  <form action={removeEventVendor.bind(null, eventId, v.id)}>
-                    <button className="text-[11px] font-semibold text-red-600 hover:underline">Remove</button>
-                  </form>
-                </li>
-              ))}
-              {vendors.length === 0 && <li className="text-zinc-500">None yet.</li>}
-            </ul>
-            <form action={addEventVendor.bind(null, eventId)} className="space-y-2">
-              <EntityPicker kind="vendor" name="vendor_id" required compact />
-              <input name="role" defaultValue="Vendor" className="input w-full text-xs" placeholder="Role" />
-              <input name="notes" className="input w-full text-xs" placeholder="Note (e.g. arrives at 2 PM)" />
-              <SaveButton className="btn-primary w-full px-3 py-1.5 text-xs" savedLabel="Added">
-                Add vendor
-              </SaveButton>
-            </form>
-          </div>
-
-          <div className="card p-4">
-            <h2 className="card-title">Load-in notes</h2>
-            <form action={addLogisticsNote.bind(null, eventId)} className="mb-3 flex gap-2">
-              <input name="body" placeholder="Dock, elevator, parking…" className="input w-full text-xs" />
-              <SaveButton className="btn-primary px-3 text-xs" savedLabel="Added">
-                Add
-              </SaveButton>
-            </form>
-            <ul className="space-y-2 text-xs">
-              {logisticsNotes.map((n) => (
-                <li key={n.id} className="rounded-lg bg-black/[0.04] p-2 dark:bg-white/[0.05]">
-                  {n.body}
-                </li>
-              ))}
-              {logisticsNotes.length === 0 && <li className="text-zinc-500">No load-in notes yet.</li>}
-            </ul>
-          </div>
-        </aside>
-      </div>
+        <details className="group" open={!gearReady}>
+          <summary className="cursor-pointer select-none text-sm font-semibold text-zinc-600 dark:text-zinc-400">
+            All equipment (loose items, assign any item or case)
+          </summary>
+          <div className="mt-3">{equipmentChecklist}</div>
+        </details>
+      </EventTabLayout>
 
       <CrewStaffDrawer
         open={!!drawerStaff}
@@ -628,6 +651,6 @@ export default function EventCrewGearTab({
           onClose={() => setPicker(null)}
         />
       )}
-    </div>
+    </>
   );
 }

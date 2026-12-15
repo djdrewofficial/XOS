@@ -5,6 +5,7 @@ import AddonPicker from "@/components/AddonPicker";
 import ChangePackageDialog from "@/components/ChangePackageDialog";
 import SaveButton from "@/components/SaveButton";
 import InlineEditCard, { type InlineField } from "@/components/InlineEditCard";
+import EventTabLayout from "@/components/event-v2/EventTabLayout";
 import type { MoneyServiceBox, ProfitByService } from "@/lib/serviceBoxes/types";
 import type { Payer } from "@/lib/payer/types";
 
@@ -65,6 +66,7 @@ export default function EventMoneyTab({
   scheduleBlock,
   feeFields,
   saveFees,
+  packageDescription,
   packageDescriptionEditor,
   addonControls,
   pendingPaymentsNotice,
@@ -92,6 +94,8 @@ export default function EventMoneyTab({
   /** Classic "Edit Fees" fields (override, deposit, overtime, travel, discounts). */
   feeFields?: InlineField[];
   saveFees?: (formData: FormData) => Promise<void>;
+  /** Package wording shown read-only by default (override or catalog). */
+  packageDescription?: string | null;
   packageDescriptionEditor?: ReactNode;
   /** Edit / remove controls per event_addons id. */
   addonControls?: Record<string, ReactNode>;
@@ -101,7 +105,8 @@ export default function EventMoneyTab({
   removedPaymentsBlock?: ReactNode;
 }) {
   const collectedPct = totals.total > 0 ? Math.min(100, Math.round((totals.collected / totals.total) * 1000) / 10) : 0;
-  const visibleBoxes = boxes.filter((b) => b.hasContent);
+  // Money shows lines/gear only — staff on a box is Crew & Gear, not a reason to show the card.
+  const visibleBoxes = boxes.filter((b) => b.lines.length > 0 || b.gear.length > 0);
 
   const packageStrip = (
     <>
@@ -142,41 +147,59 @@ export default function EventMoneyTab({
           />
         )}
       </div>
-      {pkg.name && packageDescriptionEditor && <div className="mt-2 text-xs">{packageDescriptionEditor}</div>}
+      {pkg.name && (packageDescription || packageDescriptionEditor) && (
+        <div className="mt-3 border-t border-zinc-100 pt-3 dark:border-white/10">
+          {packageDescription ? (
+            <p className="whitespace-pre-line text-sm text-zinc-600 dark:text-zinc-300">{packageDescription}</p>
+          ) : (
+            <p className="text-sm text-zinc-500">No description on file.</p>
+          )}
+          {packageDescriptionEditor && <div className="mt-2 text-xs">{packageDescriptionEditor}</div>}
+        </div>
+      )}
+    </>
+  );
+
+  const totalsCard = (
+    <div className="card p-5">
+      <h2 className="card-title mb-3">Totals &amp; balance</h2>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <Stat label="Total fee" value={money(totals.total)} />
+        <Stat label="Collected" value={money(totals.collected)} tone="emerald" />
+        {totals.payerModelOn && totals.clientBalance != null && totals.venueBalance != null ? (
+          <>
+            <Stat label="Client owes" value={money(totals.clientBalance)} tone="brand" />
+            <Stat label={`${totals.venueLabel} owes`} value={money(totals.venueBalance)} tone="amber" />
+          </>
+        ) : (
+          <Stat label="Balance due" value={money(totals.balance)} tone="amber" />
+        )}
+      </div>
+      <div className="mt-4">
+        <div className="mb-1 flex justify-between text-[11px] font-semibold uppercase tracking-wide text-zinc-500">
+          <span>Collected</span>
+          <span>{collectedPct}%</span>
+        </div>
+        <div className="h-2 overflow-hidden rounded-full bg-zinc-100 dark:bg-white/10">
+          <div
+            className="h-full rounded-full bg-brand transition-[width] duration-500"
+            style={{ width: `${collectedPct}%` }}
+          />
+        </div>
+      </div>
+    </div>
+  );
+
+  const sidebar = (
+    <>
+      {expensesBlock}
+      {tripsBlock}
     </>
   );
 
   return (
-    <div className="space-y-5">
-      {/* Top strip */}
-      <div className="card p-5">
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <Stat label="Total fee" value={money(totals.total)} />
-          <Stat label="Collected" value={money(totals.collected)} tone="emerald" />
-          {totals.payerModelOn && totals.clientBalance != null && totals.venueBalance != null ? (
-            <>
-              <Stat label="Client owes" value={money(totals.clientBalance)} tone="brand" />
-              <Stat label={`${totals.venueLabel} owes`} value={money(totals.venueBalance)} tone="amber" />
-            </>
-          ) : (
-            <Stat label="Balance due" value={money(totals.balance)} tone="amber" />
-          )}
-        </div>
-        <div className="mt-4">
-          <div className="mb-1 flex justify-between text-[11px] font-semibold uppercase tracking-wide text-zinc-500">
-            <span>Collected</span>
-            <span>{collectedPct}%</span>
-          </div>
-          <div className="h-2 overflow-hidden rounded-full bg-zinc-100 dark:bg-white/10">
-            <div
-              className="h-full rounded-full bg-brand transition-[width] duration-500"
-              style={{ width: `${collectedPct}%` }}
-            />
-          </div>
-        </div>
-      </div>
-
-      {/* Package strip */}
+    <EventTabLayout sidebar={sidebar}>
+      {/* 1. Package + services / add-ons */}
       <div className="card p-5">
         {canEdit && feeFields && saveFees ? (
           <InlineEditCard fields={feeFields} save={saveFees} editLabel="Edit fees">
@@ -187,7 +210,6 @@ export default function EventMoneyTab({
         )}
       </div>
 
-      {/* Service boxes */}
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-bold uppercase tracking-wide text-zinc-500">Services</h2>
@@ -240,7 +262,10 @@ export default function EventMoneyTab({
         )}
       </div>
 
-      {/* Payments */}
+      {/* 2. Totals / balance (per payer when enabled) */}
+      {totalsCard}
+
+      {/* 3. Payments */}
       <div className="card p-5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 className="card-title mb-0">Payments</h2>
@@ -310,7 +335,6 @@ export default function EventMoneyTab({
 
       {scheduleBlock}
 
-      {/* Profit by service (owner/admin only; null when gated) */}
       {profit && (
         <div className="card p-5">
           <h2 className="card-title">Profit by service</h2>
@@ -360,12 +384,7 @@ export default function EventMoneyTab({
           </dl>
         </div>
       )}
-
-      <div className="grid gap-5 lg:grid-cols-2">
-        {expensesBlock}
-        {tripsBlock}
-      </div>
-    </div>
+    </EventTabLayout>
   );
 }
 
@@ -409,6 +428,9 @@ function ServiceBoxCard({
   canEdit: boolean;
   addonControls?: Record<string, ReactNode>;
 }) {
+  // Staff assignment lives on Crew & Gear — do not render box.crew here.
+  const showGear = box.gear.length > 0;
+
   return (
     <div className="card flex flex-col p-5">
       <h3 className="text-sm font-bold text-zinc-900 dark:text-white">{box.name}</h3>
@@ -444,35 +466,17 @@ function ServiceBoxCard({
         ))}
       </ul>
 
-      {(box.crew.length > 0 || box.gear.length > 0) && (
+      {showGear && (
         <div className="mt-3 border-t border-zinc-100 pt-3 text-xs dark:border-white/10">
-          {box.crew.length > 0 && (
-            <div className="mb-2">
-              <div className="mb-1 font-semibold uppercase tracking-wide text-zinc-500">Crew</div>
-              <ul className="space-y-1 text-zinc-700 dark:text-zinc-300">
-                {box.crew.map((c) => (
-                  <li key={c.id}>
-                    {c.name}
-                    {c.role ? ` · ${c.role}` : ""}
-                    {c.status ? ` · ${c.status}` : ""}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-          {box.gear.length > 0 && (
-            <div>
-              <div className="mb-1 font-semibold uppercase tracking-wide text-zinc-500">Gear</div>
-              <ul className="space-y-1 text-zinc-700 dark:text-zinc-300">
-                {box.gear.map((g) => (
-                  <li key={g.id}>
-                    {g.name}
-                    {g.quantity > 1 ? ` ×${g.quantity}` : ""}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
+          <div className="mb-1 font-semibold uppercase tracking-wide text-zinc-500">Gear</div>
+          <ul className="space-y-1 text-zinc-700 dark:text-zinc-300">
+            {box.gear.map((g) => (
+              <li key={g.id}>
+                {g.name}
+                {g.quantity > 1 ? ` ×${g.quantity}` : ""}
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 
