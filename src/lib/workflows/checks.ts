@@ -4,6 +4,12 @@
  * New checks are added here; Settings only picks which ones to use.
  */
 import type { WorkflowEventFacts } from "./types";
+import {
+  clientOwesAmount,
+  venueBalanceOpen,
+  venueLabelForSteps,
+  venueOwesAmount,
+} from "./moneyFacts";
 
 export type AutoCheckResult = {
   done: boolean;
@@ -62,13 +68,28 @@ export const AUTO_CHECKS: Record<string, AutoCheckFn> = {
   },
 
   client_owes_zero(event) {
-    return ok(Number(event.balance_due) <= 0.009, "Balance at $0", `Client owes $${Number(event.balance_due).toFixed(0)}`);
+    const clientAmt = clientOwesAmount(event);
+    if (clientAmt <= 0.009) {
+      // Client side clear: if the venue still owes, surface that instead of
+      // pretending the whole event is paid (Money tab already splits payers).
+      if (venueBalanceOpen(event)) {
+        const v = venueOwesAmount(event);
+        return {
+          done: false,
+          statusText: `Venue balance due $${v.toFixed(0)}, ${venueLabelForSteps(event)}`,
+        };
+      }
+      return ok(true, "Balance at $0", "Client owes $0");
+    }
+    return ok(false, "Balance at $0", `Client owes $${clientAmt.toFixed(0)}`);
   },
 
   balance_schedule_ok(event) {
-    // Lightweight: not overdue if balance is 0, or event is more than 14 days out.
+    // Lightweight: not overdue if the client (or overall) balance is 0.
     // Full schedule rules land with payment reminders / Needs attention later.
-    if (Number(event.balance_due) <= 0.009) return ok(true, "Paid in full", "");
+    if (clientOwesAmount(event) <= 0.009 && !venueBalanceOpen(event)) {
+      return ok(true, "Paid in full", "");
+    }
     if (!event.event_date) return ok(false, "", "No event date");
     return ok(true, "Schedule open", "Balance still due");
   },

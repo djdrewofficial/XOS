@@ -141,7 +141,7 @@ import PhoneQuickActions from "@/components/event-v2/PhoneQuickActions";
 import { visibleInviteStatus } from "@/lib/eventAccess";
 import { isMissingRelation, loadCoupleLastActive, loadJoinLinks } from "@/lib/eventAccessServer";
 import { loadWorkflowBundleForEvent } from "@/lib/workflows/loadForEvent";
-import { stageTrackerStates, todayYmdInTz } from "@/lib/workflows";
+import { nextStepPresentation, stageTrackerStates, todayYmdInTz } from "@/lib/workflows";
 import { loadEventPayerMoney } from "@/lib/payer/eventMoneyServer";
 import { partnerForVenue } from "@/lib/payer/resolve";
 import PayerBalanceStrip, { PayerTag } from "@/components/payer/PayerBalanceStrip";
@@ -1382,7 +1382,15 @@ export default async function EventDetailPage({
 
   // Workflows (Phase 2): behind company_settings.workflows_enabled. With the flag
   // off (or before 00257) this makes no queries and keeps today's checklist gate.
+  // Payer split loads first so money auto-checks use client vs venue balances
+  // (same numbers as the Money tab), not overall balance_due alone.
   const equipmentRows = eventEquipment ?? [];
+  const payerMoney = await loadEventPayerMoney(supabase, id).catch((e) => {
+    console.error("payer model money split failed", e);
+    return null;
+  });
+  const payerModelEnabled = payerMoney !== null;
+  const billingPartnerForForm = payerMoney ? partnerForVenue(payerMoney.ctx.partners, event.venue_id ?? null) : null;
   const workflowBundle = await loadWorkflowBundleForEvent(supabase, {
     settings: workflowSettings ?? null,
     event: event as never,
@@ -1395,6 +1403,10 @@ export default async function EventDetailPage({
     })),
     paymentsApprovedTotal: paid,
     balanceDue: balance,
+    payerModelOn: payerModelEnabled,
+    clientBalance: payerMoney?.split.clientBalance ?? null,
+    venueBalance: payerMoney?.split.venueBalance ?? null,
+    venueLabel: billingPartnerForForm?.name ?? event.venue?.name ?? null,
     hasSignedDocument: (eventDocs ?? []).some((d) => !!(d as { signed_at?: string | null }).signed_at),
     equipmentCount: equipmentRows.length,
     packedEquipmentCount: equipmentRows.filter((e) => !!(e as { packed?: boolean }).packed).length,
@@ -2048,13 +2060,7 @@ export default async function EventDetailPage({
   const pkgLiveOvertimeHourly = Number(event.package?.overtime_hourly ?? 0);
   const eventOvertimeHourly = (event as { overtime_hourly?: number | null }).overtime_hourly ?? null;
 
-  // Who pays (Phase 5). Null when payer_model_enabled is off — one settings read, nothing else.
-  const payerMoney = await loadEventPayerMoney(supabase, id).catch((e) => {
-    console.error("payer model money split failed", e);
-    return null;
-  });
-  const payerModelEnabled = payerMoney !== null;
-  const billingPartnerForForm = payerMoney ? partnerForVenue(payerMoney.ctx.partners, event.venue_id ?? null) : null;
+  // Who pays (Phase 5). Loaded above for workflow money facts; null when flag off.
   const addonPayerById = new Map((payerMoney?.addons ?? []).map((a) => [a.id, a.payer]));
 
   // description + overtime (+ package_items) pinned to the version the event was sold with
@@ -3886,20 +3892,27 @@ export default async function EventDetailPage({
           }
           nextStep={
             stageView && stageView.currentStage
-              ? {
-                  stage: stageView.currentStage,
-                  stageIndex: Math.max(0, stageView.currentIndex),
-                  stageCount: stageView.stages.filter((s) => s.is_active).length,
-                  steps: stageView.steps,
-                  eventDate: event.event_date,
-                  todayYmd: workflowToday,
-                  headline:
-                    stageView.steps.find((s) => !s.done)?.step.name ?? `Continue ${stageView.currentStage.name}`,
-                  subhead:
-                    stageView.workflow.description ??
-                    `${stageView.workflow.name} · ${stageView.steps.filter((s) => !s.done).length} open step(s)`,
-                  primaryHelper: primaryHelperForOverview,
-                }
+              ? (() => {
+                  const present = nextStepPresentation({
+                    steps: stageView.steps,
+                    eventDate: event.event_date,
+                    todayYmd: workflowToday,
+                    stageName: stageView.currentStage.name,
+                    workflowName: stageView.workflow.name,
+                    workflowDescription: stageView.workflow.description,
+                  });
+                  return {
+                    stage: stageView.currentStage,
+                    stageIndex: Math.max(0, stageView.currentIndex),
+                    stageCount: stageView.stages.filter((s) => s.is_active).length,
+                    steps: stageView.steps,
+                    eventDate: event.event_date,
+                    todayYmd: workflowToday,
+                    headline: present.headline,
+                    subhead: present.subhead,
+                    primaryHelper: primaryHelperForOverview,
+                  };
+                })()
               : null
           }
           showLegacyChecklist={workflowBundle.showLegacyChecklist}
@@ -4711,14 +4724,17 @@ export default async function EventDetailPage({
             steps={workflowView.steps}
             eventDate={event.event_date}
             todayYmd={workflowToday}
-            headline={
-              workflowView.steps.find((s) => !s.done)?.step.name ??
-              `Continue ${workflowView.currentStage.name}`
-            }
-            subhead={
-              workflowView.workflow.description ??
-              `${workflowView.workflow.name} · ${workflowView.steps.filter((s) => !s.done).length} open step(s)`
-            }
+            {...(() => {
+              const present = nextStepPresentation({
+                steps: workflowView.steps,
+                eventDate: event.event_date,
+                todayYmd: workflowToday,
+                stageName: workflowView.currentStage.name,
+                workflowName: workflowView.workflow.name,
+                workflowDescription: workflowView.workflow.description,
+              });
+              return { headline: present.headline, subhead: present.subhead };
+            })()}
             primaryHelper={
               primaryHelperForStage
                 ? {

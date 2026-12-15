@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { evaluateSteps, formatTimingLabel, isStepOverdue } from "./evaluateSteps.ts";
+import { evaluateSteps, formatTimingLabel, isStepOverdue, nextStepPresentation } from "./evaluateSteps.ts";
 import type { WorkflowEventFacts, WorkflowStepRow } from "./types.ts";
 
 function step(over: Partial<WorkflowStepRow> & Pick<WorkflowStepRow, "id" | "name">): WorkflowStepRow {
@@ -51,6 +51,30 @@ const event: WorkflowEventFacts = {
   run_of_show_ready: false,
 };
 
+const moneySteps = [
+  step({
+    id: "pay",
+    name: "Copy pay link",
+    completion: "manual",
+    auto_check: null,
+    builtin_action: "copy_pay_link",
+    position: 0,
+  }),
+  step({
+    id: "bal",
+    name: "Balance",
+    auto_check: "client_owes_zero",
+    builtin_action: "copy_pay_link",
+    position: 1,
+  }),
+  step({
+    id: "dep",
+    name: "Deposit",
+    auto_check: "deposit_paid",
+    position: 2,
+  }),
+];
+
 describe("evaluateSteps", () => {
   it("marks auto steps from checks and honors manual done rows", () => {
     const steps = [
@@ -70,32 +94,9 @@ describe("evaluateSteps", () => {
     assert.equal(evaluated.find((e) => e.step.id === "a")?.overdue, true);
   });
 
-  it("past events keep unpaid money steps open and suppress copy_pay_link only", () => {
-    const steps = [
-      step({
-        id: "pay",
-        name: "Copy pay link",
-        completion: "manual",
-        auto_check: null,
-        builtin_action: "copy_pay_link",
-        position: 0,
-      }),
-      step({
-        id: "bal",
-        name: "Balance",
-        auto_check: "client_owes_zero",
-        builtin_action: "copy_pay_link",
-        position: 1,
-      }),
-      step({
-        id: "dep",
-        name: "Deposit",
-        auto_check: "deposit_paid",
-        position: 2,
-      }),
-    ];
+  it("past events drop pure copy_pay_link and keep unpaid balance without Pay link", () => {
     const evaluated = evaluateSteps({
-      steps,
+      steps: moneySteps,
       event: {
         ...event,
         event_date: "2026-12-01",
@@ -106,11 +107,9 @@ describe("evaluateSteps", () => {
       statuses: [],
       todayYmd: "2026-12-14",
     });
-    const pay = evaluated.find((e) => e.step.id === "pay");
+    assert.equal(evaluated.find((e) => e.step.id === "pay"), undefined);
     const bal = evaluated.find((e) => e.step.id === "bal");
     const dep = evaluated.find((e) => e.step.id === "dep");
-    assert.equal(pay?.done, false);
-    assert.equal(pay?.step.builtin_action, null);
     assert.equal(bal?.done, false);
     assert.match(bal?.statusText ?? "", /Client owes \$500/);
     assert.equal(bal?.step.builtin_action, null);
@@ -118,37 +117,68 @@ describe("evaluateSteps", () => {
     assert.match(dep?.statusText ?? "", /Need \$450/);
   });
 
-  it("past events with zero balance evaluate money steps normally (still no pay-link action)", () => {
-    const steps = [
-      step({
-        id: "pay",
-        name: "Copy pay link",
-        completion: "manual",
-        auto_check: null,
-        builtin_action: "copy_pay_link",
-        position: 0,
-      }),
-      step({
-        id: "bal",
-        name: "Balance",
-        auto_check: "client_owes_zero",
-        builtin_action: "copy_pay_link",
-        position: 1,
-      }),
-    ];
+  it("past events with zero balance keep balance step done and drop pure copy_pay_link", () => {
     const evaluated = evaluateSteps({
-      steps,
+      steps: moneySteps.slice(0, 2),
       event: { ...event, event_date: "2026-12-01", balance_due: 0 },
       statuses: [],
       todayYmd: "2026-12-14",
     });
-    const pay = evaluated.find((e) => e.step.id === "pay");
+    assert.equal(evaluated.find((e) => e.step.id === "pay"), undefined);
     const bal = evaluated.find((e) => e.step.id === "bal");
-    assert.equal(pay?.done, false);
-    assert.equal(pay?.step.builtin_action, null);
     assert.equal(bal?.done, true);
     assert.equal(bal?.statusText, "Balance at $0");
     assert.equal(bal?.step.builtin_action, null);
+  });
+
+  it("venue-billed: client $0 drops copy pay link and shows venue balance step", () => {
+    const evaluated = evaluateSteps({
+      steps: moneySteps,
+      event: {
+        ...event,
+        event_date: "2027-03-14",
+        balance_due: 2450,
+        payer_model_on: true,
+        client_balance: 0,
+        venue_balance: 2450,
+        venue_label: "Villa Toscana Miami",
+        payments_approved_total: 2100,
+        deposit_value: 2100,
+      },
+      statuses: [],
+      todayYmd: "2026-12-15",
+    });
+    assert.equal(evaluated.find((e) => e.step.id === "pay"), undefined);
+    const bal = evaluated.find((e) => e.step.id === "bal");
+    assert.equal(bal?.done, false);
+    assert.match(bal?.statusText ?? "", /Venue balance due \$2450, Villa Toscana Miami/);
+    assert.equal(bal?.step.builtin_action, null);
+    assert.doesNotMatch(bal?.statusText ?? "", /Client owes/);
+  });
+
+  it("nextStepPresentation headlines Collect balance for past unpaid events", () => {
+    const evaluated = evaluateSteps({
+      steps: moneySteps,
+      event: {
+        ...event,
+        event_date: "2026-11-08",
+        balance_due: 2300,
+        deposit_value: 500,
+        payments_approved_total: 500,
+      },
+      statuses: [],
+      todayYmd: "2026-12-15",
+    });
+    const present = nextStepPresentation({
+      steps: evaluated,
+      eventDate: "2026-11-08",
+      todayYmd: "2026-12-15",
+      stageName: "Booked",
+      workflowName: "Wedding",
+    });
+    assert.equal(present.headline, "Collect balance");
+    assert.match(present.subhead, /Online payment is closed/i);
+    assert.doesNotMatch(present.headline, /copy pay link/i);
   });
 });
 

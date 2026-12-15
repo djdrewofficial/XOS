@@ -2,7 +2,7 @@
  * Synthetic review fixtures for /dev/event-v2-preview (EVENT_PAGE_V2_PREVIEW=1).
  * Fake names only — never production client data.
  */
-import { evaluateSteps } from "@/lib/workflows/evaluateSteps";
+import { evaluateSteps, nextStepPresentation } from "@/lib/workflows/evaluateSteps";
 import type {
   EvaluatedStep,
   WorkflowEventFacts,
@@ -72,6 +72,9 @@ export type PreviewEvent = {
   subhead: string;
   primaryHelper: { id: string; button_text: string; title: string } | null;
   badges: Partial<Record<string, number>>;
+  payerModelOn: boolean;
+  clientBalance: number | null;
+  venueBalance: number | null;
 };
 
 const WF = "wf-preview";
@@ -113,6 +116,11 @@ function facts(base: {
   deposit_value: number;
   payments_approved_total: number;
   client: WorkflowEventFacts["client"];
+  payer_model_on?: boolean;
+  client_balance?: number | null;
+  venue_balance?: number | null;
+  venue_label?: string | null;
+  staff_all_confirmed?: boolean;
 }): WorkflowEventFacts {
   return {
     id: base.id,
@@ -132,10 +140,22 @@ function facts(base: {
     workflow_override: false,
     client: base.client,
     has_package: true,
-    staff: [{ notified_at: "2026-10-01", confirmed_at: "2026-10-05", start_time: null, end_time: null, timesheet_status: null }],
+    staff: [
+      {
+        notified_at: "2026-10-01",
+        confirmed_at: base.staff_all_confirmed === false ? null : "2026-10-05",
+        start_time: null,
+        end_time: null,
+        timesheet_status: null,
+      },
+    ],
     payments_approved_total: base.payments_approved_total,
     deposit_value: base.deposit_value,
     balance_due: base.balance_due,
+    payer_model_on: !!base.payer_model_on,
+    client_balance: base.client_balance ?? null,
+    venue_balance: base.venue_balance ?? null,
+    venue_label: base.venue_label ?? null,
     has_signed_document: true,
     has_run_of_show: false,
     equipment_count: 2,
@@ -144,6 +164,23 @@ function facts(base: {
     planner_complete: false,
     run_of_show_ready: false,
   };
+}
+
+function presentSteps(
+  steps: EvaluatedStep[],
+  eventDate: string,
+  stageName: string,
+  subheadFallback: string,
+): { steps: EvaluatedStep[]; headline: string; subhead: string } {
+  const present = nextStepPresentation({
+    steps,
+    eventDate,
+    todayYmd: TODAY_YMD,
+    stageName,
+    workflowName: "Wedding workflow",
+    workflowDescription: subheadFallback,
+  });
+  return { steps, headline: present.headline, subhead: present.subhead };
 }
 
 const stagesBooked = [
@@ -226,10 +263,16 @@ export const PREVIEW_EVENTS: Record<PreviewEventKey, PreviewEvent> = {
         deposit_value: 2100,
         payments_approved_total: paid,
         client: { first_name: client.first, last_name: client.last, email: client.email, cell_phone: client.phone },
+        payer_model_on: true,
+        client_balance: 0,
+        venue_balance: 2450,
+        venue_label: "Villa Toscana Miami",
+        staff_all_confirmed: false,
       }),
       statuses: [{ event_id: id, step_id: "step-deposit", done_at: "2026-10-02T12:00:00Z", done_by: null, source: "auto", note: null }],
       todayYmd: TODAY_YMD,
     });
+    const present = presentSteps(steps, eventDate, "Booked", "Wedding workflow · venue balance open");
     return {
       key: "villa",
       id,
@@ -252,6 +295,9 @@ export const PREVIEW_EVENTS: Record<PreviewEventKey, PreviewEvent> = {
       source: "Venue partner",
       addons: ["LED Dance Floor"],
       venueBilled: true,
+      payerModelOn: true,
+      clientBalance: 0,
+      venueBalance: 2450,
       totals: {
         total,
         collected: paid,
@@ -332,9 +378,9 @@ export const PREVIEW_EVENTS: Record<PreviewEventKey, PreviewEvent> = {
       canRecordVenueCheck: true,
       stages: stagesBooked,
       currentStageId: "st-booked",
-      steps,
-      headline: steps.find((s) => !s.done)?.step.name ?? "Continue Booked",
-      subhead: "Wedding workflow · open steps for crew + venue balance",
+      steps: present.steps,
+      headline: present.headline,
+      subhead: present.subhead,
       primaryHelper: { id: "h-crew", button_text: "Send event details to crew", title: "Employee Event Details" },
       badges: { money: 1, crew: 1, planning: 2 },
     } satisfies PreviewEvent;
@@ -363,10 +409,15 @@ export const PREVIEW_EVENTS: Record<PreviewEventKey, PreviewEvent> = {
         deposit_value: 800,
         payments_approved_total: paid,
         client: { first_name: client.first, last_name: client.last, email: client.email, cell_phone: client.phone },
+        payer_model_on: false,
+        client_balance: balance,
+        venue_balance: 0,
+        staff_all_confirmed: false,
       }),
       statuses: [{ event_id: id, step_id: "step-deposit", done_at: "2026-10-15T12:00:00Z", done_by: null, source: "auto", note: null }],
       todayYmd: TODAY_YMD,
     });
+    const present = presentSteps(steps, eventDate, "Booked", "Wedding workflow · deposit in, balance due");
     return {
       key: "wedding",
       id,
@@ -389,6 +440,9 @@ export const PREVIEW_EVENTS: Record<PreviewEventKey, PreviewEvent> = {
       source: "Instagram",
       addons: ["Cold Sparks"],
       venueBilled: false,
+      payerModelOn: false,
+      clientBalance: balance,
+      venueBalance: 0,
       totals: {
         total,
         collected: paid,
@@ -459,9 +513,9 @@ export const PREVIEW_EVENTS: Record<PreviewEventKey, PreviewEvent> = {
       canRecordVenueCheck: false,
       stages: stagesBooked,
       currentStageId: "st-booked",
-      steps,
-      headline: steps.find((s) => !s.done)?.step.name ?? "Continue Booked",
-      subhead: "Wedding workflow · deposit in, balance due",
+      steps: present.steps,
+      headline: present.headline,
+      subhead: present.subhead,
       primaryHelper: { id: "h-pay", button_text: "Send payment request", title: "Payment Request" },
       badges: { money: 2, crew: 1, planning: 3 },
     } satisfies PreviewEvent;
@@ -489,10 +543,15 @@ export const PREVIEW_EVENTS: Record<PreviewEventKey, PreviewEvent> = {
         deposit_value: 500,
         payments_approved_total: paid,
         client: { first_name: client.first, last_name: client.last, email: client.email, cell_phone: client.phone },
+        payer_model_on: false,
+        client_balance: balance,
+        venue_balance: 0,
+        staff_all_confirmed: true,
       }),
       statuses: [],
       todayYmd: TODAY_YMD,
     });
+    const present = presentSteps(steps, eventDate, "Booked", "Past event · money still owed");
     return {
       key: "past",
       id,
@@ -515,6 +574,9 @@ export const PREVIEW_EVENTS: Record<PreviewEventKey, PreviewEvent> = {
       source: "Referral",
       addons: [],
       venueBilled: false,
+      payerModelOn: false,
+      clientBalance: balance,
+      venueBalance: 0,
       totals: {
         total,
         collected: paid,
@@ -579,9 +641,9 @@ export const PREVIEW_EVENTS: Record<PreviewEventKey, PreviewEvent> = {
       canRecordVenueCheck: false,
       stages: stagesBooked,
       currentStageId: "st-booked",
-      steps,
-      headline: steps.find((s) => !s.done)?.step.name ?? "Collect balance",
-      subhead: "Past event · money still owed · pay link closed",
+      steps: present.steps,
+      headline: present.headline,
+      subhead: present.subhead,
       primaryHelper: null,
       badges: { money: 2, planning: 1 },
     } satisfies PreviewEvent;

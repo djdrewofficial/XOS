@@ -4,6 +4,7 @@ export * from "./dates";
 export * from "./matchRules";
 export * from "./resolveStage";
 export * from "./evaluateSteps";
+export * from "./moneyFacts";
 
 import type {
   EvaluatedStep,

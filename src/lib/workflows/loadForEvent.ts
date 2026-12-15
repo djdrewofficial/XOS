@@ -65,6 +65,11 @@ export async function loadWorkflowBundleForEvent(
     staff: WorkflowEventFacts["staff"];
     paymentsApprovedTotal: number;
     balanceDue: number;
+    /** Payer-model split for money steps (optional; classic overall balance when omitted). */
+    payerModelOn?: boolean;
+    clientBalance?: number | null;
+    venueBalance?: number | null;
+    venueLabel?: string | null;
     hasSignedDocument: boolean;
     equipmentCount: number;
     packedEquipmentCount: number;
@@ -124,6 +129,10 @@ export async function loadWorkflowBundleForEvent(
       payments_approved_total: args.paymentsApprovedTotal,
       deposit_value: Number(args.event.deposit_value || args.event.package?.deposit_value || 0),
       balance_due: args.balanceDue,
+      payer_model_on: !!args.payerModelOn,
+      client_balance: args.clientBalance ?? null,
+      venue_balance: args.venueBalance ?? null,
+      venue_label: args.venueLabel ?? null,
       has_signed_document: args.hasSignedDocument,
       has_run_of_show: !ros.error && !!ros.data,
       equipment_count: args.equipmentCount,

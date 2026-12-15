@@ -8,6 +8,14 @@ export type EventV2TabSpec = {
   badge?: number;
 };
 
+/** Phone pills: shorter labels so whole words stay visible while scrolling. */
+const EVENT_V2_TAB_LABELS_COMPACT: Partial<Record<Exclude<EventV2Tab, "photobooth">, string>> = {
+  crew: "Crew",
+  planning: "Plan",
+  messages: "Msgs",
+  activity: "Log",
+};
+
 function TabStrip({
   ordered,
   currentId,
@@ -19,7 +27,7 @@ function TabStrip({
   basePath: string;
   pills: boolean;
 }) {
-  return (
+  const strip = (
     <div
       className={
         pills
@@ -29,7 +37,11 @@ function TabStrip({
     >
       {ordered.map((t) => {
         const isActive = t.id === currentId;
-        const label = t.id === "photobooth" ? "Photo Booth" : EVENT_V2_TAB_LABELS[t.id];
+        const fullLabel = t.id === "photobooth" ? "Photo Booth" : EVENT_V2_TAB_LABELS[t.id];
+        const label =
+          pills && t.id !== "photobooth"
+            ? (EVENT_V2_TAB_LABELS_COMPACT[t.id] ?? EVENT_V2_TAB_LABELS[t.id])
+            : fullLabel;
         const badge =
           t.badge != null && t.badge > 0 ? (
             <span className="ml-1.5 inline-flex min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-bold leading-4 text-white">
@@ -42,13 +54,13 @@ function TabStrip({
             <UrlTabLink
               key={t.id}
               href={`${basePath}?tab=${t.id}`}
-              className={`relative inline-flex min-h-11 shrink-0 items-center rounded-full px-3.5 py-2 text-sm font-semibold ${
+              className={`relative inline-flex min-h-11 shrink-0 items-center whitespace-nowrap rounded-full px-3.5 py-2 text-sm font-semibold ${
                 isActive
                   ? "bg-brand text-white"
                   : "border border-zinc-300 bg-white text-zinc-700 dark:border-white/15 dark:bg-transparent dark:text-zinc-200"
               }`}
             >
-              {label}
+              <span title={fullLabel}>{label}</span>
               {badge}
             </UrlTabLink>
           );
@@ -58,7 +70,7 @@ function TabStrip({
           <UrlTabLink
             key={t.id}
             href={`${basePath}?tab=${t.id}`}
-            className={`relative shrink-0 px-3 py-2 text-sm font-semibold transition-colors ${
+            className={`relative shrink-0 whitespace-nowrap px-3 py-2 text-sm font-semibold transition-colors ${
               isActive
                 ? "text-brand dark:text-brand-lighter"
                 : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
@@ -70,6 +82,23 @@ function TabStrip({
           </UrlTabLink>
         );
       })}
+    </div>
+  );
+
+  if (!pills) return strip;
+
+  // Edge fades signal horizontal scroll on phone without clipping mid-word pills.
+  return (
+    <div className="relative">
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-y-0 left-0 z-10 w-6 bg-gradient-to-r from-[var(--background)] to-transparent"
+      />
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-y-0 right-0 z-10 w-6 bg-gradient-to-l from-[var(--background)] to-transparent"
+      />
+      {strip}
     </div>
   );
 }

@@ -589,16 +589,15 @@ function V2EventPage({ event, activeTab }: { event: PreviewEvent; activeTab: Eve
       <EventTabsV2 tabs={tabSpecs} active={activeTab} basePath={basePath} />
 
       <div className="fixed inset-x-0 bottom-0 z-40 flex gap-2 border-t border-zinc-200 bg-white p-3 md:hidden dark:border-white/10 dark:bg-[#0b0913]">
-        {event.primaryHelper ? (
-          <button type="button" className="btn-primary flex-1 py-2.5 text-sm">
+        {event.primaryHelper && (
+          <button type="button" className="btn-primary min-w-0 flex-1 py-2.5 text-sm">
             {event.primaryHelper.button_text}
           </button>
-        ) : (
-          <button type="button" className="btn-primary flex-1 py-2.5 text-sm opacity-50" disabled>
-            No primary action
-          </button>
         )}
-        <button type="button" className="btn-ghost px-4 py-2.5 text-sm">
+        <button
+          type="button"
+          className={`btn-ghost py-2.5 text-sm ${event.primaryHelper ? "px-4" : "flex-1"}`}
+        >
           Actions ▾
         </button>
       </div>
