@@ -81,6 +81,7 @@ describe("Copy payment link wiring", () => {
     assert.match(ui, /w-full/);
     assert.match(lib, /navigator\.clipboard\.writeText/);
     assert.match(lib, /document\.execCommand\("copy"\)/);
+    assert.match(lib, /copyTextToClipboardSync/);
     assert.match(lib, /from "@\/lib\/signing"/);
     assert.match(lib, /appUrl\(\)/);
   });

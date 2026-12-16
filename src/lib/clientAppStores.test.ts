@@ -177,13 +177,27 @@ describe("join page store CTAs", () => {
     assert.match(page, /storeCtaForDevice/);
     assert.match(page, /force-dynamic/);
     assert.doesNotMatch(page, /use client/);
+    assert.match(page, /GetTheAppButton/);
     assert.match(page, /storeCta\.label/);
     assert.match(page, /storeCta\.message/);
     assert.match(page, /Android app coming soon|You can keep using this page/);
+    assert.match(page, /CopyLinkButton/);
+    assert.match(page, /link\.code/);
     assert.doesNotMatch(page, /vibo-2-0|id1523045467|com\.vibodj|vibo_ios_url|vibo_android_url/);
     assert.equal(page.includes(VIBO_APPLE), false);
     assert.equal(page.includes(VIBO_PLAY), false);
     assert.equal(page.includes("\u2014"), false);
+  });
+
+  it("Get the app copies the full join URL before opening the store", () => {
+    const getApp = readFileSync(join(root, "src/app/j/[token]/GetTheAppButton.tsx"), "utf8");
+    const page = readFileSync(join(root, "src/app/j/[token]/page.tsx"), "utf8");
+    assert.match(page, /joinUrl=\{link\.pageUrl\}/);
+    assert.match(page, /storeUrl=\{storeCta\.url\}/);
+    assert.match(getApp, /copyTextToClipboardSync\(joinUrl\)/);
+    assert.match(getApp, /navigator\.clipboard\.writeText\(joinUrl\)/);
+    assert.match(getApp, /Link copied\. After installing, open the app and tap Paste to join your event\./);
+    assert.match(getApp, /location\.assign\(storeUrl\)/);
   });
 
   it("stops reading Vibo store URLs for outbound appUrl helpers", () => {

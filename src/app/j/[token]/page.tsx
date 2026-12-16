@@ -5,6 +5,7 @@ import { describeJoinLink } from "@/lib/eventAccessServer";
 import { detectClientStoreDeviceFromHeaders, storeCtaForDevice } from "@/lib/clientAppStores";
 import { DemoModeBanner } from "@/components/DemoModeBanner";
 import CopyLinkButton from "./CopyLinkButton";
+import GetTheAppButton from "./GetTheAppButton";
 
 /* Public landing for couple-app join links (/j/<token>). Opens
    xpressclient://j/<token> or the App Store. Match the auth/reset bridge
@@ -57,7 +58,7 @@ function Shell({ children }: { children: React.ReactNode }) {
         <div style={{ padding: "22px 20px 20px" }}>
           <style>{`
             a.join-primary:hover { background: #fe3a3b !important; border-color: #fe3a3b !important; }
-            a.join-outline:hover { border-color: #fe3a3b !important; color: #fe3a3b !important; }
+            a.join-outline:hover, button.join-outline:hover { border-color: #fe3a3b !important; color: #fe3a3b !important; }
           `}</style>
           {children}
         </div>
@@ -126,27 +127,7 @@ export default async function JoinLinkPage({ params }: { params: Promise<{ token
         Open in the app
       </a>
       {storeCta.kind === "link" ? (
-        <a
-          className="join-outline"
-          href={storeCta.url}
-          rel="noreferrer"
-          style={{
-            display: "block",
-            marginTop: 8,
-            padding: "12px 18px",
-            background: "#ffffff",
-            border: "1.5px solid #4b328e",
-            borderRadius: 8,
-            color: "#4b328e",
-            fontSize: 15,
-            lineHeight: "22px",
-            fontWeight: 700,
-            textAlign: "center",
-            textDecoration: "none",
-          }}
-        >
-          {storeCta.label}
-        </a>
+        <GetTheAppButton storeUrl={storeCta.url} joinUrl={link.pageUrl} label={storeCta.label} />
       ) : (
         <>
           <p style={{ margin: "12px 0 0", textAlign: "center", fontSize: 14, lineHeight: "22px", color: "#5a4f6e" }}>
