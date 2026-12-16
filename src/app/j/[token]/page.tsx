@@ -130,36 +130,28 @@ export default async function JoinLinkPage({ params }: { params: Promise<{ token
       >
         Open in the app
       </a>
-      {storeCta.kind === "link" ? (
-        <GetTheAppButton storeUrl={storeCta.url} joinUrl={link.pageUrl} label={storeCta.label} />
-      ) : (
-        <>
-          <p style={{ margin: "12px 0 0", textAlign: "center", fontSize: 14, lineHeight: "22px", color: "#5a4f6e" }}>
-            {storeCta.message}. You can keep using this page and the web portal.
-          </p>
-          <a
-            className="join-outline"
-            href="/portal"
-            rel="noreferrer"
-            style={{
-              display: "block",
-              marginTop: 8,
-              padding: "12px 18px",
-              background: "#ffffff",
-              border: "1.5px solid #4b328e",
-              borderRadius: 8,
-              color: "#4b328e",
-              fontSize: 15,
-              lineHeight: "22px",
-              fontWeight: 700,
-              textAlign: "center",
-              textDecoration: "none",
-            }}
-          >
-            Plan on the web
-          </a>
-        </>
-      )}
+      <GetTheAppButton storeUrl={storeCta.url} joinUrl={link.pageUrl} label={storeCta.label} />
+      <a
+        className="join-outline"
+        href="/portal"
+        rel="noreferrer"
+        style={{
+          display: "block",
+          marginTop: 8,
+          padding: "12px 18px",
+          background: "#ffffff",
+          border: "1.5px solid #4b328e",
+          borderRadius: 8,
+          color: "#4b328e",
+          fontSize: 15,
+          lineHeight: "22px",
+          fontWeight: 700,
+          textAlign: "center",
+          textDecoration: "none",
+        }}
+      >
+        Plan on the web
+      </a>
 
       {link.code && (
         <div style={{ marginTop: 22, textAlign: "center" }}>

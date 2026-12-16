@@ -1121,11 +1121,13 @@ export async function processSmsOutbox(
       msg.event_id &&
       (smsBody.includes("app_host_link") ||
         smsBody.includes("app_guest_link") ||
-        smsBody.includes("app_store_link"))
+        smsBody.includes("app_store_link") ||
+        smsBody.includes("play_store_link"))
     ) {
-      const { placeAppStoreLink, placeJoinLinkTags } = await import("@/lib/eventAccess");
-      const { XPRESS_IOS_APP_STORE_URL } = await import("@/lib/demoModeCopy");
+      const { placeAppStoreLink, placeJoinLinkTags, placePlayStoreLink } = await import("@/lib/eventAccess");
+      const { XPRESS_ANDROID_PLAY_STORE_URL, XPRESS_IOS_APP_STORE_URL } = await import("@/lib/clientAppStores");
       if (smsBody.includes("app_store_link")) smsBody = placeAppStoreLink(smsBody, XPRESS_IOS_APP_STORE_URL);
+      if (smsBody.includes("play_store_link")) smsBody = placePlayStoreLink(smsBody, XPRESS_ANDROID_PLAY_STORE_URL);
       if (smsBody.includes("app_host_link") || smsBody.includes("app_guest_link")) {
         const { joinLinkTagValues } = await import("@/lib/eventAccessServer");
         const links = await joinLinkTagValues(msg.event_id as string);

@@ -1829,7 +1829,7 @@ export default async function EventDetailPage({
             )}
           </ul>
           <p className="mt-4 text-xs text-zinc-400 dark:text-zinc-600">
-            Coming soon: XOS will create the Drive folder and Vibo event automatically when an event books.
+            Coming soon: XOS will create the Drive folder automatically when an event books.
           </p>
         </InlineEditCard>
       </div>

@@ -75,7 +75,7 @@ export default async function PublicSignPage({
   const continueUrl = ev?.pay_token
     ? journey.step_payment
       ? `/welcome/${ev.pay_token}`
-      : `/vibo/${ev.pay_token}`
+      : `/start/${ev.pay_token}`
     : null;
   const continueLabel = journey.step_payment ? "Continue to payment →" : "Download the app & book your onboarding →";
   const clientName = ev?.client ? `${ev.client.first_name} ${ev.client.last_name}`.trim() : null;

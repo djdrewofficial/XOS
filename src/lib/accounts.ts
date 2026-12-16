@@ -158,7 +158,7 @@ function appLinksHtml(links: AppLinks | null): string {
     links.web && !links.ios && !links.android ? button(links.web, "Open the planner") : "",
   ].filter(Boolean);
   if (!rows.length) return "";
-  return `<p style="font-size:13px;color:#4a4a52;line-height:1.6;margin:18px 0 4px;font-weight:600;">Get the Xpress app to plan your event:</p>${rows.join("")}`;
+  return `<p style="font-size:13px;color:#4a4a52;line-height:1.6;margin:18px 0 4px;font-weight:600;">Get the Xpress DJs App to plan your event:</p>${rows.join("")}`;
 }
 
 function inviteHtml(greeting: string, link: string, type: AccountType, appLinks: AppLinks | null = null): string {
@@ -181,7 +181,7 @@ function resetHtml(link: string): string {
    the couple types this code into the app instead of following a deep link. */
 function resetCodeHtml(code: string): string {
   return `<p style="font-size:15px;color:#1d1d22;margin:0 0 10px;">Password reset</p>
-    <p style="font-size:14px;color:#4a4a52;line-height:1.6;margin:0 0 14px;">Enter this code in the Xpress Entertainment app to reset your password:</p>
+    <p style="font-size:14px;color:#4a4a52;line-height:1.6;margin:0 0 14px;">Enter this code in the Xpress DJs App to reset your password:</p>
     <div style="text-align:center;margin:6px 0 20px;">
       <span style="display:inline-block;font-size:34px;letter-spacing:12px;font-weight:800;color:#4b328e;background:#f4f1fb;border:1px solid #e4ddf7;border-radius:12px;padding:16px 22px 16px 34px;">${code}</span>
     </div>
