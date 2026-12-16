@@ -61,7 +61,7 @@ describe("library ingest schema", () => {
   });
 
   it("documents the hard body cap", () => {
-    assert.equal(MAX_INGEST_BODY_BYTES, 2 * 1024 * 1024);
+    assert.equal(MAX_INGEST_BODY_BYTES, 8 * 1024 * 1024);
   });
 });
 

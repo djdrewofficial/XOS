@@ -15,6 +15,21 @@ export type PlayHistoryEvent = {
   sourceApp: "serato" | "rekordbox" | "engine" | "traktor" | "other";
   /** Stable client-side key so rescans do not re-upload the same play. */
   dedupeKey: string;
+  /** Optional tag fields when the event came from Serato history (for backfill). */
+  title?: string | null;
+  artist?: string | null;
+  /** From Serato asset.dj_play_count when available. */
+  assetPlayCount?: number | null;
+};
+
+export type SeratoHistoryReadResult = {
+  events: PlayHistoryEvent[];
+  /** True when Serato 5+ master.sqlite was used (session/CSV skipped). */
+  usedSqlite: boolean;
+  /** Per-location max history_entry.id observed this read (advance after ingest). */
+  seratoDbHwmByLocation: Record<string, number>;
+  /** Official Serato play counts from asset.dj_play_count. */
+  playCountsByPath: Map<string, number>;
 };
 
 export type HistoryAdapter = {
@@ -25,6 +40,7 @@ export type HistoryAdapter = {
     driveRoot: string;
     isInternal: boolean;
     homeDir?: string;
+    seratoDbHwmByLocation?: Record<string, number>;
   }): Promise<PlayHistoryEvent[]>;
 };
 
@@ -203,3 +219,13 @@ export {
   seratoEntryDedupeKey,
   entryDurationSec,
 } from "./seratoSession";
+
+export {
+  portableIdToDriveRelative,
+  seratoDbDedupeKey,
+  historyEntryDurationSec,
+  seratoDbRowToPlayEvent,
+  mergeSeratoDbHwm,
+  chunkPlays,
+  locationUuidToHex,
+} from "./seratoSqliteMap";

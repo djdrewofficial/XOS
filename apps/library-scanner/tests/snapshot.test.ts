@@ -49,26 +49,28 @@ describe("snapshot diff", () => {
       upserts: [track("new.mp3", "n")],
       removals: ["old.mp3"],
     };
-    const next = applyDiffToSnapshot(prev, diff, "vol1", [
-      "serato:1.session:0",
-      "serato:1.session:1",
-    ]);
+    const next = applyDiffToSnapshot(prev, diff, "vol1", {
+      syncedPlayKeys: ["serato:1.session:0", "serato:1.session:1"],
+      seratoDbHwmByLocation: { abcdef0123456789abcdef0123456789: 42 },
+    });
     assert.equal(next.tracks["old.mp3"], undefined);
     assert.equal(next.tracks["new.mp3"]?.contentHash, "n");
     assert.deepEqual(next.syncedPlayKeys, ["serato:1.session:0", "serato:1.session:1"]);
+    assert.equal(next.seratoDbHwmByLocation?.["abcdef0123456789abcdef0123456789"], 42);
     assert.ok(Date.parse(next.updatedAt) > 0);
   });
 
-  it("serialize/parse round trip preserves syncedPlayKeys", () => {
+  it("serialize/parse round trip preserves syncedPlayKeys and SQLite HWM", () => {
     const snap = emptySnapshot("vol-xyz");
     snap.tracks["x.mp3"] = track("x.mp3", "deadbeef", 99, 123);
     snap.syncedPlayKeys = ["serato:2.session:3"];
+    snap.seratoDbHwmByLocation = { "00112233445566778899aabbccddeeff": 99 };
     const text = serializeSnapshot(snap);
     const parsed = parseSnapshot(text);
     assert.deepEqual(parsed, snap);
   });
 
-  it("parseSnapshot accepts legacy snapshots without syncedPlayKeys", () => {
+  it("parseSnapshot accepts legacy snapshots without syncedPlayKeys / HWM", () => {
     const legacy = {
       version: 1 as const,
       volumeIdentity: "vol-old",
@@ -77,6 +79,7 @@ describe("snapshot diff", () => {
     };
     const parsed = parseSnapshot(JSON.stringify(legacy));
     assert.deepEqual(parsed.syncedPlayKeys, []);
+    assert.deepEqual(parsed.seratoDbHwmByLocation, {});
     assert.equal(parsed.tracks["a.mp3"]?.relativePath, "a.mp3");
   });
 });

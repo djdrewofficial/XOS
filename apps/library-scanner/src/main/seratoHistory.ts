@@ -1,18 +1,17 @@
 /**
  * Serato play-history adapter.
  *
- * Path assumptions (macOS):
- *   Internal drive:
- *     ~/Music/_Serato_/History/Sessions/*.session
- *     ~/Music/_Serato_/History/*.session
- *     ~/Music/_Serato_/History/history.database (optional index)
- *     Optional CSV export drop: ~/Music/_Serato_/History/*.csv
- *   External drive mounted at /Volumes/<Label>:
- *     /Volumes/<Label>/_Serato_/History/...
+ * Primary (Serato DJ Pro 5+):
+ *   ~/Library/Application Support/Serato/Library/master.sqlite
+ *   Location UUIDs from root.sqlite (internal) or
+ *   <volume>/_Serato_/Library/location.sqlite (external).
  *
- * Binary `.session` files use the community TLV format (see shared/seratoSession.ts).
- * CSV exports remain as a fallback. Missing folders return []; corrupt files are
- * logged and skipped — this never throws.
+ * Fallback (older Serato / no SQLite):
+ *   ~/Music/_Serato_/History/Sessions/*.session (+ history.database)
+ *   /Volumes/<Label>/_Serato_/History/...
+ *   Optional CSV exports in the same History folders.
+ *
+ * Never throws — corrupt / locked / missing sources log and return [].
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -21,12 +20,14 @@ import { basename, join } from "node:path";
 import {
   type HistoryAdapter,
   type PlayHistoryEvent,
+  type SeratoHistoryReadResult,
   type SeratoSessionRow,
   parseSeratoSessionBinary,
   seratoRowsToEvents,
 } from "../../shared/history";
 import { parseSeratoHistoryDatabase } from "../../shared/seratoSession";
 import { toDriveRelativePath } from "./drive";
+import { readSeratoSqliteForDrive } from "./seratoSqlite";
 
 function historyRoots(opts: {
   driveRoot: string;
@@ -150,7 +151,6 @@ function parseTimeToMs(raw: string): number | null {
   if (!s) return null;
   if (/^\d+$/.test(s)) {
     const n = Number(s);
-    // Heuristic: 13+ digits → ms, 10 digits → sec
     if (n > 1e12) return n;
     if (n > 1e9) return n * 1000;
     return n;
@@ -162,27 +162,21 @@ function parseTimeToMs(raw: string): number | null {
 /** Re-export shared binary parser under the previous main-process name. */
 export { parseSeratoSessionBinary };
 
-/**
- * Prefer Sessions/*.session listed by history.database when present; otherwise
- * every .session under the History tree. Always also reads CSV fallbacks.
- */
-export async function readSeratoPlays(opts: {
+function readSessionAndCsvFallback(opts: {
   driveRoot: string;
   isInternal: boolean;
   homeDir?: string;
-}): Promise<PlayHistoryEvent[]> {
+}): PlayHistoryEvent[] {
   const roots = historyRoots(opts);
   const rows: SeratoSessionRow[] = [];
 
   for (const root of roots) {
     const { sessions, csvs, database } = listCandidateFiles(root);
 
-    // history.database is optional — used to prefer known session stems + log dates.
     if (database) {
       try {
         const db = parseSeratoHistoryDatabase(readFileSync(database));
         for (const w of db.warnings) console.warn(`[serato-history] ${database}: ${w}`);
-        // Index is advisory (session stems + dates); we still scan every .session file.
         void db.sessions;
       } catch (err) {
         console.warn(
@@ -223,6 +217,69 @@ export async function readSeratoPlays(opts: {
     toDriveRelativePath(absoluteOrDrivePath, opts.driveRoot);
 
   return seratoRowsToEvents(rows, toRel);
+}
+
+/**
+ * Full Serato history read for one drive: SQLite primary, session/CSV fallback.
+ */
+export async function readSeratoHistory(opts: {
+  driveRoot: string;
+  isInternal: boolean;
+  homeDir?: string;
+  seratoDbHwmByLocation?: Record<string, number>;
+}): Promise<SeratoHistoryReadResult> {
+  const home = opts.homeDir ?? homedir();
+  try {
+    const sqlite = readSeratoSqliteForDrive({
+      driveRoot: opts.driveRoot,
+      isInternal: opts.isInternal,
+      homeDir: home,
+      hwmByLocation: opts.seratoDbHwmByLocation,
+    });
+    for (const w of sqlite.warnings) console.warn(`[serato-history] ${w}`);
+    if (sqlite.available) {
+      const events: PlayHistoryEvent[] = sqlite.events.map((e) => ({
+        relativePath: e.relativePath,
+        playedAt: e.playedAt,
+        durationSec: e.durationSec,
+        sourceApp: "serato" as const,
+        dedupeKey: e.dedupeKey,
+        title: e.title,
+        artist: e.artist,
+        assetPlayCount: e.assetPlayCount,
+      }));
+      return {
+        events,
+        usedSqlite: true,
+        seratoDbHwmByLocation: sqlite.maxEntryIdByLocation,
+        playCountsByPath: sqlite.playCountsByPath,
+      };
+    }
+  } catch (err) {
+    console.warn(
+      "[serato-history] sqlite path failed; falling back to session/CSV",
+      err instanceof Error ? err.message : err,
+    );
+  }
+
+  const events = readSessionAndCsvFallback(opts);
+  return {
+    events,
+    usedSqlite: false,
+    seratoDbHwmByLocation: {},
+    playCountsByPath: new Map(),
+  };
+}
+
+/** Adapter surface used by gatherPlayEvents (session/CSV or SQLite events only). */
+export async function readSeratoPlays(opts: {
+  driveRoot: string;
+  isInternal: boolean;
+  homeDir?: string;
+  seratoDbHwmByLocation?: Record<string, number>;
+}): Promise<PlayHistoryEvent[]> {
+  const result = await readSeratoHistory(opts);
+  return result.events;
 }
 
 export const SERATO_ADAPTER: HistoryAdapter = {
