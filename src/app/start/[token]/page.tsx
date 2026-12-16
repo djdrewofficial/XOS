@@ -7,6 +7,7 @@ import RawEmbed from "@/components/RawEmbed";
 import { loadEventJourney } from "@/lib/eventJourney";
 import { detectClientStoreDeviceFromHeaders } from "@/lib/clientAppStores";
 import { joinLinkTagValues } from "@/lib/eventAccessServer";
+import { loadStartPlanning } from "@/lib/startPlanning";
 
 /* PUBLIC post-booking planning page. Sends the couple into the Xpress DJs App
    with store buttons, their host join link, a plan-on-the-web option, and an
@@ -34,14 +35,15 @@ function Shell({ children, wide = false }: { children: React.ReactNode; wide?: b
 
 export default async function StartPlanningPage({ params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
-  const supabase = createAdminClient();
-  const [{ data: event }, { data: js }, hdrs] = await Promise.all([
-    supabase.from("events").select("id, name, journey_type_id, client:clients(first_name)").eq("pay_token", token).maybeSingle(),
-    supabase.from("journey_settings").select("vibo_intro").eq("id", true).maybeSingle(),
-    headers(),
-  ]);
+  const result = await loadStartPlanning(token, {
+    createAdminClient,
+    headers,
+    joinLinkTagValues,
+    loadEventJourney,
+    detectDevice: detectClientStoreDeviceFromHeaders,
+  });
 
-  if (!event) {
+  if (result.status === "invalid") {
     return (
       <Shell>
         <h1 className="text-center text-sm font-normal text-zinc-600 dark:text-zinc-400">
@@ -51,31 +53,18 @@ export default async function StartPlanningPage({ params }: { params: Promise<{ 
     );
   }
 
-  const journey = await loadEventJourney(supabase, event.journey_type_id);
-  const first = (event.client as { first_name?: string } | null)?.first_name ?? "there";
-  const intro = ((js ?? {}) as { vibo_intro?: string | null }).vibo_intro?.trim() || null;
-  const showMeeting = journey.step_book_meeting && !!journey.calendar_embed;
-  const heading = journey.final_page_heading || "Let's start planning";
-  const device = detectClientStoreDeviceFromHeaders(hdrs);
-
-  // ensureJoinLinks (via joinLinkTagValues) creates host/guest links if missing.
-  const links = await joinLinkTagValues(event.id);
-  const hostLink = (links?.host ?? "").trim();
+  const { firstName, heading, body, intro, showMeeting, calendarEmbed, hostLink, device } = result;
 
   return (
     <Shell wide={showMeeting}>
       <div className="mb-4 text-center">
         <h1 className="text-xl font-extrabold text-zinc-900 dark:text-white">
-          {heading}, {first}!
+          {heading}, {firstName}!
         </h1>
-        {journey.final_page_body && (
-          <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-300">{journey.final_page_body}</p>
-        )}
+        {body && <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-300">{body}</p>}
       </div>
 
-      {/* Venue-partner order: book the onboarding meeting FIRST, then download
-          the app. Direct journeys skip the step labels and the meeting block. */}
-      {showMeeting && (
+      {showMeeting && calendarEmbed && (
         <div className="mb-6">
           <p className="mb-1 text-center text-[11px] font-bold uppercase tracking-wide text-brand dark:text-brand-lighter">
             Step 1 · Book your onboarding
@@ -86,7 +75,7 @@ export default async function StartPlanningPage({ params }: { params: Promise<{ 
           <p className="mb-3 text-center text-xs text-zinc-500">
             Pick a time that works for you. This is where we plan the details together.
           </p>
-          <RawEmbed html={journey.calendar_embed as string} />
+          <RawEmbed html={calendarEmbed} />
         </div>
       )}
 

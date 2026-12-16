@@ -86,7 +86,7 @@ export default function PartnerInvite({ token }: { token: string }) {
               });
               if (!res.ok) {
                 const data = (await res.json().catch(() => null)) as { error?: string } | null;
-                throw new Error(data?.error || "Couldn't send — double-check the number and try again.");
+                throw new Error(data?.error || "Couldn't send. Double-check the number and try again.");
               }
               setSent(true);
             } catch (e) {

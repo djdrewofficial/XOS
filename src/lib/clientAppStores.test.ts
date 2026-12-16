@@ -221,7 +221,11 @@ describe("other client-facing store links", () => {
   it("planning page download CTAs come from clientAppStores", () => {
     const page = readFileSync(join(root, "src/app/start/[token]/page.tsx"), "utf8");
     const cta = readFileSync(join(root, "src/components/StoreDownload.tsx"), "utf8");
-    assert.match(page, /detectClientStoreDeviceFromHeaders\(hdrs\)/);
+    const loader = readFileSync(join(root, "src/lib/startPlanning.ts"), "utf8");
+    assert.match(page, /loadStartPlanning/);
+    assert.match(page, /detectClientStoreDeviceFromHeaders/);
+    assert.match(page, /StoreDownload device=\{device\}/);
+    assert.match(loader, /detectDevice/);
     assert.doesNotMatch(page, banned);
     assert.match(cta, /storeCtaForDevice/);
     assert.doesNotMatch(cta, /use client/);

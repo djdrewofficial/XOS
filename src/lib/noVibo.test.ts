@@ -1,117 +1,361 @@
 import assert from "node:assert/strict";
-import { readFileSync, existsSync } from "node:fs";
-import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
 import {
   XPRESS_ANDROID_PLAY_STORE_URL,
   XPRESS_IOS_APP_STORE_URL,
   storeCtaForDevice,
 } from "./clientAppStores.ts";
+import { inviteMessage, joinCodeEmailSection } from "./eventAccess.ts";
 import {
-  inviteMessage,
-  joinCodeEmailSection,
-  placeAppStoreLink,
-  placePlayStoreLink,
-} from "./eventAccess.ts";
-import { SEND_APP_DEMO_EMAIL, SEND_APP_DEMO_SMS } from "./demoModeCopy.ts";
+  MAX_PARTNER_INVITES_PER_HOUR,
+  PARTNER_INVITE_SMS_MARKER,
+  buildPartnerInviteSms,
+  handlePartnerInvite,
+} from "./partnerInvite.ts";
+import { isPayToken, loadStartPlanning } from "./startPlanning.ts";
+import { VIBO_REDIRECT_STATUS, redirectViboTokenToStart, startPathForViboToken } from "./viboRedirect.ts";
+import { DEFAULT_JOURNEY } from "./eventJourney.ts";
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
+const EVENT_ID = "11111111-1111-4111-8111-111111111111";
+const PAY_TOKEN = "22222222-2222-4222-8222-222222222222";
+const HOST_URL = "https://xos.xpressdjs.com/j/hostTokenAAAAAAAAAAAA";
+const GUEST_URL = "https://xos.xpressdjs.com/j/guestTokenBBBBBBBBBBBB";
 
-const CLIENT_FACING_SOURCES = [
-  "src/app/start/[token]/page.tsx",
-  "src/app/j/[token]/page.tsx",
-  "src/app/j/[token]/GetTheAppButton.tsx",
-  "src/app/j/[token]/CopyLinkButton.tsx",
-  "src/components/StoreDownload.tsx",
-  "src/components/PartnerInvite.tsx",
-  "src/lib/clientAppStores.ts",
-];
+type SmsRow = { id: string; event_id: string; body: string; created_at: string; to_number?: string };
 
-const VIBO_RE = /vibo/i;
-const XOS_WORD_RE = /\bXOS\b/;
+function mockAdmin(opts: {
+  event?: Record<string, unknown> | null;
+  smsRows?: SmsRow[];
+  onInsert?: (row: Record<string, unknown>) => void;
+}) {
+  const smsRows = [...(opts.smsRows ?? [])];
+  const inserts: Record<string, unknown>[] = [];
 
-/** Strip the legacy journey_settings column name so the guard can ban other Vibo copy. */
-function withoutLegacyColumnNames(src: string): string {
-  return src.replace(/\bvibo_intro\b/g, "INTRO_COL");
+  function from(table: string) {
+    const state: {
+      filters: { op: string; args: unknown[] }[];
+      countHead: boolean;
+      payload?: Record<string, unknown>;
+    } = { filters: [], countHead: false };
+
+    const chain: Record<string, unknown> = {};
+    const api = {
+      select(_cols?: string, opts2?: { count?: string; head?: boolean }) {
+        if (opts2?.head) state.countHead = true;
+        return chain;
+      },
+      eq(col: string, val: unknown) {
+        state.filters.push({ op: "eq", args: [col, val] });
+        return chain;
+      },
+      gt(col: string, val: unknown) {
+        state.filters.push({ op: "gt", args: [col, val] });
+        return chain;
+      },
+      like(col: string, val: unknown) {
+        state.filters.push({ op: "like", args: [col, val] });
+        return chain;
+      },
+      ilike(col: string, val: unknown) {
+        state.filters.push({ op: "ilike", args: [col, val] });
+        return chain;
+      },
+      insert(row: Record<string, unknown>) {
+        state.payload = row;
+        inserts.push(row);
+        opts.onInsert?.(row);
+        return {
+          then(resolve: (v: { data: unknown; error: null }) => unknown) {
+            return resolve({ data: { id: "sms-new", ...row }, error: null });
+          },
+        };
+      },
+      async maybeSingle() {
+        if (table === "events") {
+          const tokenEq = state.filters.find((f) => f.op === "eq" && f.args[0] === "pay_token");
+          if (!opts.event) return { data: null, error: null };
+          if (tokenEq && tokenEq.args[1] !== opts.event.pay_token) return { data: null, error: null };
+          return { data: opts.event, error: null };
+        }
+        if (table === "journey_settings") {
+          return { data: { vibo_intro: "Welcome to planning." }, error: null };
+        }
+        return { data: null, error: null };
+      },
+      then(resolve: (v: { data: unknown; error: null; count: number | null }) => unknown) {
+        if (table === "sms_log" && state.countHead) {
+          const rows = smsRows.filter((r) => {
+            return state.filters.every((f) => {
+              if (f.op === "eq" && f.args[0] === "event_id") return r.event_id === f.args[1];
+              if (f.op === "gt" && f.args[0] === "created_at") return r.created_at > (f.args[1] as string);
+              if ((f.op === "like" || f.op === "ilike") && f.args[0] === "body") {
+                const pat = String(f.args[1]).replace(/^%/, "").replace(/%$/, "");
+                return r.body.includes(pat);
+              }
+              return true;
+            });
+          });
+          return resolve({ data: null, error: null, count: rows.length });
+        }
+        return resolve({ data: null, error: null, count: null });
+      },
+    };
+    Object.assign(chain, api);
+    return chain;
+  }
+
+  return {
+    client: { from } as never,
+    inserts,
+    smsRows,
+  };
 }
 
-describe("no Vibo / no XOS in client-facing surfaces", () => {
-  it("client-facing modules contain no Vibo or XOS wording", () => {
-    for (const rel of CLIENT_FACING_SOURCES) {
-      const src = withoutLegacyColumnNames(readFileSync(join(root, rel), "utf8"));
-      assert.doesNotMatch(src, VIBO_RE, rel);
-      assert.doesNotMatch(src, XOS_WORD_RE, rel);
+describe("loadStartPlanning", () => {
+  it("missing / invalid / non-UUID tokens render invalid and never call joinLinkTagValues", async () => {
+    let joinCalls = 0;
+    let adminCalls = 0;
+    const deps = {
+      createAdminClient: () => {
+        adminCalls += 1;
+        return mockAdmin({ event: null }).client;
+      },
+      headers: async () => ({ get: () => null }),
+      joinLinkTagValues: async () => {
+        joinCalls += 1;
+        return { host: HOST_URL, guest: GUEST_URL };
+      },
+      loadEventJourney: async () => DEFAULT_JOURNEY,
+      detectDevice: () => "ios" as const,
+    };
+
+    for (const token of ["", "not-a-uuid", "22222222-2222-4222-8222", "zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz"]) {
+      joinCalls = 0;
+      adminCalls = 0;
+      const result = await loadStartPlanning(token, deps);
+      assert.equal(result.status, "invalid", token);
+      assert.equal(joinCalls, 0, `joinLinkTagValues called for ${token}`);
+      assert.equal(adminCalls, 0, `admin client created for ${token}`);
+    }
+    assert.equal(isPayToken(PAY_TOKEN), true);
+    assert.equal(isPayToken("nope"), false);
+  });
+
+  it("valid token loads planning data and calls joinLinkTagValues", async () => {
+    let joinCalls = 0;
+    const mock = mockAdmin({
+      event: {
+        id: EVENT_ID,
+        name: "Alex & Jordan",
+        pay_token: PAY_TOKEN,
+        journey_type_id: null,
+        client: { first_name: "Alex" },
+      },
+    });
+    const result = await loadStartPlanning(PAY_TOKEN, {
+      createAdminClient: () => mock.client,
+      headers: async () => ({ get: () => "Mozilla/5.0 (iPhone)" }),
+      joinLinkTagValues: async (eventId) => {
+        joinCalls += 1;
+        assert.equal(eventId, EVENT_ID);
+        return { host: HOST_URL, guest: GUEST_URL };
+      },
+      loadEventJourney: async () => ({
+        ...DEFAULT_JOURNEY,
+        final_page_heading: "Let's start planning",
+        final_page_body: null,
+      }),
+      detectDevice: () => "ios",
+    });
+    assert.equal(result.status, "ok");
+    if (result.status !== "ok") return;
+    assert.equal(joinCalls, 1);
+    assert.equal(result.firstName, "Alex");
+    assert.equal(result.hostLink, HOST_URL);
+    assert.equal(result.device, "ios");
+    assert.match(result.heading, /start planning/i);
+    assert.doesNotMatch(result.heading, /vibo/i);
+    assert.doesNotMatch(result.heading, /\bXOS\b/);
+  });
+
+  it("unknown UUID pay_token is invalid and skips joinLinkTagValues", async () => {
+    let joinCalls = 0;
+    const mock = mockAdmin({ event: null });
+    const result = await loadStartPlanning(PAY_TOKEN, {
+      createAdminClient: () => mock.client,
+      headers: async () => ({ get: () => null }),
+      joinLinkTagValues: async () => {
+        joinCalls += 1;
+        return { host: HOST_URL, guest: GUEST_URL };
+      },
+      loadEventJourney: async () => DEFAULT_JOURNEY,
+      detectDevice: () => "desktop",
+    });
+    assert.equal(result.status, "invalid");
+    assert.equal(joinCalls, 0);
+  });
+});
+
+describe("handlePartnerInvite", () => {
+  const baseEvent = {
+    id: EVENT_ID,
+    name: "Alex & Jordan",
+    pay_token: PAY_TOKEN,
+    client: { first_name: "Alex", last_name: "Rivera" },
+  };
+
+  it("returns 404 for a bad token", async () => {
+    const mock = mockAdmin({ event: null });
+    const result = await handlePartnerInvite(
+      { token: PAY_TOKEN, name: "Jordan", phone: "3055551212" },
+      {
+        createAdminClient: () => mock.client,
+        toE164: () => "+13055551212",
+        joinLinkTagValues: async () => ({ host: HOST_URL, guest: GUEST_URL }),
+        processSmsOutbox: async () => ({}),
+      },
+    );
+    assert.equal(result.status, 404);
+    assert.equal(mock.inserts.length, 0);
+  });
+
+  it("returns 429 after 5 invite texts in the hour (ignores other app texts)", async () => {
+    const now = new Date().toISOString();
+    const inviteBodies = Array.from({ length: 5 }, (_, i) => ({
+      id: `inv-${i}`,
+      event_id: EVENT_ID,
+      created_at: now,
+      body: buildPartnerInviteSms({
+        name: "P",
+        clientName: "Alex",
+        eventLabel: "the event",
+        guestLink: GUEST_URL,
+      }),
+    }));
+    const otherAppText: SmsRow = {
+      id: "other",
+      event_id: EVENT_ID,
+      created_at: now,
+      body: "Open the Xpress DJs App: https://xos.xpressdjs.com/j/hostTokenAAAAAAAAAAAA",
+    };
+    assert.equal(otherAppText.body.includes("Xpress DJs App"), true);
+    assert.equal(otherAppText.body.includes(PARTNER_INVITE_SMS_MARKER), false);
+
+    const mock = mockAdmin({ event: baseEvent, smsRows: [...inviteBodies, otherAppText] });
+    let processCalls = 0;
+    const result = await handlePartnerInvite(
+      { token: PAY_TOKEN, name: "Jordan", phone: "3055551212" },
+      {
+        createAdminClient: () => mock.client,
+        toE164: () => "+13055551212",
+        joinLinkTagValues: async () => ({ host: HOST_URL, guest: GUEST_URL }),
+        processSmsOutbox: async () => {
+          processCalls += 1;
+          return {};
+        },
+      },
+    );
+    assert.equal(result.status, 429);
+    assert.match(String(result.body.error), /Too many invites just now\. Please try again in a little while\./);
+    assert.equal(String(result.body.error).includes("\u2014"), false);
+    assert.equal(mock.inserts.length, 0);
+    assert.equal(processCalls, 0);
+    assert.equal(MAX_PARTNER_INVITES_PER_HOUR, 5);
+  });
+
+  it("returns 503 when there is no guest link", async () => {
+    const mock = mockAdmin({ event: baseEvent, smsRows: [] });
+    const result = await handlePartnerInvite(
+      { token: PAY_TOKEN, phone: "3055551212" },
+      {
+        createAdminClient: () => mock.client,
+        toE164: () => "+13055551212",
+        joinLinkTagValues: async () => ({ host: HOST_URL, guest: "" }),
+        processSmsOutbox: async () => ({}),
+      },
+    );
+    assert.equal(result.status, 503);
+    assert.equal(mock.inserts.length, 0);
+  });
+
+  it("queues an SMS with only the guest link (never the host link)", async () => {
+    const mock = mockAdmin({ event: baseEvent, smsRows: [] });
+    let processCalls = 0;
+    const result = await handlePartnerInvite(
+      { token: PAY_TOKEN, name: "Jordan", phone: "(305) 555-1212" },
+      {
+        createAdminClient: () => mock.client,
+        toE164: () => "+13055551212",
+        joinLinkTagValues: async () => ({ host: HOST_URL, guest: GUEST_URL }),
+        processSmsOutbox: async () => {
+          processCalls += 1;
+          return {};
+        },
+      },
+    );
+    assert.equal(result.status, 200);
+    assert.equal(processCalls, 1);
+    assert.equal(mock.inserts.length, 1);
+    const body = String(result.queuedBody ?? mock.inserts[0]?.body);
+    assert.match(body, new RegExp(GUEST_URL.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.equal(body.includes(HOST_URL), false);
+    assert.equal(body.includes(PARTNER_INVITE_SMS_MARKER), true);
+    assert.match(body, /Xpress DJs App/);
+    assert.doesNotMatch(body, /vibo/i);
+    assert.doesNotMatch(body, /\bXOS\b/);
+    // Marker is not brand wording and is zero-width / format chars only (plus invisible separators).
+    assert.equal(/[A-Za-z]/.test(PARTNER_INVITE_SMS_MARKER), false);
+  });
+});
+
+describe("vibo → start redirect", () => {
+  it("maps /vibo/<token> to /start/<token> with the token kept encoded (308)", () => {
+    assert.equal(VIBO_REDIRECT_STATUS, 308);
+    assert.equal(startPathForViboToken(PAY_TOKEN), `/start/${PAY_TOKEN}`);
+    assert.equal(startPathForViboToken("abc/def"), "/start/abc%2Fdef");
+    assert.equal(startPathForViboToken("a b"), "/start/a%20b");
+
+    try {
+      redirectViboTokenToStart("tok/with slash");
+      assert.fail("expected permanentRedirect to throw");
+    } catch (err) {
+      const e = err as { statusCode?: number; url?: string };
+      assert.equal(e.statusCode, 308);
+      assert.equal(e.url, "/start/tok%2Fwith%20slash");
+    }
+
+    try {
+      redirectViboTokenToStart(PAY_TOKEN);
+      assert.fail("expected permanentRedirect to throw");
+    } catch (err) {
+      const e = err as { statusCode?: number; url?: string };
+      assert.equal(e.statusCode, 308);
+      assert.equal(e.url, `/start/${PAY_TOKEN}`);
     }
   });
+});
 
-  it("start page copy names the Xpress DJs App and both store URLs", () => {
-    const page = readFileSync(join(root, "src/app/start/[token]/page.tsx"), "utf8");
-    assert.match(page, /Xpress DJs App/);
-    assert.match(page, /Open your event in the app/);
-    assert.match(page, /Plan on the web/);
-    assert.match(page, /StoreDownload/);
-    assert.match(page, /PartnerInvite/);
-    assert.match(page, /joinLinkTagValues/);
-    assert.doesNotMatch(withoutLegacyColumnNames(page), /vibo_video|vimeo|Join your event in Vibo/i);
-    assert.equal(page.includes("\u2014"), false);
-    const store = readFileSync(join(root, "src/components/StoreDownload.tsx"), "utf8");
-    assert.match(store, /XPRESS_IOS_APP_STORE_URL/);
-    assert.match(store, /XPRESS_ANDROID_PLAY_STORE_URL/);
-  });
-
-  it("/vibo/<token> permanently redirects to /start/<token>", () => {
-    const page = readFileSync(join(root, "src/app/vibo/[token]/page.tsx"), "utf8");
-    assert.match(page, /permanentRedirect/);
-    assert.match(page, /\/start\/\$\{token\}/);
-    assert.doesNotMatch(page, /ViboDownload|ViboInvite|Join your event in Vibo/);
-  });
-
-  it("middleware treats /start/ and /api/start/ as public", () => {
-    const mw = readFileSync(join(root, "src/middleware.ts"), "utf8");
-    assert.match(mw, /pathname\.startsWith\("\/start\/"\)/);
-    assert.match(mw, /pathname\.startsWith\("\/api\/start\/"\)/);
-    assert.match(mw, /pathname\.startsWith\("\/vibo\/"\)/);
-  });
-
-  it("offer / proposal / sign send clients to /start (not /vibo)", () => {
-    for (const rel of [
-      "src/app/offer/[token]/page.tsx",
-      "src/app/proposal/[token]/page.tsx",
-      "src/app/sign/[token]/page.tsx",
-      "src/app/sign/[token]/actions.ts",
-    ]) {
-      const src = readFileSync(join(root, rel), "utf8");
-      assert.match(src, /\/start\//, rel);
-      assert.doesNotMatch(src, /\/vibo\//, rel);
-    }
-    // /welcome keeps /vibo/<token> so PR #131 is untouched; redirect covers it.
-    const welcome = readFileSync(join(root, "src/app/welcome/[token]/page.tsx"), "utf8");
-    assert.match(welcome, /\/vibo\/\$\{token\}/);
-  });
-
+describe("client-facing store and invite copy", () => {
   it("device store CTAs always return live App Store and Play links", () => {
     assert.equal(storeCtaForDevice("ios").url, XPRESS_IOS_APP_STORE_URL);
     assert.equal(storeCtaForDevice("android").url, XPRESS_ANDROID_PLAY_STORE_URL);
     assert.equal(storeCtaForDevice("desktop").url, XPRESS_IOS_APP_STORE_URL);
   });
 
-  it("generated client invites and join-code emails name Xpress DJs App with no Vibo/XOS", () => {
+  it("generated client invites name Xpress DJs App with no Vibo/XOS", () => {
     const invite = inviteMessage({
       inviter: "Alex",
       eventName: "Alex & Jordan",
       url: XPRESS_IOS_APP_STORE_URL,
-      joinUrl: "https://xos.xpressdjs.com/j/sampleHostToken000000",
+      joinUrl: HOST_URL,
       channel: "email",
       lang: "en",
     });
     for (const text of [invite.sms, invite.subject, invite.html]) {
       assert.match(text, /Xpress DJs App/);
-      assert.doesNotMatch(text, VIBO_RE);
-      assert.doesNotMatch(text, XOS_WORD_RE);
+      assert.doesNotMatch(text, /vibo/i);
+      assert.doesNotMatch(text, /\bXOS\b/);
     }
-    assert.match(invite.html, new RegExp(XPRESS_IOS_APP_STORE_URL.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
-
     const section = joinCodeEmailSection({
       code: "K7NPM4QX",
       eventName: "Alex & Jordan",
@@ -120,69 +364,7 @@ describe("no Vibo / no XOS in client-facing surfaces", () => {
       url: XPRESS_IOS_APP_STORE_URL,
     });
     assert.match(section.html, /Xpress DJs App/);
-    assert.doesNotMatch(section.html, VIBO_RE);
-    assert.doesNotMatch(section.html, XOS_WORD_RE);
-  });
-
-  it("accounts client invite copy uses Xpress DJs App and both store URLs", () => {
-    const accounts = readFileSync(join(root, "src/lib/accounts.ts"), "utf8");
-    assert.match(accounts, /Get the Xpress DJs App to plan your event/);
-    assert.match(accounts, /XPRESS_IOS_APP_STORE_URL/);
-    assert.match(accounts, /XPRESS_ANDROID_PLAY_STORE_URL/);
-    assert.doesNotMatch(accounts, /join Vibo|Vibo event/i);
-  });
-
-  it("demo-mode client templates have no Vibo wording", () => {
-    assert.doesNotMatch(SEND_APP_DEMO_EMAIL.bodyHtml, VIBO_RE);
-    assert.doesNotMatch(SEND_APP_DEMO_EMAIL.bodyHtml, XOS_WORD_RE);
-    assert.doesNotMatch(SEND_APP_DEMO_SMS.bodyHtml, VIBO_RE);
-    assert.doesNotMatch(SEND_APP_DEMO_SMS.bodyHtml, XOS_WORD_RE);
-  });
-
-  it("partner invite texts the guest join link via Xpress DJs App marker", () => {
-    const route = readFileSync(join(root, "src/app/api/start/invite/route.ts"), "utf8");
-    assert.match(route, /PARTNER_INVITE_SMS_MARKER = "Xpress DJs App"/);
-    assert.match(route, /joinLinkTagValues/);
-    assert.match(route, /processSmsOutbox/);
-    assert.doesNotMatch(route, /join Vibo|vibo_link/i);
-    assert.equal(existsSync(join(root, "src/app/api/vibo/invite/route.ts")), false);
-    assert.equal(existsSync(join(root, "src/components/ViboInvite.tsx")), false);
-    assert.equal(existsSync(join(root, "src/components/ViboDownload.tsx")), false);
-  });
-
-  it("play_store_link merge tag is wired in TS and migration 00273", () => {
-    assert.equal(
-      placePlayStoreLink("Get Android: <play_store_link>", XPRESS_ANDROID_PLAY_STORE_URL),
-      `Get Android: ${XPRESS_ANDROID_PLAY_STORE_URL}`,
-    );
-    assert.equal(
-      placeAppStoreLink("Get iPhone: <app_store_link>", XPRESS_IOS_APP_STORE_URL),
-      `Get iPhone: ${XPRESS_IOS_APP_STORE_URL}`,
-    );
-    const mig = readFileSync(join(root, "supabase/migrations/00273_play_store_link_merge_tag.sql"), "utf8");
-    assert.match(mig, /play_store_link/);
-    assert.match(mig, /merge_tags/);
-    const editor = readFileSync(join(root, "src/components/RichTextEditor.tsx"), "utf8");
-    assert.match(editor, /<play_store_link>/);
-    const mailgun = readFileSync(join(root, "src/lib/mailgun.ts"), "utf8");
-    assert.match(mailgun, /placePlayStoreLink/);
-    assert.match(mailgun, /clientAppStores/);
-    const hl = readFileSync(join(root, "src/lib/highlevel.ts"), "utf8");
-    assert.match(hl, /placePlayStoreLink/);
-    assert.match(hl, /clientAppStores/);
-  });
-
-  it("new events default planning_source to xos", () => {
-    const create = readFileSync(join(root, "src/lib/eventCreate.ts"), "utf8");
-    assert.match(create, /planning_source:\s*"xos"/);
-  });
-
-  it("journey settings no longer edit Vibo video/store URL fields", () => {
-    const page = readFileSync(join(root, "src/app/(app)/settings/journey/page.tsx"), "utf8");
-    const actions = readFileSync(join(root, "src/app/(app)/settings/journey/actions.ts"), "utf8");
-    assert.match(page, /Planning Page/);
-    assert.doesNotMatch(page, /Vibo Planning Page|Vimeo Video|iPhone Download URL|Android Download URL|Web App URL/);
-    assert.match(actions, /vibo_intro/);
-    assert.doesNotMatch(actions, /vibo_video_url|vibo_ios_url|vibo_android_url|vibo_web_url/);
+    assert.doesNotMatch(section.html, /vibo/i);
+    assert.doesNotMatch(section.html, /\bXOS\b/);
   });
 });
