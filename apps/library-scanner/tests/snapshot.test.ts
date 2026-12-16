@@ -54,9 +54,20 @@ describe("snapshot diff", () => {
     assert.ok(Date.parse(next.updatedAt) > 0);
   });
 
+  it("preserves or replaces syncedPlayKeys on applyDiff", () => {
+    const prev = emptySnapshot("vol1");
+    prev.syncedPlayKeys = ["serato:session:1.session#0"];
+    const diff = { upserts: [track("a.mp3")], removals: [] as string[] };
+    const kept = applyDiffToSnapshot(prev, diff, "vol1");
+    assert.deepEqual(kept.syncedPlayKeys, ["serato:session:1.session#0"]);
+    const replaced = applyDiffToSnapshot(prev, diff, "vol1", ["serato:session:2.session#0"]);
+    assert.deepEqual(replaced.syncedPlayKeys, ["serato:session:2.session#0"]);
+  });
+
   it("serialize/parse round trip", () => {
     const snap = emptySnapshot("vol-xyz");
     snap.tracks["x.mp3"] = track("x.mp3", "deadbeef", 99, 123);
+    snap.syncedPlayKeys = ["serato:session:9.session#3"];
     const text = serializeSnapshot(snap);
     const parsed = parseSnapshot(text);
     assert.deepEqual(parsed, snap);

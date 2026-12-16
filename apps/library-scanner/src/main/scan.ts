@@ -19,6 +19,9 @@ import {
   REKORDBOX_ADAPTER,
   TRAKTOR_ADAPTER,
   countPlaysByPath,
+  filterLongPlays,
+  filterUnsyncedPlays,
+  mergeSyncedPlayKeys,
   type PlayHistoryEvent,
 } from "../../shared/history";
 import { TAG_READ_TIMEOUT_MS } from "./config";
@@ -291,13 +294,16 @@ export async function scanFolders(
       filesTagged: scanned.length,
       message: "Reading DJ play history…",
     });
-    const playEvents = await gatherPlayEvents(drive);
-    const playCounts = countPlaysByPath(playEvents);
-    const playsByPath = new Map<string, PlayHistoryEvent[]>();
-    for (const ev of playEvents) {
-      const list = playsByPath.get(ev.relativePath) ?? [];
+    const previous = loadSnapshot(drive.volumeIdentity);
+    const allPlayEvents = filterLongPlays(await gatherPlayEvents(drive));
+    const playCounts = countPlaysByPath(allPlayEvents);
+    // Only upload plays we have not already synced for this drive.
+    const newPlayEvents = filterUnsyncedPlays(allPlayEvents, previous.syncedPlayKeys);
+    const newPlaysByPath = new Map<string, PlayHistoryEvent[]>();
+    for (const ev of newPlayEvents) {
+      const list = newPlaysByPath.get(ev.relativePath) ?? [];
       list.push(ev);
-      playsByPath.set(ev.relativePath, list);
+      newPlaysByPath.set(ev.relativePath, list);
     }
 
     onProgress?.({
@@ -307,23 +313,31 @@ export async function scanFolders(
       message: "Diffing against last snapshot…",
     });
 
-    const previous = loadSnapshot(drive.volumeIdentity);
     const diff = diffSnapshots(previous, snapshotTracks);
     const upsertSet = new Set(diff.upserts.map((u) => u.relativePath));
     const scannedByPath = new Map(scanned.map((s) => [s.relativePath, s]));
+    // History-only paths: scanned this run, content unchanged, but new plays.
+    for (const path of newPlaysByPath.keys()) {
+      if (scannedByPath.has(path)) upsertSet.add(path);
+    }
 
     const actions: IngestAction[] = [];
+    const uploadedPlayKeys: string[] = [];
 
     for (const path of upsertSet) {
       const track = scannedByPath.get(path);
       if (!track) continue;
-      const recentPlays = (playsByPath.get(path) ?? [])
+      const recentPlays = (newPlaysByPath.get(path) ?? [])
         .slice(-50)
-        .map((p) => ({
-          sourceApp: p.sourceApp,
-          playedAt: p.playedAt,
-          durationSec: Math.max(31, p.durationSec),
-        }));
+        .map((p) => {
+          uploadedPlayKeys.push(p.dedupeKey);
+          return {
+            sourceApp: p.sourceApp,
+            playedAt: p.playedAt,
+            durationSec: Math.max(31, p.durationSec),
+          };
+        });
+      const seratoCount = playCounts.get(path) ?? 0;
       const action: SongUpdateAction = {
         type: "songUpdate",
         driveVolumeIdentity: drive.volumeIdentity,
@@ -343,7 +357,7 @@ export async function scanFolders(
         isrc: track.isrc,
         contentHash: track.contentHash,
         versionTags: track.versionTags,
-        playCountSerato: playCounts.get(path) ?? 0,
+        playCountSerato: seratoCount,
         playCountRekordbox: 0,
         playCountEngine: 0,
         playCountTraktor: 0,
@@ -360,10 +374,11 @@ export async function scanFolders(
       });
     }
 
+    const nextKeys = mergeSyncedPlayKeys(previous.syncedPlayKeys, uploadedPlayKeys);
     results.push({
       drive,
       actions,
-      nextSnapshot: applyDiffToSnapshot(previous, diff, drive.volumeIdentity),
+      nextSnapshot: applyDiffToSnapshot(previous, diff, drive.volumeIdentity, nextKeys),
       filesSeen: files.length,
       upserts: diff.upserts.length,
       removals: diff.removals.length,

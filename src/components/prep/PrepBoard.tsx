@@ -17,6 +17,8 @@ type Candidate = {
   bpm: number | null;
   durationMs: number | null;
   versionLabel: string | null;
+  playCountSerato: number;
+  lastPlayedAt: string | null;
 };
 
 type Song = {
@@ -45,6 +47,13 @@ function fmtDur(ms: number | null) {
   const m = Math.floor(s / 60);
   const r = s % 60;
   return `${m}:${String(r).padStart(2, "0")}`;
+}
+
+function fmtPlayedAt(iso: string | null) {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return null;
+  return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 }
 
 export default function PrepBoard({
@@ -277,6 +286,12 @@ export default function PrepBoard({
                           {` · ${fmtDur(c.durationMs)}`}
                           {c.versionLabel && c.versionLabel !== "unknown"
                             ? ` · ${c.versionLabel}`
+                            : ""}
+                          {c.playCountSerato > 0
+                            ? ` · ${c.playCountSerato} Serato play${c.playCountSerato === 1 ? "" : "s"}`
+                            : ""}
+                          {fmtPlayedAt(c.lastPlayedAt)
+                            ? ` · last ${fmtPlayedAt(c.lastPlayedAt)}`
                             : ""}
                         </span>
                         <button

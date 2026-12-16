@@ -7,3 +7,4 @@ export * from "./crate";
 export * from "./m3u8";
 export * from "./snapshot";
 export * from "./history";
+export * from "./seratoSession";

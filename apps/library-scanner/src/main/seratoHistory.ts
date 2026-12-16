@@ -1,33 +1,32 @@
 /**
- * Serato play-history adapter (real parser stub).
+ * Serato play-history adapter.
  *
  * Path assumptions (macOS):
  *   Internal drive:
- *     ~/Music/_Serato_/History/*.session
  *     ~/Music/_Serato_/History/Sessions/*.session
+ *     ~/Music/_Serato_/History/*.session
+ *     ~/Music/_Serato_/History/history.database (optional index)
  *     Optional CSV export drop: ~/Music/_Serato_/History/*.csv
  *   External drive mounted at /Volumes/<Label>:
  *     /Volumes/<Label>/_Serato_/History/...
  *
- * Serato `.session` files are a proprietary binary format. This stub:
- *   1. Locates the History folders above.
- *   2. Parses any UTF-8 CSV exports that look like Serato history
- *      (columns: file / path / location + start/end or date + duration).
- *   3. Returns [] when nothing usable is found (never throws).
- *
- * Rows are converted via shared seratoRowsToEvents → filterLongPlays.
- * Other DJ apps use the stub adapters already exported from shared/history.ts.
+ * Binary `.session` files use the community TLV format (see shared/seratoSession.ts).
+ * CSV exports remain a fallback. Missing folders / corrupt files return [] (never throw).
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import {
   type HistoryAdapter,
   type PlayHistoryEvent,
   type SeratoSessionRow,
   seratoRowsToEvents,
 } from "../../shared/history";
+import {
+  parseSeratoHistoryDatabase,
+  parseSeratoSessionBuffer,
+} from "../../shared/seratoSession";
 import { toDriveRelativePath } from "./drive";
 
 function historyRoots(opts: {
@@ -42,9 +41,12 @@ function historyRoots(opts: {
   return [join(opts.driveRoot, "_Serato_", "History")];
 }
 
-function listCandidateFiles(root: string): string[] {
-  if (!existsSync(root)) return [];
-  const out: string[] = [];
+function listCandidateFiles(root: string): { sessions: string[]; csvs: string[]; historyDb: string | null } {
+  const sessions: string[] = [];
+  const csvs: string[] = [];
+  let historyDb: string | null = null;
+  if (!existsSync(root)) return { sessions, csvs, historyDb };
+
   const stack = [root];
   while (stack.length) {
     const dir = stack.pop()!;
@@ -64,15 +66,19 @@ function listCandidateFiles(root: string): string[] {
         continue;
       }
       if (st.isDirectory()) {
-        // Only descend one known subfolder pattern
         if (/^sessions$/i.test(name) || name === "History") stack.push(full);
         continue;
       }
       const lower = name.toLowerCase();
-      if (lower.endsWith(".csv") || lower.endsWith(".session")) out.push(full);
+      if (lower === "history.database") {
+        historyDb = full;
+        continue;
+      }
+      if (lower.endsWith(".csv")) csvs.push(full);
+      else if (lower.endsWith(".session")) sessions.push(full);
     }
   }
-  return out;
+  return { sessions, csvs, historyDb };
 }
 
 /**
@@ -80,7 +86,10 @@ function listCandidateFiles(root: string): string[] {
  * Accepted headers (case-insensitive): file|path|location|filename +
  * start_ms|start|date + end_ms|end|duration|length.
  */
-export function parseSeratoHistoryCsv(text: string): SeratoSessionRow[] {
+export function parseSeratoHistoryCsv(
+  text: string,
+  sessionFile = "export.csv",
+): SeratoSessionRow[] {
   const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
   if (lines.length < 2) return [];
   const header = lines[0].split(",").map((h) => h.trim().replace(/^"|"$/g, "").toLowerCase());
@@ -105,7 +114,14 @@ export function parseSeratoHistoryCsv(text: string): SeratoSessionRow[] {
       if (Number.isFinite(durSec) && durSec > 0) endMs = startMs + Math.round(durSec * 1000);
     }
     if (endMs == null || endMs <= startMs) continue;
-    rows.push({ filePath, startMs, endMs });
+    rows.push({
+      filePath,
+      startMs,
+      endMs,
+      sessionFile,
+      entryIndex: i - 1,
+      played: true,
+    });
   }
   return rows;
 }
@@ -150,10 +166,47 @@ function parseTimeToMs(raw: string): number | null {
   return Number.isFinite(t) ? t : null;
 }
 
-/** Binary .session files are not fully decoded yet — reserved for a later pass. */
-export function parseSeratoSessionBinary(buf: Buffer): SeratoSessionRow[] {
-  void buf;
-  return [];
+/**
+ * Decode a Serato binary `.session` file into session rows.
+ * Unplayed / skipped entries (played=0) are kept with played:false so the
+ * caller can drop them; corrupt buffers yield [] + console warning.
+ */
+export function parseSeratoSessionBinary(
+  buf: Buffer,
+  sessionFile = "unknown.session",
+): SeratoSessionRow[] {
+  const parsed = parseSeratoSessionBuffer(buf);
+  if (parsed.warnings.length) {
+    console.warn(
+      `[serato-history] ${sessionFile}: ${parsed.warnings.slice(0, 5).join("; ")}` +
+        (parsed.warnings.length > 5 ? ` (+${parsed.warnings.length - 5} more)` : ""),
+    );
+  }
+  const rows: SeratoSessionRow[] = [];
+  for (const e of parsed.entries) {
+    if (!e.filePath) continue;
+    let startMs: number | null = e.startSec != null ? e.startSec * 1000 : null;
+    let endMs: number | null = e.endSec != null ? e.endSec * 1000 : null;
+    const playtime = e.playtimeSec;
+
+    if (startMs == null && endMs != null && playtime != null && playtime > 0) {
+      startMs = endMs - playtime * 1000;
+    }
+    if (endMs == null && startMs != null && playtime != null && playtime > 0) {
+      endMs = startMs + playtime * 1000;
+    }
+    if (startMs == null || endMs == null || endMs <= startMs) continue;
+
+    rows.push({
+      filePath: e.filePath,
+      startMs,
+      endMs,
+      sessionFile,
+      entryIndex: e.entryIndex,
+      played: e.played,
+    });
+  }
+  return rows;
 }
 
 export async function readSeratoPlays(opts: {
@@ -163,18 +216,49 @@ export async function readSeratoPlays(opts: {
 }): Promise<PlayHistoryEvent[]> {
   const roots = historyRoots(opts);
   const rows: SeratoSessionRow[] = [];
+
   for (const root of roots) {
-    for (const file of listCandidateFiles(root)) {
+    const { sessions, csvs, historyDb } = listCandidateFiles(root);
+
+    // Optional: read history.database so we log how many sessions Serato knows about.
+    if (historyDb) {
       try {
-        if (file.toLowerCase().endsWith(".csv")) {
-          const text = readFileSync(file, "utf8");
-          rows.push(...parseSeratoHistoryCsv(text));
-        } else if (file.toLowerCase().endsWith(".session")) {
-          const buf = readFileSync(file);
-          rows.push(...parseSeratoSessionBinary(buf));
+        const db = parseSeratoHistoryDatabase(readFileSync(historyDb));
+        if (db.warnings.length) {
+          console.warn(`[serato-history] history.database: ${db.warnings.join("; ")}`);
         }
-      } catch {
-        /* skip unreadable */
+        // Discovery only — we still parse every .session on disk (covers orphans).
+        void db.sessions;
+      } catch (err) {
+        console.warn(
+          "[serato-history] history.database unreadable",
+          err instanceof Error ? err.message : err,
+        );
+      }
+    }
+
+    for (const file of sessions) {
+      try {
+        const buf = readFileSync(file);
+        rows.push(...parseSeratoSessionBinary(buf, basename(file)));
+      } catch (err) {
+        console.warn(
+          `[serato-history] skip ${basename(file)}:`,
+          err instanceof Error ? err.message : err,
+        );
+      }
+    }
+
+    // CSV fallback (manual exports)
+    for (const file of csvs) {
+      try {
+        const text = readFileSync(file, "utf8");
+        rows.push(...parseSeratoHistoryCsv(text, basename(file)));
+      } catch (err) {
+        console.warn(
+          `[serato-history] skip csv ${basename(file)}:`,
+          err instanceof Error ? err.message : err,
+        );
       }
     }
   }

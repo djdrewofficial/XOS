@@ -46,7 +46,14 @@ npm start            # launch previously built dist/
 4. Resolves **drive identity** with `diskutil info` Volume UUID → `hashVolumeIdentity` (never sends absolute paths).
 5. **Internal drive** paths are relative to `$HOME` (e.g. `Music/DJ/track.mp3`). External volumes use paths relative to `/Volumes/<Label>`.
 6. Loads a hidden per-drive snapshot from app `userData/drive-snapshots/<identity>.xos-library-snapshot.json`, diffs with `shared/snapshot`, and `POST`s batches (≤1000 actions) to `/api/library/ingest` with `Authorization: Bearer <token>`. Each batch key is derived from a per-scan id + batch position + content, so network errors, 429 and 5xx are retried with the identical request and the server replays the stored result instead of applying it twice. The new snapshot is saved only after every batch was accepted, so a failed upload is simply resent on the next scan. The base URL must be `https://` (plain `http://` only for `localhost`).
-7. Serato play history: reads CSV exports under `~/Music/_Serato_/History` (or `/Volumes/<Label>/_Serato_/History`). Binary `.session` parsing is stubbed empty for now; missing folders return `[]`. Other DJ apps use stub adapters in `shared/history.ts`.
+7. Serato play history (automatic on every scan):
+   - Reads binary `History/Sessions/*.session` (and loose `History/*.session`) under `~/Music/_Serato_/History` for the internal drive, or `/Volumes/<Label>/_Serato_/History` for each external volume.
+   - Optional `history.database` is parsed for session discovery; every `.session` on disk is still decoded.
+   - Binary format is the community TLV layout (`vrsn` / `oent` / `adat` + numeric field IDs for path, start, end, playtime, played flag). UTF-16BE strings; unknown chunks skipped; corrupt files logged and skipped — a bad session never aborts the scan.
+   - Absolute Serato paths are mapped to the same drive-relative paths as track ingest (never uploaded as absolute paths).
+   - Plays ≤ 30s and `played=0` (loaded but skipped) are dropped. New plays are deduped with a stable key (`sessionFile#entryIndex`) stored in the per-drive snapshot (`syncedPlayKeys`) so rescans only upload what XOS has not seen.
+   - CSV exports in the same History folder remain a fallback.
+   - Other DJ apps still use stub adapters in `shared/history.ts`.
 
 ## Export
 
@@ -95,6 +102,7 @@ Coverage (imports from `../shared`):
 
 - `tests/paths.test.ts` — drive-relative path validation + volume identity hash
 - `tests/crate.test.ts` — Serato crate byte-level round trip vs `tests/fixtures/sample.crate`
+- `tests/serato-session.test.ts` — binary `.session` parser (UTF-16BE, unplayed, corrupt, external paths) + play-history dedupe
 - `tests/snapshot.test.ts` — incremental snapshot diff / apply
 - `tests/export-plan.test.ts` — crate/m3u8 placement and paths per drive
 - `tests/sync-client.test.ts` — https base URL, retry with stable idempotency keys, snapshot saved only after upload

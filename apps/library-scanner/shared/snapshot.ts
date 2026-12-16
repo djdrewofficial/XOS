@@ -12,6 +12,11 @@ export type DriveSnapshot = {
   volumeIdentity: string;
   updatedAt: string;
   tracks: Record<string, SnapshotTrack>;
+  /**
+   * Play-history cursor: stable dedupe keys already uploaded for this drive.
+   * Optional so older snapshot files still parse.
+   */
+  syncedPlayKeys?: string[];
 };
 
 export type SnapshotDiff = {
@@ -25,6 +30,7 @@ export function emptySnapshot(volumeIdentity: string): DriveSnapshot {
     volumeIdentity,
     updatedAt: new Date(0).toISOString(),
     tracks: {},
+    syncedPlayKeys: [],
   };
 }
 
@@ -57,6 +63,7 @@ export function applyDiffToSnapshot(
   previous: DriveSnapshot,
   diff: SnapshotDiff,
   volumeIdentity: string,
+  syncedPlayKeys?: string[],
 ): DriveSnapshot {
   const tracks = { ...previous.tracks };
   for (const path of diff.removals) delete tracks[path];
@@ -66,6 +73,7 @@ export function applyDiffToSnapshot(
     volumeIdentity,
     updatedAt: new Date().toISOString(),
     tracks,
+    syncedPlayKeys: syncedPlayKeys ?? previous.syncedPlayKeys ?? [],
   };
 }
 
@@ -76,6 +84,9 @@ export function serializeSnapshot(snapshot: DriveSnapshot): string {
 export function parseSnapshot(text: string): DriveSnapshot {
   const data = JSON.parse(text) as DriveSnapshot;
   if (data.version !== 1 || typeof data.volumeIdentity !== "string" || typeof data.tracks !== "object") {
+    throw new Error("invalid_snapshot");
+  }
+  if (data.syncedPlayKeys != null && !Array.isArray(data.syncedPlayKeys)) {
     throw new Error("invalid_snapshot");
   }
   return data;
