@@ -1,4 +1,5 @@
 import { mcpWwwAuthenticateHeader } from "@/lib/mcp/oauth/config";
+import { loadMcpLimits } from "@/lib/mcp/limits";
 import { mcpTools } from "@/lib/mcp/tools";
 import { handleMcp, isInvalidMcpProtocolVersionHeader } from "@/lib/mcp/protocol";
 import { secretValuesFromEnv } from "@/lib/mcp/redact";
@@ -78,6 +79,7 @@ export async function POST(req: Request) {
   let result: { status: number; body: unknown };
   try {
     const admin = createAdminClient();
+    const limits = await loadMcpLimits(admin);
     result = await handleMcp(supabaseStore(admin), mcpTools, {
       body,
       authorization: req.headers.get("authorization"),
@@ -86,6 +88,7 @@ export async function POST(req: Request) {
       requestId: req.headers.get("x-request-id"),
       idempotencyKey: req.headers.get("idempotency-key"),
       admin,
+      limits,
     });
   } catch {
     return Response.json(

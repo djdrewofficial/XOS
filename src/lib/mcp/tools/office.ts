@@ -37,6 +37,7 @@ import { McpScopeError, type ToolContext } from "../types";
 import type { LiveTool } from "../protocol";
 import type { JsonSchema } from "../validate";
 import { payerTools } from "./payerTools";
+import { eventFilterSchemaProperties, searchEvents, summarizeEvents } from "../eventQuery";
 
 const UUID: JsonSchema = { type: "string", format: "uuid" };
 
@@ -298,26 +299,64 @@ export const officeTools: LiveTool[] = [
   },
   {
     name: "events_list",
-    description: "List events. Pass archived true to include archived events. Filter by status_id, client_id, or a date (YYYY-MM-DD).",
+    description:
+      "List events with paging and filters. Prefer events_search for rich filters (date range, multiple statuses, event type, venue, client name). Rows include type/status/venue/client/package names. Pass include_balance true only with the money scope (never returns profit).",
+    scopes: ["read.events"],
+    confirm: false,
+    inputSchema: obj(eventFilterSchemaProperties({ includePaging: true, includeBalance: true, includeSort: true })),
+    async execute(args, ctx) {
+      const money = ctx.token.scopes.includes("money");
+      const page = await searchEvents(adminOf(ctx), args, { includeBalance: money });
+      return {
+        events: page.events,
+        limit: page.limit,
+        offset: page.offset,
+        returned: page.returned,
+        total: page.total,
+        may_have_more: page.may_have_more,
+        next_offset: page.next_offset,
+        next_cursor: page.next_cursor,
+      };
+    },
+  },
+  {
+    name: "events_search",
+    description:
+      "Read-only event search for agents. Date range, multiple statuses (id or name), event type, venue, archived mode, client name, sort, and offset/cursor paging (limit up to 500). Returns names on every row; optional balance_due with money scope. Use events_summary to count without listing rows.",
+    scopes: ["read.events"],
+    confirm: false,
+    inputSchema: obj(eventFilterSchemaProperties({ includePaging: true, includeBalance: true, includeSort: true })),
+    async execute(args, ctx) {
+      const money = ctx.token.scopes.includes("money");
+      const page = await searchEvents(adminOf(ctx), args, { includeBalance: money });
+      return {
+        events: page.events,
+        limit: page.limit,
+        offset: page.offset,
+        returned: page.returned,
+        total: page.total,
+        may_have_more: page.may_have_more,
+        next_offset: page.next_offset,
+        next_cursor: page.next_cursor,
+      };
+    },
+  },
+  {
+    name: "events_summary",
+    description:
+      "Read-only counts for events matching the same filters as events_search, grouped by status, event type, month, and/or venue. Use this to answer “how many 2027 weddings?” in one call instead of paging every day.",
     scopes: ["read.events"],
     confirm: false,
     inputSchema: obj({
-      limit: limitProp,
-      archived: { type: "boolean" },
-      status_id: UUID,
-      client_id: UUID,
-      event_date: { type: "string" },
+      ...eventFilterSchemaProperties({ includePaging: false, includeBalance: false, includeSort: false }),
+      group_by: {
+        type: "array",
+        items: { type: "string", enum: ["status", "event_type", "month", "venue"] },
+        description: "Defaults to all four groupings when omitted.",
+      },
     }),
     async execute(args, ctx) {
-      const admin = adminOf(ctx);
-      let q = admin.from("events").select("id, name, event_date, event_number, status_id, client_id, venue_id, archived_at").order("event_date", { ascending: false }).limit(n(args, "limit") || 50);
-      if (args.archived !== true) q = q.is("archived_at", null);
-      if (s(args, "status_id")) q = q.eq("status_id", s(args, "status_id"));
-      if (s(args, "client_id")) q = q.eq("client_id", s(args, "client_id"));
-      if (s(args, "event_date")) q = q.eq("event_date", s(args, "event_date"));
-      const limit = n(args, "limit") || 50;
-      const page = pageMeta(await query(q), limit);
-      return { events: page.items, limit: page.limit, returned: page.returned, may_have_more: page.may_have_more };
+      return summarizeEvents(adminOf(ctx), args);
     },
   },
   {
@@ -2466,6 +2505,8 @@ export const officeTools: LiveTool[] = [
 const READ_ONLY_TOOLS = new Set([
   "search",
   "events_list",
+  "events_search",
+  "events_summary",
   "events_get",
   "events_get_join_links",
   "events_form_options",
