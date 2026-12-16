@@ -46,7 +46,7 @@ npm start            # launch previously built dist/
 4. Resolves **drive identity** with `diskutil info` Volume UUID → `hashVolumeIdentity` (never sends absolute paths).
 5. **Internal drive** paths are relative to `$HOME` (e.g. `Music/DJ/track.mp3`). External volumes use paths relative to `/Volumes/<Label>`.
 6. Loads a hidden per-drive snapshot from app `userData/drive-snapshots/<identity>.xos-library-snapshot.json`, diffs with `shared/snapshot`, and `POST`s batches (≤1000 actions) to `/api/library/ingest` with `Authorization: Bearer <token>`. Each batch key is derived from a per-scan id + batch position + content, so network errors, 429 and 5xx are retried with the identical request and the server replays the stored result instead of applying it twice. The new snapshot is saved only after every batch was accepted, so a failed upload is simply resent on the next scan. The base URL must be `https://` (plain `http://` only for `localhost`).
-7. Serato play history: reads CSV exports under `~/Music/_Serato_/History` (or `/Volumes/<Label>/_Serato_/History`). Binary `.session` parsing is stubbed empty for now; missing folders return `[]`. Other DJ apps use stub adapters in `shared/history.ts`.
+7. Serato play history (automatic on every scan): reads binary `Sessions/*.session` under `~/Music/_Serato_/History` (or `/Volumes/<Label>/_Serato_/History`), plus optional `history.database` for session dates. Community TLV format (`vrsn` / `oent` / `adat` with field ids for path, title, artist, start/end, playtime, deck, played). Unplayed rows and plays ≤30s are dropped; unknown chunks and corrupt/truncated files are logged and skipped. Paths are mapped to the same drive-relative form as track ingest (never absolute). Already-uploaded plays are remembered in the per-drive snapshot `syncedPlayKeys` cursor so rescans only send new plays. CSV exports in the same History folders remain as a fallback. Other DJ apps use stub adapters in `shared/history.ts`.
 
 ## Export
 
@@ -99,6 +99,7 @@ Coverage (imports from `../shared`):
 - `tests/export-plan.test.ts` — crate/m3u8 placement and paths per drive
 - `tests/sync-client.test.ts` — https base URL, retry with stable idempotency keys, snapshot saved only after upload
 - `tests/normalize-match.test.ts` — title normalization + prep matching
+- `tests/serato-session.test.ts` — binary `.session` fixtures (played/unplayed, UTF-16BE, corrupt, external paths, dedupe cursor)
 
 ## Repo integration
 

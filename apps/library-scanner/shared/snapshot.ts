@@ -12,6 +12,11 @@ export type DriveSnapshot = {
   volumeIdentity: string;
   updatedAt: string;
   tracks: Record<string, SnapshotTrack>;
+  /**
+   * Play-history dedupe cursor: stable keys already accepted by XOS.
+   * Kept on the snapshot so it is only advanced after a successful ingest.
+   */
+  syncedPlayKeys?: string[];
 };
 
 export type SnapshotDiff = {
@@ -25,6 +30,7 @@ export function emptySnapshot(volumeIdentity: string): DriveSnapshot {
     volumeIdentity,
     updatedAt: new Date(0).toISOString(),
     tracks: {},
+    syncedPlayKeys: [],
   };
 }
 
@@ -57,6 +63,7 @@ export function applyDiffToSnapshot(
   previous: DriveSnapshot,
   diff: SnapshotDiff,
   volumeIdentity: string,
+  syncedPlayKeys?: string[],
 ): DriveSnapshot {
   const tracks = { ...previous.tracks };
   for (const path of diff.removals) delete tracks[path];
@@ -66,6 +73,7 @@ export function applyDiffToSnapshot(
     volumeIdentity,
     updatedAt: new Date().toISOString(),
     tracks,
+    syncedPlayKeys: syncedPlayKeys ?? previous.syncedPlayKeys ?? [],
   };
 }
 
@@ -78,5 +86,16 @@ export function parseSnapshot(text: string): DriveSnapshot {
   if (data.version !== 1 || typeof data.volumeIdentity !== "string" || typeof data.tracks !== "object") {
     throw new Error("invalid_snapshot");
   }
-  return data;
+  if (data.syncedPlayKeys != null && !Array.isArray(data.syncedPlayKeys)) {
+    throw new Error("invalid_snapshot");
+  }
+  return {
+    version: 1,
+    volumeIdentity: data.volumeIdentity,
+    updatedAt: typeof data.updatedAt === "string" ? data.updatedAt : new Date(0).toISOString(),
+    tracks: data.tracks,
+    syncedPlayKeys: Array.isArray(data.syncedPlayKeys)
+      ? data.syncedPlayKeys.filter((k) => typeof k === "string")
+      : [],
+  };
 }

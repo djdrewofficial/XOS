@@ -99,6 +99,7 @@ export default async function PrepModePage({
         relative_path: string;
         bpm: number | null;
         duration_ms: number | null;
+        play_count_serato: number | null;
       } | null;
     }[] = [];
     let selections: {
@@ -106,13 +107,14 @@ export default async function PrepModePage({
       track_id: string | null;
       decision: string;
     }[] = [];
+    const lastPlayedByTrack = new Map<string, string>();
 
     if (prepRunId) {
       const [m, s] = await Promise.all([
         admin
           .from("dj_prep_matches")
           .select(
-            "planning_song_id, track_id, score, rank, version_label, dj_library_tracks(relative_path, bpm, duration_ms)",
+            "planning_song_id, track_id, score, rank, version_label, dj_library_tracks(relative_path, bpm, duration_ms, play_count_serato)",
           )
           .eq("prep_run_id", prepRunId)
           .order("rank"),
@@ -128,6 +130,21 @@ export default async function PrepModePage({
           : row.dj_library_tracks,
       }));
       selections = (s.data as unknown as typeof selections) ?? [];
+
+      const trackIds = [...new Set(matches.map((x) => x.track_id).filter(Boolean))];
+      if (trackIds.length) {
+        const { data: plays } = await admin
+          .from("dj_library_play_history")
+          .select("track_id, played_at")
+          .in("track_id", trackIds)
+          .order("played_at", { ascending: false });
+        for (const row of plays ?? []) {
+          const tid = row.track_id as string;
+          if (!lastPlayedByTrack.has(tid)) {
+            lastPlayedByTrack.set(tid, row.played_at as string);
+          }
+        }
+      }
     }
 
     const selMap = new Map(selections.map((x) => [x.planning_song_id, x]));
@@ -151,6 +168,8 @@ export default async function PrepModePage({
             bpm: c.dj_library_tracks?.bpm != null ? Number(c.dj_library_tracks.bpm) : null,
             durationMs: c.dj_library_tracks?.duration_ms ?? null,
             versionLabel: c.version_label,
+            playCountSerato: c.dj_library_tracks?.play_count_serato ?? 0,
+            lastPlayedAt: lastPlayedByTrack.get(c.track_id) ?? null,
           }));
           const decision = (sel?.decision as "pick" | "skip" | "missing" | undefined) ?? null;
           return {

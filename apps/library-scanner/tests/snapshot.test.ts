@@ -44,21 +44,39 @@ describe("snapshot diff", () => {
   it("applyDiffToSnapshot updates watermark and membership", () => {
     const prev = emptySnapshot("vol1");
     prev.tracks["old.mp3"] = track("old.mp3");
+    prev.syncedPlayKeys = ["serato:1.session:0"];
     const diff = {
       upserts: [track("new.mp3", "n")],
       removals: ["old.mp3"],
     };
-    const next = applyDiffToSnapshot(prev, diff, "vol1");
+    const next = applyDiffToSnapshot(prev, diff, "vol1", [
+      "serato:1.session:0",
+      "serato:1.session:1",
+    ]);
     assert.equal(next.tracks["old.mp3"], undefined);
     assert.equal(next.tracks["new.mp3"]?.contentHash, "n");
+    assert.deepEqual(next.syncedPlayKeys, ["serato:1.session:0", "serato:1.session:1"]);
     assert.ok(Date.parse(next.updatedAt) > 0);
   });
 
-  it("serialize/parse round trip", () => {
+  it("serialize/parse round trip preserves syncedPlayKeys", () => {
     const snap = emptySnapshot("vol-xyz");
     snap.tracks["x.mp3"] = track("x.mp3", "deadbeef", 99, 123);
+    snap.syncedPlayKeys = ["serato:2.session:3"];
     const text = serializeSnapshot(snap);
     const parsed = parseSnapshot(text);
     assert.deepEqual(parsed, snap);
+  });
+
+  it("parseSnapshot accepts legacy snapshots without syncedPlayKeys", () => {
+    const legacy = {
+      version: 1 as const,
+      volumeIdentity: "vol-old",
+      updatedAt: "2024-01-01T00:00:00.000Z",
+      tracks: { "a.mp3": track("a.mp3") },
+    };
+    const parsed = parseSnapshot(JSON.stringify(legacy));
+    assert.deepEqual(parsed.syncedPlayKeys, []);
+    assert.equal(parsed.tracks["a.mp3"]?.relativePath, "a.mp3");
   });
 });
