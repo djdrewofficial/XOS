@@ -57,7 +57,7 @@ export function auditView(value: unknown, secrets: readonly string[] = [], depth
 const URL_IN_TEXT = /https?:\/\/[^\s"'<>]+/gi;
 
 function capabilityUrl(url: string): boolean {
-  return /\/(?:sign|pay|proposal|offer|welcome|vibo|unsubscribe|j|p)\//i.test(url)
+  return /\/(?:sign|pay|proposal|offer|welcome|vibo|start|unsubscribe|j|p)\//i.test(url)
     || /[?&#]token=/i.test(url)
     || /\/object\/sign\//i.test(url);
 }

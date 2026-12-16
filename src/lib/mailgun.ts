@@ -4,8 +4,8 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { loadEventBundle, generateDocumentRow } from "@/lib/documentRender";
 import { appUrl, quoteSummaryHtml, paymentPlanHtml, signButtonHtml, emailShell, withComplianceFooter, type EmailFooter } from "@/lib/signing";
-import { htmlHasJoinLink, placeAppStoreLink, placeJoinLinkTags } from "@/lib/eventAccess";
-import { XPRESS_IOS_APP_STORE_URL } from "@/lib/demoModeCopy";
+import { htmlHasJoinLink, placeAppStoreLink, placeJoinLinkTags, placePlayStoreLink } from "@/lib/eventAccess";
+import { XPRESS_ANDROID_PLAY_STORE_URL, XPRESS_IOS_APP_STORE_URL } from "@/lib/clientAppStores";
 import { isEmailOptedOut, unsubscribeToken } from "@/lib/emailOptOut";
 import { isSuppressedByCommsPause, pausedEventIdSet } from "@/lib/commsPause";
 import { buildDocumentHtml } from "@/lib/documentHtml";
@@ -106,6 +106,7 @@ async function mailgunSend(opts: {
 async function fillJoinLinks(eventId: string | null, html: string): Promise<string> {
   let out = html;
   if (out.includes("app_store_link")) out = placeAppStoreLink(out, XPRESS_IOS_APP_STORE_URL);
+  if (out.includes("play_store_link")) out = placePlayStoreLink(out, XPRESS_ANDROID_PLAY_STORE_URL);
   if (!eventId || (!out.includes("app_host_link") && !out.includes("app_guest_link"))) return out;
   const { joinLinkTagValues } = await import("@/lib/eventAccessServer");
   const links = await joinLinkTagValues(eventId);

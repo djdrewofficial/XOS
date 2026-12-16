@@ -5,7 +5,7 @@ Custom back-office CRM replacing DJ Event Planner. Beta 1.
 **Stack:** Next.js (App Router) · Supabase (Postgres + Auth) · Tailwind CSS
 
 **Architecture:** XOS is the system of record for events, contracts, payments, and staffing.
-GoHighLevel stays the lead/communications front end; Vibo stays the client-facing planning app;
+GoHighLevel stays the lead/communications front end; clients plan in the Xpress DJs App;
 Mailgun will handle outbound email (Beta 2). See `DJEP-Replacement-Spec.md` in the Xpress System
 folder for the full specification.
 
@@ -15,7 +15,7 @@ folder for the full specification.
 - Dashboard: month stats (leads / lost sales / booked / inquiries by status group), upcoming events, recent payments
 - Events list with status-color rows, upcoming/past/all + per-status filters, balance due
 - Event detail: financials overview, one-click status changes, payment log, **unlimited scheduled
-  payments with auto-split** (DJEP capped at 3), internal notes, custom links (Drive timeline/folder, Vibo, photo booth)
+  payments with auto-split** (DJEP capped at 3), internal notes, custom links (Drive timeline/folder, photo booth, legacy Vibo when present)
 - Add/edit event (details, booking dates, financials with overrides/discounts, venue, custom fields)
 - Clients: search, profile with event history, add/edit
 - Venues: travel/setup fees, load-in details, one-time flag, add form

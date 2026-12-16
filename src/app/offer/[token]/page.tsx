@@ -46,7 +46,7 @@ export default async function OfferPage({ params }: { params: Promise<{ token: s
     .maybeSingle();
   if (signedDoc) {
     const jt = await loadEventJourney(admin, event.journey_type_id);
-    redirect(jt.step_payment ? `/welcome/${token}` : `/vibo/${token}`);
+    redirect(jt.step_payment ? `/welcome/${token}` : `/start/${token}`);
   }
 
   const continueUrl = `/proposal/${token}`;

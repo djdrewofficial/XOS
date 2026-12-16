@@ -597,8 +597,8 @@ export function inviteMessage(opts: {
   const htmlParts = langs.map((lang) => emailBlock(lang, inviter, eventName, url, opts.channel, joinUrl));
   const subject =
     opts.lang === "es"
-      ? "Te invitaron a un evento en la app de Xpress"
-      : "You're invited to an event in the Xpress app";
+      ? "Te invitaron a un evento en la Xpress DJs App"
+      : "You're invited to an event in the Xpress DJs App";
 
   return {
     sms: smsParts.join("\n\n"),
@@ -621,17 +621,17 @@ function smsLine(
       ? `Descárgala aquí: ${url}`
       : `Download it here: ${url}`
     : lang === "es"
-      ? "Búscala en el App Store como Xpress Entertainment."
-      : "Search the App Store for Xpress Entertainment.";
+      ? "Búscala en el App Store como Xpress DJs App."
+      : "Search the App Store for Xpress DJs App.";
   const signIn =
     lang === "es"
       ? "Entra con tu correo y una contraseña, o con Apple o Google. Si el correo o el teléfono de esa cuenta coincide, te agregamos al evento."
       : "Sign in with your email and a password, or with Apple or Google. If that login's email or phone matches, we'll add you to the event.";
   const link = joinUrl ? (lang === "es" ? ` O abre este enlace: ${joinUrl}` : ` Or open this link: ${joinUrl}`) : "";
   if (lang === "es") {
-    return `${inviter} te invitó a ${eventName} en la app de Xpress. ${where} ${signIn}${link} Esta invitación vence en 14 días.`;
+    return `${inviter} te invitó a ${eventName} en la Xpress DJs App. ${where} ${signIn}${link} Esta invitación vence en 14 días.`;
   }
-  return `${inviter} invited you to ${eventName} in the Xpress app. ${where} ${signIn}${link} This invite expires in 14 days.`;
+  return `${inviter} invited you to ${eventName} in the Xpress DJs App. ${where} ${signIn}${link} This invite expires in 14 days.`;
 }
 
 function emailBlock(
@@ -654,16 +654,16 @@ function emailBlock(
   const store = url
     ? button(url, lang === "es" ? "Abrir la app" : "Open the app")
     : lang === "es"
-      ? "<p>Busca Xpress Entertainment en el App Store.</p>"
-      : "<p>Search the App Store for Xpress Entertainment.</p>";
+      ? "<p>Busca Xpress DJs App en el App Store.</p>"
+      : "<p>Search the App Store for Xpress DJs App.</p>";
   if (lang === "es") {
     return `<p style="font-size:15px;color:#1d1d22;margin:0 0 10px;">Hola,</p>
-      <p style="font-size:14px;color:#4a4a52;line-height:1.6;margin:0 0 6px;">${safeInviter} te invitó a <strong>${safeEvent}</strong> en la app de Xpress. ${signIn} Tendrás el mismo acceso que la pareja. Esta invitación vence en 14 días.</p>
+      <p style="font-size:14px;color:#4a4a52;line-height:1.6;margin:0 0 6px;">${safeInviter} te invitó a <strong>${safeEvent}</strong> en la Xpress DJs App. ${signIn} Tendrás el mismo acceso que la pareja. Esta invitación vence en 14 días.</p>
       ${link}
       ${store}`;
   }
   return `<p style="font-size:15px;color:#1d1d22;margin:0 0 10px;">Hello,</p>
-    <p style="font-size:14px;color:#4a4a52;line-height:1.6;margin:0 0 6px;">${safeInviter} invited you to <strong>${safeEvent}</strong> in the Xpress app. ${signIn} You'll have the same access as the couple. This invite expires in 14 days.</p>
+    <p style="font-size:14px;color:#4a4a52;line-height:1.6;margin:0 0 6px;">${safeInviter} invited you to <strong>${safeEvent}</strong> in the Xpress DJs App. ${signIn} You'll have the same access as the couple. This invite expires in 14 days.</p>
     ${link}
     ${store}`;
 }
@@ -688,11 +688,11 @@ export function joinCodeEmailSection(opts: {
   const store = url ? button(url, "Open the app") : "";
   const html = `<div>
     <p style="font-size:15px;color:#1d1d22;margin:0 0 10px;">Your event code</p>
-    <p style="font-size:14px;color:#4a4a52;line-height:1.6;margin:0 0 6px;">Share this code with your partner so they can join <strong>${safeEvent}</strong> in the Xpress app. They'll have the same access you do. The code expires on ${escapeHtml(enDate)}.</p>
+    <p style="font-size:14px;color:#4a4a52;line-height:1.6;margin:0 0 6px;">Share this code with your partner so they can join <strong>${safeEvent}</strong> in the Xpress DJs App. They'll have the same access you do. The code expires on ${escapeHtml(enDate)}.</p>
     ${codeHtml}
     ${store}
     <p style="font-size:15px;color:#1d1d22;margin:18px 0 10px;">El código de tu evento</p>
-    <p style="font-size:14px;color:#4a4a52;line-height:1.6;margin:0 0 6px;">Comparte este código con tu pareja para que se una a <strong>${safeEvent}</strong> en la app de Xpress. Tendrá el mismo acceso que tú. El código vence el ${escapeHtml(esDate)}.</p>
+    <p style="font-size:14px;color:#4a4a52;line-height:1.6;margin:0 0 6px;">Comparte este código con tu pareja para que se una a <strong>${safeEvent}</strong> en la Xpress DJs App. Tendrá el mismo acceso que tú. El código vence el ${escapeHtml(esDate)}.</p>
     ${shown ? codeBlock(shown) : ""}
   </div>`;
   return { html, subject: `Your code for ${eventName}` };
@@ -720,9 +720,16 @@ export function placeJoinLinkTags(body: string, links: { host?: string | null; g
   return out;
 }
 
-/** Replace <app_store_link> with the iPhone App Store URL (never Android / Play). */
+/** Replace <app_store_link> with the iPhone App Store URL (never Android / Play).
+    Use <play_store_link> for the Google Play listing. */
 export function placeAppStoreLink(body: string, storeUrl: string): string {
   const re = /(?:<app_store_link>|&lt;app_store_link&gt;|%3Capp_store_link%3E)/gi;
+  return body.replace(re, () => storeUrl);
+}
+
+/** Replace <play_store_link> with the Google Play URL (never iPhone / App Store). */
+export function placePlayStoreLink(body: string, storeUrl: string): string {
+  const re = /(?:<play_store_link>|&lt;play_store_link&gt;|%3Cplay_store_link%3E)/gi;
   return body.replace(re, () => storeUrl);
 }
 

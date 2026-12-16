@@ -37,7 +37,9 @@ import {
   joinLinkUrl,
   normalizeJoinCode,
   normalizeJoinToken,
+  placeAppStoreLink,
   placeJoinLinkTags,
+  placePlayStoreLink,
   parseInviteInput,
   phoneMatchKey,
   placeAppJoinCode,
@@ -362,7 +364,7 @@ describe("invite claim", () => {
       channel: "email",
       lang: "es",
     });
-    assert.match(es.subject, /app de Xpress/);
+    assert.match(es.subject, /Xpress DJs App/);
     assert.match(es.sms, /App Store/);
     assert.equal(es.sms.includes("Alex invited you"), false);
 
@@ -498,11 +500,25 @@ describe("join links", () => {
       lang: "en",
     });
     assert.match(mail.html, new RegExp(token));
+    assert.match(mail.html, /Xpress DJs App/);
     assert.equal(mail.html.includes("one-time"), false);
     assert.equal(mail.sms.includes("one-time"), false);
     assert.equal(mail.html.includes("\u2014"), false);
     assert.match(linkRedeem, /redeemJoinLink/);
     assert.match(mailer, /o:tracking-clicks/);
+  });
+
+  it("fills <app_store_link> (iPhone only) and <play_store_link> (Android)", () => {
+    const ios = "https://apps.apple.com/us/app/xpress-entertainment/id6788780432";
+    const play = "https://play.google.com/store/apps/details?id=com.xpressentertainment.client";
+    assert.equal(placeAppStoreLink("Get it: <app_store_link>", ios), `Get it: ${ios}`);
+    assert.equal(placeAppStoreLink("Get it: &lt;app_store_link&gt;", ios), `Get it: ${ios}`);
+    assert.equal(placeAppStoreLink("Get it: %3Capp_store_link%3E", ios), `Get it: ${ios}`);
+    assert.equal(placePlayStoreLink("Android: <play_store_link>", play), `Android: ${play}`);
+    assert.equal(placePlayStoreLink("Android: &lt;play_store_link&gt;", play), `Android: ${play}`);
+    assert.equal(placePlayStoreLink("Android: %3Cplay_store_link%3E", play), `Android: ${play}`);
+    assert.equal(placeAppStoreLink("<play_store_link>", ios), "<play_store_link>");
+    assert.equal(placePlayStoreLink("<app_store_link>", play), "<app_store_link>");
   });
 
   it("stores link hashes, keeps guest money closed, and serves both links", () => {
@@ -542,12 +558,12 @@ describe("join links", () => {
     assert.match(page, /Open in the app/);
     assert.match(page, /GetTheAppButton/);
     assert.match(page, /storeCta\.label/);
+    assert.match(page, /storeCta\.url/);
     assert.match(page, /join as a host/);
     assert.match(page, /join as a guest/);
     assert.match(page, /This link doesn&apos;t work/);
     assert.match(page, /Ask the couple or your DJ for a new one/);
-    assert.match(page, /storeCta\.message/);
-    assert.match(page, /You can keep using this page and the web portal/);
+    assert.doesNotMatch(page, /storeCta\.message|coming soon|coming_soon/i);
     assert.match(page, /href="\/portal"/);
     assert.match(page, /Plan on the web/);
     assert.match(page, /If the app asks for a code/);

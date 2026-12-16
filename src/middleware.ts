@@ -235,8 +235,10 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith("/offer/") ||
     pathname.startsWith("/p/") ||
     pathname.startsWith("/vibo/") ||
+    pathname.startsWith("/start/") ||
     pathname.startsWith("/auth/") ||
     pathname.startsWith("/api/vibo/") ||
+    pathname.startsWith("/api/start/") ||
     pathname.startsWith("/api/spotify/") ||
     pathname.startsWith("/api/mailgun/") ||
     pathname.startsWith("/api/fireflies/") ||

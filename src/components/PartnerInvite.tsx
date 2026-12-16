@@ -2,10 +2,10 @@
 
 import { useState } from "react";
 
-/* Lets the client text a partner/planner an invite to join the Vibo event,
-   sent through XOS's own SMS. */
+/* Lets the client text a partner/planner an invite to join the event in the
+   Xpress DJs App (guest join link). */
 
-export default function ViboInvite({ token }: { token: string }) {
+export default function PartnerInvite({ token }: { token: string }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
@@ -42,22 +42,24 @@ export default function ViboInvite({ token }: { token: string }) {
 
   return (
     <div className="space-y-2 rounded-xl border border-zinc-200 p-4 dark:border-white/10">
-      <p className="text-xs text-zinc-500">We&apos;ll text them a link to join your event in Vibo.</p>
-      <label htmlFor="vibo-invite-name" className="sr-only">
+      <p className="text-xs text-zinc-500">
+        We&apos;ll text them a link to join your event in the Xpress DJs App.
+      </p>
+      <label htmlFor="partner-invite-name" className="sr-only">
         Their name
       </label>
       <input
-        id="vibo-invite-name"
+        id="partner-invite-name"
         value={name}
         onChange={(e) => setName(e.target.value)}
         placeholder="Their name"
         className={input}
       />
-      <label htmlFor="vibo-invite-phone" className="sr-only">
+      <label htmlFor="partner-invite-phone" className="sr-only">
         Their cell number
       </label>
       <input
-        id="vibo-invite-phone"
+        id="partner-invite-phone"
         value={phone}
         onChange={(e) => setPhone(e.target.value)}
         placeholder="Their cell number"
@@ -77,12 +79,15 @@ export default function ViboInvite({ token }: { token: string }) {
             setWorking(true);
             setError(null);
             try {
-              const res = await fetch("/api/vibo/invite", {
+              const res = await fetch("/api/start/invite", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ token, name, phone }),
               });
-              if (!res.ok) throw new Error("Couldn't send — double-check the number and try again.");
+              if (!res.ok) {
+                const data = (await res.json().catch(() => null)) as { error?: string } | null;
+                throw new Error(data?.error || "Couldn't send. Double-check the number and try again.");
+              }
               setSent(true);
             } catch (e) {
               setError(e instanceof Error ? e.message : "Something went wrong.");

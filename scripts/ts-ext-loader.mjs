@@ -10,6 +10,9 @@ export async function resolve(specifier, context, nextResolve) {
   if (specifier === "next/headers") {
     return nextResolve(pathToFileURL(resolvePath(process.cwd(), "scripts/shims/next-headers.mjs")).href, context);
   }
+  if (specifier === "next/navigation") {
+    return nextResolve(pathToFileURL(resolvePath(process.cwd(), "scripts/shims/next-navigation.mjs")).href, context);
+  }
   if (specifier.startsWith("@/")) {
     let abs = resolvePath(process.cwd(), "src", specifier.slice(2));
     if (!existsSync(abs)) {

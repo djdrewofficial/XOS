@@ -136,7 +136,7 @@ export async function signDocument(
     if (!afterSignUrl && ev?.id) {
       const { data: evp } = await supabase.from("events").select("pay_token").eq("id", ev.id).maybeSingle();
       if (evp?.pay_token) {
-        afterSignUrl = journey.step_payment ? `/welcome/${evp.pay_token}` : `/vibo/${evp.pay_token}`;
+        afterSignUrl = journey.step_payment ? `/welcome/${evp.pay_token}` : `/start/${evp.pay_token}`;
       }
     }
     if (t?.after_sign_helper_id && ev?.id) {

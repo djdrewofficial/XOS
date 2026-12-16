@@ -86,7 +86,7 @@ export default async function ProposalPage({
     .not("signed_at", "is", null)
     .limit(1)
     .maybeSingle();
-  if (signedDoc) redirect(journeyType.step_payment ? `/welcome/${token}` : `/vibo/${token}`);
+  if (signedDoc) redirect(journeyType.step_payment ? `/welcome/${token}` : `/start/${token}`);
 
   const [bundle, party, venueRes, pkgRes, typeRes, jsRes] = await Promise.all([
     loadEventBundle(supabase, event.id),
