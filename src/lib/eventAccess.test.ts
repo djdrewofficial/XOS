@@ -527,6 +527,7 @@ describe("join links", () => {
   it("brands the public join landing like the auth reset bridge", () => {
     const page = readFileSync(join(root, "src/app/j/[token]/page.tsx"), "utf8");
     const copy = readFileSync(join(root, "src/app/j/[token]/CopyLinkButton.tsx"), "utf8");
+    const getApp = readFileSync(join(root, "src/app/j/[token]/GetTheAppButton.tsx"), "utf8");
     const middleware = readFileSync(join(root, "src/middleware.ts"), "utf8");
     const aasa = readFileSync(join(root, "src/app/.well-known/apple-app-site-association/route.ts"), "utf8");
 
@@ -539,6 +540,7 @@ describe("join links", () => {
     assert.match(page, /detectClientStoreDeviceFromHeaders\(hdrs\)/);
     assert.match(page, /storeCtaForDevice/);
     assert.match(page, /Open in the app/);
+    assert.match(page, /GetTheAppButton/);
     assert.match(page, /storeCta\.label/);
     assert.match(page, /join as a host/);
     assert.match(page, /join as a guest/);
@@ -550,6 +552,7 @@ describe("join links", () => {
     assert.match(page, /Plan on the web/);
     assert.match(page, /If the app asks for a code/);
     assert.match(page, /link\.code/);
+    assert.match(page, /CopyLinkButton/);
     assert.match(page, /rel="noreferrer"/);
     assert.match(page, /referrer:\s*"no-referrer"/);
     assert.match(page, /robots:\s*\{\s*index:\s*false/);
@@ -563,6 +566,13 @@ describe("join links", () => {
     assert.match(copy, /#4b328e/);
     assert.match(copy, /#fe3a3b/);
     assert.equal(copy.includes("\u2014"), false);
+
+    assert.match(getApp, /copyTextToClipboardSync/);
+    assert.match(getApp, /navigator\.clipboard\.writeText/);
+    assert.match(getApp, /location\.assign\(storeUrl\)/);
+    assert.match(getApp, /Link copied\. After installing, open the app and tap Paste to join your event\./);
+    assert.match(getApp, /joinUrl/);
+    assert.equal(getApp.includes("\u2014"), false);
 
     assert.match(
       middleware,

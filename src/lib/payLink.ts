@@ -7,16 +7,9 @@ export function buildPayUrl(payToken: string | null | undefined): string | null 
   return `${appUrl().replace(/\/$/, "")}/pay/${token}`;
 }
 
-/** Copy text with clipboard API, falling back to a temporary textarea + execCommand. */
-export async function copyTextToClipboard(text: string): Promise<boolean> {
-  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      /* fall through to legacy path */
-    }
-  }
+/** Synchronous textarea + execCommand copy. Safe to call inside a click handler
+    before navigation (Safari requires the copy during the user gesture). */
+export function copyTextToClipboardSync(text: string): boolean {
   if (typeof document === "undefined") return false;
   const ta = document.createElement("textarea");
   ta.value = text;
@@ -35,6 +28,19 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
   }
   document.body.removeChild(ta);
   return ok;
+}
+
+/** Copy text with clipboard API, falling back to a temporary textarea + execCommand. */
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      /* fall through to legacy path */
+    }
+  }
+  return copyTextToClipboardSync(text);
 }
 
 /** Short display form of a pay URL for the event page (keeps host + /pay/ prefix). */
