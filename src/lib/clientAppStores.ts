@@ -1,6 +1,6 @@
 /** Official client-app store listings for couple-facing CTAs.
-    Play URL stays null until Google review finishes; set it once and Android
-    visitors get the link automatically. No Netlify env var required. */
+    Android visitors get the live Play Store link; set the constant to null
+    to fall back to "coming soon". No Netlify env var required. */
 
 import { CLIENT_ANDROID_PACKAGE_NAME } from "@/lib/clientApp";
 
@@ -9,11 +9,12 @@ export const XPRESS_IOS_APP_STORE_URL =
   "https://apps.apple.com/us/app/xpress-entertainment/id6788780432";
 
 /**
- * Google Play listing for the client app. Null while the listing is in review.
- * When set (e.g. `https://play.google.com/store/apps/details?id=${CLIENT_ANDROID_PACKAGE_NAME}`),
- * Android visitors on the join page and download CTAs get this link.
+ * Google Play listing for the client app (live on Google Play).
+ * Built from CLIENT_ANDROID_PACKAGE_NAME. Type stays `string | null` so CTAs
+ * can still fall back to coming-soon if this is cleared.
  */
-export const XPRESS_ANDROID_PLAY_STORE_URL: string | null = null;
+export const XPRESS_ANDROID_PLAY_STORE_URL: string | null =
+  `https://play.google.com/store/apps/details?id=${CLIENT_ANDROID_PACKAGE_NAME}`;
 
 /** Short note shown to Android visitors while Play URL is unset. */
 export const ANDROID_APP_COMING_SOON = "Android app coming soon";
@@ -92,7 +93,7 @@ export function defaultOutboundStoreUrl(
   return XPRESS_IOS_APP_STORE_URL;
 }
 
-/** Expected Play Store URL shape once the listing is live (documentation / tests). */
+/** Canonical Play Store URL for a package (documentation / tests). */
 export function expectedPlayStoreUrl(packageName = CLIENT_ANDROID_PACKAGE_NAME): string {
   return `https://play.google.com/store/apps/details?id=${packageName}`;
 }

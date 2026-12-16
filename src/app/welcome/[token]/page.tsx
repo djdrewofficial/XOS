@@ -13,8 +13,7 @@ import {
 
 /* PUBLIC payment step — where the sign flow forwards a newly booked client to
    set up autopay or make a one-time payment. Planning continues in the Xpress
-   app (App Store / Play when live); the web planning page is the Android
-   fallback while Play is in review. */
+   app (App Store / Google Play). */
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { robots: { index: false, follow: false } };
