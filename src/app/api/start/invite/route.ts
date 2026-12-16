@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { processSmsOutbox, toE164 } from "@/lib/highlevel";
 import { joinLinkTagValues } from "@/lib/eventAccessServer";
-import { handlePartnerInvite, PARTNER_INVITE_SMS_MARKER } from "@/lib/partnerInvite";
+import { handlePartnerInvite, PARTNER_INVITE_PURPOSE } from "@/lib/partnerInvite";
 
 /* PUBLIC (middleware-exempt). Lets a client text their partner/planner an
    invite to join the event in the Xpress DJs App via the guest join link.
@@ -12,7 +12,7 @@ import { handlePartnerInvite, PARTNER_INVITE_SMS_MARKER } from "@/lib/partnerInv
 
 export const dynamic = "force-dynamic";
 
-export { PARTNER_INVITE_SMS_MARKER };
+export { PARTNER_INVITE_PURPOSE };
 
 export async function POST(req: Request) {
   let body: { token?: string; name?: string; phone?: string } = {};

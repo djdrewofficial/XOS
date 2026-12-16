@@ -8,9 +8,10 @@ import {
 import { inviteMessage, joinCodeEmailSection } from "./eventAccess.ts";
 import {
   MAX_PARTNER_INVITES_PER_HOUR,
-  PARTNER_INVITE_SMS_MARKER,
+  PARTNER_INVITE_PURPOSE,
   buildPartnerInviteSms,
   handlePartnerInvite,
+  isSmsLogPurposeMissing,
 } from "./partnerInvite.ts";
 import { isPayToken, loadStartPlanning } from "./startPlanning.ts";
 import { VIBO_REDIRECT_STATUS, redirectViboTokenToStart, startPathForViboToken } from "./viboRedirect.ts";
@@ -21,11 +22,24 @@ const PAY_TOKEN = "22222222-2222-4222-8222-222222222222";
 const HOST_URL = "https://xos.xpressdjs.com/j/hostTokenAAAAAAAAAAAA";
 const GUEST_URL = "https://xos.xpressdjs.com/j/guestTokenBBBBBBBBBBBB";
 
-type SmsRow = { id: string; event_id: string; body: string; created_at: string; to_number?: string };
+/** GSM-7 basic + extension table characters (no UCS-2 / zero-width). */
+const GSM_RE =
+  /^[\n\r !"#\$%&'\(\)\*\+,\-\.\/0-9:;<=>\?@A-ZÄÖÑÜ§¿a-zäöñüà^{}\\\[~\]|€£¥]*$/;
+
+type SmsRow = {
+  id: string;
+  event_id: string;
+  body: string;
+  created_at: string;
+  to_number?: string;
+  purpose?: string | null;
+};
 
 function mockAdmin(opts: {
   event?: Record<string, unknown> | null;
   smsRows?: SmsRow[];
+  /** Simulate schema without sms_log.purpose (PGRST204 on purpose filter/insert). */
+  purposeColumnMissing?: boolean;
   onInsert?: (row: Record<string, unknown>) => void;
 }) {
   const smsRows = [...(opts.smsRows ?? [])];
@@ -62,6 +76,19 @@ function mockAdmin(opts: {
       },
       insert(row: Record<string, unknown>) {
         state.payload = row;
+        if (opts.purposeColumnMissing && Object.prototype.hasOwnProperty.call(row, "purpose")) {
+          return {
+            then(resolve: (v: { data: null; error: { code: string; message: string } }) => unknown) {
+              return resolve({
+                data: null,
+                error: {
+                  code: "PGRST204",
+                  message: "Could not find the 'purpose' column of 'sms_log' in the schema cache",
+                },
+              });
+            },
+          };
+        }
         inserts.push(row);
         opts.onInsert?.(row);
         return {
@@ -82,11 +109,29 @@ function mockAdmin(opts: {
         }
         return { data: null, error: null };
       },
-      then(resolve: (v: { data: unknown; error: null; count: number | null }) => unknown) {
+      then(
+        resolve: (
+          v:
+            | { data: unknown; error: null; count: number | null }
+            | { data: null; error: { code: string; message: string }; count: null },
+        ) => unknown,
+      ) {
         if (table === "sms_log" && state.countHead) {
+          const purposeFilter = state.filters.find((f) => f.op === "eq" && f.args[0] === "purpose");
+          if (opts.purposeColumnMissing && purposeFilter) {
+            return resolve({
+              data: null,
+              error: {
+                code: "PGRST204",
+                message: "Could not find the 'purpose' column of 'sms_log' in the schema cache",
+              },
+              count: null,
+            });
+          }
           const rows = smsRows.filter((r) => {
             return state.filters.every((f) => {
               if (f.op === "eq" && f.args[0] === "event_id") return r.event_id === f.args[1];
+              if (f.op === "eq" && f.args[0] === "purpose") return (r.purpose ?? null) === f.args[1];
               if (f.op === "gt" && f.args[0] === "created_at") return r.created_at > (f.args[1] as string);
               if ((f.op === "like" || f.op === "ilike") && f.args[0] === "body") {
                 const pat = String(f.args[1]).replace(/^%/, "").replace(/%$/, "");
@@ -219,12 +264,13 @@ describe("handlePartnerInvite", () => {
     assert.equal(mock.inserts.length, 0);
   });
 
-  it("returns 429 after 5 invite texts in the hour (ignores other app texts)", async () => {
+  it("returns 429 after 5 purpose=partner_invite texts in the hour (ignores other app texts)", async () => {
     const now = new Date().toISOString();
     const inviteBodies = Array.from({ length: 5 }, (_, i) => ({
       id: `inv-${i}`,
       event_id: EVENT_ID,
       created_at: now,
+      purpose: PARTNER_INVITE_PURPOSE,
       body: buildPartnerInviteSms({
         name: "P",
         clientName: "Alex",
@@ -236,10 +282,10 @@ describe("handlePartnerInvite", () => {
       id: "other",
       event_id: EVENT_ID,
       created_at: now,
+      purpose: null,
       body: "Open the Xpress DJs App: https://xos.xpressdjs.com/j/hostTokenAAAAAAAAAAAA",
     };
     assert.equal(otherAppText.body.includes("Xpress DJs App"), true);
-    assert.equal(otherAppText.body.includes(PARTNER_INVITE_SMS_MARKER), false);
 
     const mock = mockAdmin({ event: baseEvent, smsRows: [...inviteBodies, otherAppText] });
     let processCalls = 0;
@@ -278,7 +324,7 @@ describe("handlePartnerInvite", () => {
     assert.equal(mock.inserts.length, 0);
   });
 
-  it("queues an SMS with only the guest link (never the host link)", async () => {
+  it("queues an SMS with only the guest link, purpose set, and GSM-safe body", async () => {
     const mock = mockAdmin({ event: baseEvent, smsRows: [] });
     let processCalls = 0;
     const result = await handlePartnerInvite(
@@ -296,15 +342,57 @@ describe("handlePartnerInvite", () => {
     assert.equal(result.status, 200);
     assert.equal(processCalls, 1);
     assert.equal(mock.inserts.length, 1);
+    assert.equal(mock.inserts[0]?.purpose, PARTNER_INVITE_PURPOSE);
     const body = String(result.queuedBody ?? mock.inserts[0]?.body);
     assert.match(body, new RegExp(GUEST_URL.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
     assert.equal(body.includes(HOST_URL), false);
-    assert.equal(body.includes(PARTNER_INVITE_SMS_MARKER), true);
     assert.match(body, /Xpress DJs App/);
     assert.doesNotMatch(body, /vibo/i);
     assert.doesNotMatch(body, /\bXOS\b/);
-    // Marker is not brand wording and is zero-width / format chars only (plus invisible separators).
-    assert.equal(/[A-Za-z]/.test(PARTNER_INVITE_SMS_MARKER), false);
+    assert.equal(/[\u200B\u200C\u200D\u2060\uFEFF]/.test(body), false);
+    assert.match(body, GSM_RE);
+    assert.equal(result.purposeColumnMissing, false);
+  });
+
+  it("falls back when purpose column is missing (no false 429; insert without purpose)", async () => {
+    assert.equal(isSmsLogPurposeMissing({ code: "PGRST204", message: "purpose" }), true);
+    assert.equal(isSmsLogPurposeMissing({ code: "42703", message: "column sms_log.purpose does not exist" }), true);
+    assert.equal(isSmsLogPurposeMissing({ code: "23505", message: "duplicate" }), false);
+
+    const now = new Date().toISOString();
+    // Five other app texts in the hour — must not trip the limit without purpose.
+    const otherTexts = Array.from({ length: 5 }, (_, i) => ({
+      id: `other-${i}`,
+      event_id: EVENT_ID,
+      created_at: now,
+      body: "Open the Xpress DJs App today",
+    }));
+    const mock = mockAdmin({
+      event: baseEvent,
+      smsRows: otherTexts,
+      purposeColumnMissing: true,
+    });
+    let processCalls = 0;
+    const result = await handlePartnerInvite(
+      { token: PAY_TOKEN, name: "Jordan", phone: "3055551212" },
+      {
+        createAdminClient: () => mock.client,
+        toE164: () => "+13055551212",
+        joinLinkTagValues: async () => ({ host: HOST_URL, guest: GUEST_URL }),
+        processSmsOutbox: async () => {
+          processCalls += 1;
+          return {};
+        },
+      },
+    );
+    assert.equal(result.status, 200);
+    assert.equal(result.purposeColumnMissing, true);
+    assert.equal(processCalls, 1);
+    assert.equal(mock.inserts.length, 1);
+    assert.equal(Object.prototype.hasOwnProperty.call(mock.inserts[0], "purpose"), false);
+    const body = String(result.queuedBody);
+    assert.equal(/[\u200B\u200C\u200D\u2060\uFEFF]/.test(body), false);
+    assert.match(body, GSM_RE);
   });
 });
 
