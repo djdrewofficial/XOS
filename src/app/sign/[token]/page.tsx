@@ -22,12 +22,14 @@ function fmtDate(d: string | null | undefined): string | null {
 
 function Unavailable({ message }: { message: string }) {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-zinc-100 p-6">
+    <main className="public-page flex min-h-screen items-center justify-center bg-zinc-100 p-6">
       <div className="max-w-md rounded-2xl border border-zinc-200 bg-white p-8 text-center shadow-xl">
-        <div className="mb-3 text-3xl">📄</div>
-        <p className="text-sm text-zinc-600">{message}</p>
+        <div className="mb-3 text-3xl" aria-hidden>
+          📄
+        </div>
+        <h1 className="text-sm font-normal text-zinc-600">{message}</h1>
       </div>
-    </div>
+    </main>
   );
 }
 
@@ -81,7 +83,7 @@ export default async function PublicSignPage({
   const signAction = signDocument.bind(null, token);
 
   return (
-    <div className="min-h-screen bg-zinc-100 py-8 print:bg-white print:py-0">
+    <main className="public-page min-h-screen bg-zinc-100 py-8 print:bg-white print:py-0">
       <div className="xdoc-noprint mx-auto mb-5 flex max-w-[820px] items-center justify-between px-4 sm:px-0">
         <span className="text-xs font-bold uppercase tracking-[0.22em] text-zinc-400">{companyName}</span>
         <PrintButton />
@@ -131,6 +133,6 @@ export default async function PublicSignPage({
           />
         )}
       </div>
-    </div>
+    </main>
   );
 }

@@ -27,11 +27,11 @@ export default async function OfferPage({ params }: { params: Promise<{ token: s
 
   if (!event) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-zinc-100 p-4 dark:bg-zinc-950">
-        <p className="max-w-sm text-center text-sm text-zinc-600 dark:text-zinc-400">
+      <main className="public-page flex min-h-screen items-center justify-center bg-zinc-100 p-4 dark:bg-zinc-950">
+        <h1 className="max-w-sm text-center text-sm font-normal text-zinc-600 dark:text-zinc-400">
           This link isn&apos;t valid. Please reach out to us for an updated one.
-        </p>
-      </div>
+        </h1>
+      </main>
     );
   }
 
@@ -92,7 +92,7 @@ export default async function OfferPage({ params }: { params: Promise<{ token: s
   content = sanitizeDocumentHtml(content);
 
   return (
-    <div className="min-h-screen bg-zinc-100 dark:bg-zinc-950">
+    <main className="public-page min-h-screen bg-zinc-100 dark:bg-zinc-950">
       <div className="mx-auto max-w-2xl px-4 py-8 pb-28">
         {/* white "email" card so the email-styled content reads in both themes */}
         <div className="overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-xl">
@@ -100,6 +100,7 @@ export default async function OfferPage({ params }: { params: Promise<{ token: s
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src="/logo-dark.png" alt="Xpress Entertainment" className="mx-auto h-9" />
           </div>
+          <h1 className="sr-only">Continue to Sign the Booking Agreement</h1>
           <div
             className="proposal-body px-6 py-7 sm:px-8"
             style={{ color: "#2c2c33", fontSize: "15px", lineHeight: 1.6 }}
@@ -122,6 +123,6 @@ export default async function OfferPage({ params }: { params: Promise<{ token: s
           </a>
         </div>
       </div>
-    </div>
+    </main>
   );
 }

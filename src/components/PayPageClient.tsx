@@ -190,7 +190,15 @@ export default function PayPageClient({
         <div className="text-2xl font-bold text-zinc-900 dark:text-zinc-50">{fmt(amount)}</div>
       </div>
 
-      {error && <div className="rounded-lg bg-red-50 px-3 py-2 text-center text-sm text-red-700 dark:bg-red-500/10 dark:text-red-300">{error}</div>}
+      {error && (
+        <div
+          role="alert"
+          aria-live="polite"
+          className="rounded-lg bg-red-50 px-3 py-2 text-center text-sm text-red-700 dark:bg-red-500/10 dark:text-red-300"
+        >
+          {error}
+        </div>
+      )}
 
       {!canPay ? (
         <p className="text-center text-sm text-zinc-400">Select a payment above to continue.</p>
