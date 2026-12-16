@@ -89,6 +89,26 @@ describe("ingest batches", () => {
     assert.equal(calls.length, 1);
   });
 
+  it("surfaces the first server validation issue in the error message", async () => {
+    const impl = (async () =>
+      new Response(
+        JSON.stringify({
+          error: "invalid_schema",
+          issues: ["actions.0.plays.0.durationSec: Number must be less than or equal to 86400"],
+        }),
+        { status: 400 },
+      )) as unknown as typeof fetch;
+    await assert.rejects(
+      ingestBatches({ ...base, actions: [removal("a.mp3")], batchSize: 1000, fetchImpl: impl }),
+      (err: unknown) => {
+        assert.ok(err instanceof Error);
+        assert.match(err.message, /invalid_schema/);
+        assert.match(err.message, /durationSec/);
+        return true;
+      },
+    );
+  });
+
   it("gives up after maxAttempts", async () => {
     const { impl, calls } = fakeFetch([500, 500, 500]);
     await assert.rejects(

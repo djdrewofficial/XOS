@@ -160,6 +160,66 @@ describe("serato sqlite mapping", () => {
     assert.equal(historyEntryDurationSec({ startTime: 100, endTime: 110 }), 10);
   });
 
+  it("treats open-ended / absurd end_time as bad and falls back to length_sec", () => {
+    // ~41 hours open after start (real Serato ghost play that broke sync).
+    assert.equal(
+      historyEntryDurationSec({ startTime: 1_700_000_000, endTime: 1_700_000_000 + 148_687, lengthSec: 240 }),
+      240,
+    );
+    // >6h span with no length → drop
+    assert.equal(
+      historyEntryDurationSec({ startTime: 1_700_000_000, endTime: 1_700_000_000 + 22_000 }),
+      null,
+    );
+    // >3× length_sec even under 6h
+    assert.equal(
+      historyEntryDurationSec({ startTime: 100, endTime: 100 + 900, lengthSec: 200 }),
+      200,
+    );
+  });
+
+  it("maps open-ended rows to length_sec plays (or drops when unknown)", () => {
+    const good = seratoDbRowToPlayEvent(
+      {
+        entryId: 99,
+        locationId: 1,
+        locationUuidHex: locationUuidToHex(LOC_INTERNAL),
+        portableId: "Users/demo/Music/DJ/Ghost.m4a",
+        title: "Ghost",
+        artist: "A",
+        startTime: 1_700_000_000,
+        endTime: 1_700_000_000 + 148_687,
+        lengthSec: 210,
+        played: true,
+        deck: "1",
+        assetPlayCount: 1,
+      },
+      { isInternal: true },
+    );
+    assert.ok(good);
+    assert.equal(good!.durationSec, 210);
+    assert.equal(good!.relativePath, "Music/DJ/Ghost.m4a");
+
+    const dropped = seratoDbRowToPlayEvent(
+      {
+        entryId: 100,
+        locationId: 1,
+        locationUuidHex: locationUuidToHex(LOC_INTERNAL),
+        portableId: "Users/demo/Music/DJ/NoLength.m4a",
+        title: "NoLength",
+        artist: "B",
+        startTime: 1_700_000_000,
+        endTime: 1_700_000_000 + 148_687,
+        lengthSec: null,
+        played: true,
+        deck: "1",
+        assetPlayCount: null,
+      },
+      { isInternal: true },
+    );
+    assert.equal(dropped, null);
+  });
+
   it("merges HWM and chunks plays", () => {
     assert.deepEqual(mergeSeratoDbHwm({ a: 5 }, { a: 9, b: 1 }), { a: 9, b: 1 });
     assert.deepEqual(chunkPlays([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);

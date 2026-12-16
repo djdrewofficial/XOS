@@ -396,7 +396,7 @@ export async function scanFolders(
           plays: chunk.map((p) => ({
             sourceApp: p.sourceApp,
             playedAt: p.playedAt,
-            durationSec: Math.max(31, p.durationSec),
+            durationSec: Math.min(86_400, Math.max(31, p.durationSec)),
           })),
         };
         actions.push(action);

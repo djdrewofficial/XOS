@@ -153,8 +153,15 @@ export async function ingestBatches(
           : status === 0
             ? "network_error"
             : "ingest_failed";
+      const issues = Array.isArray((parsed as { issues?: unknown }).issues)
+        ? ((parsed as { issues: unknown[] }).issues.filter((i) => typeof i === "string") as string[])
+        : [];
       if (!isRetryable(status) || attempt >= maxAttempts) {
-        throw new IngestHttpError(error, status, parsed);
+        if (issues.length) {
+          console.error("[ingest] validation issues:", issues);
+        }
+        const message = issues[0] ? `${error}: ${issues[0]}` : error;
+        throw new IngestHttpError(message, status, parsed);
       }
       await sleep(Math.min(30_000, 1_000 * 2 ** (attempt - 1)));
     }

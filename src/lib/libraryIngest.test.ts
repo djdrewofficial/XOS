@@ -63,6 +63,55 @@ describe("library ingest schema", () => {
   it("documents the hard body cap", () => {
     assert.equal(MAX_INGEST_BODY_BYTES, 8 * 1024 * 1024);
   });
+
+  it("clamps absurd play durations to 86400 instead of rejecting the batch", () => {
+    const parsed = parseIngestRequest({
+      idempotencyKey: "batch-clamp-148687",
+      actions: [
+        {
+          type: "songUpdate",
+          driveVolumeIdentity: "volume-uuid-12345678",
+          driveLabel: "Music SSD",
+          relativePath: "Pop/track.mp3",
+          plays: [
+            {
+              sourceApp: "serato",
+              playedAt: "2026-05-01T20:00:00.000Z",
+              durationSec: 148_687,
+            },
+          ],
+        },
+      ],
+    });
+    assert.equal(parsed.ok, true);
+    if (!parsed.ok) return;
+    const action = parsed.data.actions[0];
+    assert.equal(action?.type, "songUpdate");
+    if (action?.type !== "songUpdate") return;
+    assert.equal(action.plays[0]?.durationSec, 86_400);
+  });
+
+  it("still rejects plays shorter than 31 seconds", () => {
+    const parsed = parseIngestRequest({
+      idempotencyKey: "batch-short-play",
+      actions: [
+        {
+          type: "songUpdate",
+          driveVolumeIdentity: "volume-uuid-12345678",
+          driveLabel: "Music SSD",
+          relativePath: "Pop/track.mp3",
+          plays: [
+            {
+              sourceApp: "serato",
+              playedAt: "2026-05-01T20:00:00.000Z",
+              durationSec: 30,
+            },
+          ],
+        },
+      ],
+    });
+    assert.equal(parsed.ok, false);
+  });
 });
 
 describe("library device token crypto", () => {

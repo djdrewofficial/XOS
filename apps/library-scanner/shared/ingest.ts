@@ -45,7 +45,12 @@ export const songUpdateActionSchema = z.object({
       z.object({
         sourceApp: z.enum(["serato", "rekordbox", "engine", "traktor", "other"]).default("serato"),
         playedAt: z.string().datetime({ offset: true }),
-        durationSec: z.number().int().min(31).max(86_400),
+        // Accept long plays from buggy Serato end_times; clamp for storage.
+        durationSec: z
+          .number()
+          .int()
+          .min(31)
+          .transform((n) => Math.min(n, 86_400)),
       }),
     )
     .max(50)
