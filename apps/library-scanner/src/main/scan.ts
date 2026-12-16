@@ -299,10 +299,12 @@ export async function scanFolders(
     });
 
     const previous = loadSnapshot(drive.volumeIdentity);
+    const knownRelativePaths = new Set(scanned.map((s) => s.relativePath));
     const serato = await readSeratoHistory({
       driveRoot: drive.driveRoot,
       isInternal: drive.isInternal,
       seratoDbHwmByLocation: previous.seratoDbHwmByLocation,
+      knownRelativePaths,
     });
     const otherPlays = await gatherOtherDjPlays(drive);
     const playEvents = [...serato.events, ...otherPlays];

@@ -7,17 +7,25 @@ import { describe, it, after } from "node:test";
 import {
   chunkPlays,
   historyEntryDurationSec,
+  keepCrossVolumeLegacyRemap,
   locationUuidToHex,
   mergeSeratoDbHwm,
   portableIdToDriveRelative,
   seratoDbDedupeKey,
+  seratoDbLegacyDedupeKey,
+  seratoDbLegacyHwmKey,
+  seratoDbLegacyRemapHwmKey,
   seratoDbRowToPlayEvent,
+  stripAbsoluteDriveRootPrefix,
+  stripForeignVolumesPrefix,
 } from "../shared/seratoSqliteMap.ts";
 import { splitIngestBatches } from "../shared/syncClient.ts";
 import type { IngestAction } from "../shared/ingest.ts";
 import {
   queryAssetPlayCounts,
   queryHistoryForLocation,
+  queryLegacyNullLocationForDriveRoot,
+  queryLegacyNullLocationOtherVolumes,
 } from "../src/main/seratoSqlite.ts";
 
 const LOC_INTERNAL = Buffer.from("00112233445566778899aabbccddeeff", "hex");
@@ -132,6 +140,45 @@ function createSyntheticMaster(): string {
        1700002000, 1700002090, 1, '2')`,
   ).run();
 
+  // Serato 5.1 NULL-location absolute paths (pre-location-row history).
+  db.prepare(
+    `INSERT INTO history_entry
+      (id, location_id, portable_id, artist, name, length_sec, session_id, asset_id,
+       start_time, end_time, played, deck)
+     VALUES (40, NULL, '/Users/demo/Music/DJ/LegacyInternal.m4a', 'LI', 'LegacyInternal', 120, 1, NULL,
+       1690000100, 1690000220, 1, '1')`,
+  ).run();
+  db.prepare(
+    `INSERT INTO history_entry
+      (id, location_id, portable_id, artist, name, length_sec, session_id, asset_id,
+       start_time, end_time, played, deck)
+     VALUES (41, NULL, '/Volumes/T7 Shield/_Mac Library/LegacyT7.wav', 'LT', 'LegacyT7', 200, 1, NULL,
+       1690000300, 1690000500, 1, '1')`,
+  ).run();
+  // Underscore in label must be escaped for LIKE
+  db.prepare(
+    `INSERT INTO history_entry
+      (id, location_id, portable_id, artist, name, length_sec, session_id, asset_id,
+       start_time, end_time, played, deck)
+     VALUES (42, NULL, '/Volumes/Samsung_T5/_Mac Library/RemapHit.wav', 'RH', 'RemapHit', 180, 1, NULL,
+       1690000600, 1690000780, 1, '2')`,
+  ).run();
+  db.prepare(
+    `INSERT INTO history_entry
+      (id, location_id, portable_id, artist, name, length_sec, session_id, asset_id,
+       start_time, end_time, played, deck)
+     VALUES (43, NULL, '/Volumes/Samsung_T5/_Mac Library/RemapMiss.wav', 'RM', 'RemapMiss', 180, 1, NULL,
+       1690000800, 1690000980, 1, '2')`,
+  ).run();
+  // NFD accent in absolute path — should NFC-match drive-relative Café file
+  db.prepare(
+    `INSERT INTO history_entry
+      (id, location_id, portable_id, artist, name, length_sec, session_id, asset_id,
+       start_time, end_time, played, deck)
+     VALUES (44, NULL, '/Volumes/T7 Shield/_Mac Library/Cafe\u0301/Accent.mp3', 'AC', 'Accent', 100, 1, NULL,
+       1690001000, 1690001100, 1, '1')`,
+  ).run();
+
   db.close();
   return path;
 }
@@ -149,6 +196,68 @@ describe("serato sqlite mapping", () => {
     assert.equal(
       portableIdToDriveRelative("Users/x/Music/a.mp3", { isInternal: false }),
       null, // external must not keep a Users/ first segment
+    );
+  });
+
+  it("NFC-normalizes portable_id paths so NFD and NFC match", () => {
+    const nfd = "_Mac Library/Cafe\u0301/Track.mp3";
+    const nfc = "_Mac Library/Caf\u00e9/Track.mp3";
+    assert.equal(portableIdToDriveRelative(nfd, { isInternal: false }), nfc);
+    assert.equal(portableIdToDriveRelative(nfc, { isInternal: false }), nfc);
+  });
+
+  it("strips absolute drive roots and builds legacy dedupe / HWM keys", () => {
+    const hex = locationUuidToHex(LOC_EXTERNAL);
+    assert.equal(
+      stripAbsoluteDriveRootPrefix("/Volumes/T7 Shield/_Mac Library/a.wav", "/Volumes/T7 Shield"),
+      "_Mac Library/a.wav",
+    );
+    assert.equal(
+      stripAbsoluteDriveRootPrefix("/Users/demo/Music/DJ/a.m4a", "/Users/demo"),
+      "Music/DJ/a.m4a",
+    );
+    assert.equal(
+      stripForeignVolumesPrefix("/Volumes/Samsung_T5/_Mac Library/a.wav", "/Volumes/T7 Shield"),
+      "_Mac Library/a.wav",
+    );
+    assert.equal(
+      stripForeignVolumesPrefix("/Volumes/T7 Shield/_Mac Library/a.wav", "/Volumes/T7 Shield"),
+      null,
+    );
+    assert.equal(
+      stripForeignVolumesPrefix("/Users/demo/Music/a.m4a", "/Volumes/T7 Shield"),
+      null,
+    );
+    assert.equal(seratoDbLegacyDedupeKey(hex, 41), `serato-db:legacy:${hex}:41`);
+    assert.equal(seratoDbLegacyHwmKey(hex), `${hex}:legacy`);
+    assert.equal(seratoDbLegacyRemapHwmKey(hex), `${hex}:legacy-remap`);
+  });
+
+  it("keeps cross-volume remap only when the relative path exists on this drive", () => {
+    const known = new Set(["_Mac Library/RemapHit.wav"]);
+    assert.equal(
+      keepCrossVolumeLegacyRemap("/Volumes/Samsung_T5/_Mac Library/RemapHit.wav", {
+        driveRoot: "/Volumes/T7 Shield",
+        isInternal: false,
+        knownRelativePaths: known,
+      }),
+      "_Mac Library/RemapHit.wav",
+    );
+    assert.equal(
+      keepCrossVolumeLegacyRemap("/Volumes/Samsung_T5/_Mac Library/RemapMiss.wav", {
+        driveRoot: "/Volumes/T7 Shield",
+        isInternal: false,
+        knownRelativePaths: known,
+      }),
+      null,
+    );
+    assert.equal(
+      keepCrossVolumeLegacyRemap("/Volumes/Samsung_T5/_Mac Library/RemapHit.wav", {
+        driveRoot: "/Volumes/T7 Shield",
+        isInternal: true,
+        knownRelativePaths: known,
+      }),
+      null,
     );
   });
 
@@ -278,6 +387,103 @@ describe("synthetic master.sqlite", () => {
     assert.throws(() => {
       db.prepare("INSERT INTO history_entry (played) VALUES (1)").run();
     });
+    db.close();
+  });
+
+  it("reads NULL-location absolute paths for external and internal drive roots", () => {
+    const db = new Database(dbPath, { readonly: true });
+    const intHex = locationUuidToHex(LOC_INTERNAL);
+    const extHex = locationUuidToHex(LOC_EXTERNAL);
+
+    const internal = queryLegacyNullLocationForDriveRoot(db, intHex, "/Users/demo", 0);
+    assert.ok(internal.rows.some((r) => r.entryId === 40));
+    const intEv = internal.rows
+      .map((r) => {
+        const rem = stripAbsoluteDriveRootPrefix(r.portableId, "/Users/demo");
+        if (!rem) return null;
+        return seratoDbRowToPlayEvent(
+          { ...r, portableId: rem },
+          { isInternal: true, legacy: true },
+        );
+      })
+      .filter(Boolean);
+    assert.equal(intEv.length, 1);
+    assert.equal(intEv[0]!.relativePath, "Music/DJ/LegacyInternal.m4a");
+    assert.equal(intEv[0]!.dedupeKey, `serato-db:legacy:${intHex}:40`);
+
+    const external = queryLegacyNullLocationForDriveRoot(db, extHex, "/Volumes/T7 Shield", 0);
+    const extIds = new Set(external.rows.map((r) => r.entryId));
+    assert.ok(extIds.has(41));
+    assert.ok(extIds.has(44));
+    assert.ok(!extIds.has(42), "Samsung_T5 rows must not match T7 same-drive query");
+
+    // Legacy HWM: after 41, Accent (44) still returns
+    const after = queryLegacyNullLocationForDriveRoot(db, extHex, "/Volumes/T7 Shield", 41);
+    assert.ok(after.rows.every((r) => r.entryId > 41));
+    assert.ok(after.rows.some((r) => r.entryId === 44));
+    db.close();
+  });
+
+  it("remaps other volume NULL rows when path exists; skips misses; no double count", () => {
+    const db = new Database(dbPath, { readonly: true });
+    const extHex = locationUuidToHex(LOC_EXTERNAL);
+    const known = new Set([
+      "_Mac Library/RemapHit.wav",
+      "_Mac Library/Caf\u00e9/Accent.mp3",
+    ]);
+
+    const other = queryLegacyNullLocationOtherVolumes(db, extHex, "/Volumes/T7 Shield", 0);
+    const otherIds = new Set(other.rows.map((r) => r.entryId));
+    assert.ok(otherIds.has(42));
+    assert.ok(otherIds.has(43));
+    assert.ok(!otherIds.has(41), "T7 same-drive legacy must not appear in other-volumes query");
+
+    const remapped: ReturnType<typeof seratoDbRowToPlayEvent>[] = [];
+    const seen = new Set<number>();
+    for (const row of other.rows) {
+      const path = keepCrossVolumeLegacyRemap(row.portableId, {
+        driveRoot: "/Volumes/T7 Shield",
+        isInternal: false,
+        knownRelativePaths: known,
+      });
+      if (!path) continue;
+      if (seen.has(row.entryId)) continue;
+      seen.add(row.entryId);
+      remapped.push(
+        seratoDbRowToPlayEvent(row, {
+          isInternal: false,
+          legacy: true,
+          relativePathOverride: path,
+        }),
+      );
+    }
+    const kept = remapped.filter(Boolean);
+    assert.equal(kept.length, 1);
+    assert.equal(kept[0]!.relativePath, "_Mac Library/RemapHit.wav");
+    assert.equal(kept[0]!.dedupeKey, `serato-db:legacy:${extHex}:42`);
+
+    // Same-drive legacy + remap share entry-id guard: 41 stays on same-drive key space only
+    const same = queryLegacyNullLocationForDriveRoot(db, extHex, "/Volumes/T7 Shield", 0);
+    const sameEvents = same.rows
+      .map((r) => {
+        const rem = stripAbsoluteDriveRootPrefix(r.portableId, "/Volumes/T7 Shield");
+        if (!rem) return null;
+        return seratoDbRowToPlayEvent(
+          { ...r, portableId: rem },
+          { isInternal: false, legacy: true },
+        );
+      })
+      .filter(Boolean);
+    const allKeys = new Set([
+      ...sameEvents.map((e) => e!.dedupeKey),
+      ...kept.map((e) => e!.dedupeKey),
+    ]);
+    assert.equal(allKeys.size, sameEvents.length + kept.length);
+
+    // Remap HWM: after 42, RemapMiss (43) still queried but no-match skipped
+    const afterRemap = queryLegacyNullLocationOtherVolumes(db, extHex, "/Volumes/T7 Shield", 42);
+    assert.ok(afterRemap.rows.every((r) => r.entryId > 42));
+    assert.ok(afterRemap.maxEntryId >= 43);
     db.close();
   });
 });
