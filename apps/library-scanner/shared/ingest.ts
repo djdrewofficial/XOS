@@ -6,15 +6,18 @@ export type LibraryScope = (typeof LIBRARY_SCOPES)[number];
 
 export const AUDIO_CODECS = z.string().max(40).optional().nullable();
 
+/** Validate + NFC-normalize so NFD disk paths and NFC Serato paths upsert as one. */
 const relativePathField = z
   .string()
   .min(1)
   .max(1200)
-  .superRefine((val, ctx) => {
+  .transform((val, ctx) => {
     const result = validateDriveRelativePath(val);
     if (!result.ok) {
       ctx.addIssue({ code: "custom", message: result.reason });
+      return z.NEVER;
     }
+    return result.path;
   });
 
 export const songUpdateActionSchema = z.object({

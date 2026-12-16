@@ -62,12 +62,14 @@ function fmtLastPlayed(iso: string | null | undefined) {
 
 export default function PrepBoard({
   eventId,
+  eventName,
   devices,
   selectedDeviceId,
   prepRunId,
   sections,
 }: {
   eventId: string;
+  eventName: string;
   devices: { id: string; label: string }[];
   selectedDeviceId: string | null;
   prepRunId: string | null;
@@ -80,6 +82,8 @@ export default function PrepBoard({
   );
   const [message, setMessage] = useState<string | null>(null);
   const [exportJson, setExportJson] = useState<string | null>(null);
+  const [crateName, setCrateName] = useState(eventName.trim() || "XOS Prep");
+  const [copiedRunId, setCopiedRunId] = useState(false);
 
   const totalMissing = useMemo(
     () => sections.reduce((n, s) => n + s.missingCount, 0),
@@ -174,20 +178,54 @@ export default function PrepBoard({
               Refresh
             </button>
           )}
+          {prepRunId && (
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-500">
+              <span className="whitespace-nowrap">Prep run</span>
+              <code className="max-w-[14rem] truncate rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[11px] text-zinc-700 dark:bg-white/10 dark:text-zinc-200 sm:max-w-none">
+                {prepRunId}
+              </code>
+              <button
+                type="button"
+                className="btn-ghost px-2 py-1 text-xs"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(prepRunId);
+                    setCopiedRunId(true);
+                    setTimeout(() => setCopiedRunId(false), 1500);
+                  } catch {
+                    setMessage("Could not copy prep run ID.");
+                  }
+                }}
+              >
+                {copiedRunId ? "Copied" : "Copy"}
+              </button>
+            </div>
+          )}
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="text-xs text-zinc-500">
+            Crate name
+            <input
+              className="input ml-2 w-44 sm:w-56"
+              value={crateName}
+              onChange={(e) => setCrateName(e.target.value)}
+              placeholder={eventName || "XOS Prep"}
+              maxLength={120}
+            />
+          </label>
           <button
             type="button"
             className="btn-primary px-4 py-2 text-sm"
             disabled={pending || !prepRunId}
             onClick={() => {
               if (!prepRunId) return;
+              const name = crateName.trim() || eventName.trim() || "XOS Prep";
               start(async () => {
                 const payload = await prepareExportPayload(
                   eventId,
                   prepRunId,
                   "serato_crate",
-                  `XOS Prep`,
+                  name,
                 );
                 setExportJson(JSON.stringify(payload, null, 2));
                 setMessage(
@@ -204,8 +242,9 @@ export default function PrepBoard({
             disabled={pending || !prepRunId}
             onClick={() => {
               if (!prepRunId) return;
+              const name = crateName.trim() || eventName.trim() || "XOS Prep";
               start(async () => {
-                const payload = await prepareExportPayload(eventId, prepRunId, "m3u8", `XOS Prep`);
+                const payload = await prepareExportPayload(eventId, prepRunId, "m3u8", name);
                 setExportJson(JSON.stringify(payload, null, 2));
                 setMessage(`m3u8 export ready (${payload.selections.length} tracks).`);
               });

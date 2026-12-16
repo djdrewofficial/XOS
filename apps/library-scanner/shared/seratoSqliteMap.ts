@@ -3,7 +3,12 @@
  * No DB driver here — safe for unit tests and the Next.js shared contract.
  */
 
-import { validateDriveRelativePath } from "./paths";
+import {
+  escapeLikePattern,
+  normalizePathUnicode,
+  normalizeRelativePath,
+  validateDriveRelativePath,
+} from "./paths";
 
 /** Must stay in sync with shared/history.ts MIN_PLAY_DURATION_SEC. */
 const MIN_PLAY_DURATION_SEC = 30;
@@ -31,13 +36,14 @@ export function parseLocationUuidHex(raw: string): string | null {
  *
  * Internal (location root `/`): `Users/<name>/Music/…` → `Music/…` (home-relative).
  * External volume: `_Mac Library/…` stays volume-relative as-is.
+ * Paths are NFC-normalized so disk (often NFD) and Serato (often NFC) match.
  */
 export function portableIdToDriveRelative(
   portableId: string,
   opts: { isInternal: boolean },
 ): string | null {
   if (typeof portableId !== "string" || !portableId.trim()) return null;
-  let path = portableId.replace(/\\/g, "/").replace(/^\/+/, "").trim();
+  let path = normalizePathUnicode(portableId.replace(/\\/g, "/").replace(/^\/+/, "").trim());
   if (!path) return null;
 
   if (opts.isInternal) {
@@ -55,6 +61,104 @@ export function portableIdToDriveRelative(
 export function seratoDbDedupeKey(locationUuidHex: string, entryId: number): string {
   const hex = parseLocationUuidHex(locationUuidHex) ?? locationUuidHex.toLowerCase();
   return `serato-db:${hex}:${entryId}`;
+}
+
+/**
+ * Dedupe key for Serato 5.1 rows that predate the location row (location_id NULL)
+ * and for cross-label volume remaps onto this drive. Uses this drive's uuid so
+ * the same history_entry id is not claimed by two drives in one scan.
+ */
+export function seratoDbLegacyDedupeKey(locationUuidHex: string, entryId: number): string {
+  const hex = parseLocationUuidHex(locationUuidHex) ?? locationUuidHex.toLowerCase();
+  return `serato-db:legacy:${hex}:${entryId}`;
+}
+
+/** Snapshot HWM key for same-drive NULL-location absolute portable_id history. */
+export function seratoDbLegacyHwmKey(locationUuidHex: string): string {
+  const hex = parseLocationUuidHex(locationUuidHex) ?? locationUuidHex.toLowerCase();
+  return `${hex}:legacy`;
+}
+
+/**
+ * Snapshot HWM for cross-label `/Volumes/<other>/` NULL-location remaps.
+ * Separate from {@link seratoDbLegacyHwmKey} so same-drive legacy sync cannot
+ * skip older foreign-label rows before files exist on this drive to match.
+ */
+export function seratoDbLegacyRemapHwmKey(locationUuidHex: string): string {
+  const hex = parseLocationUuidHex(locationUuidHex) ?? locationUuidHex.toLowerCase();
+  return `${hex}:legacy-remap`;
+}
+
+/** Canonical mount/home prefix used for absolute portable_id matching (no trailing slash). */
+export function absoluteSeratoDriveRoot(driveRoot: string): string {
+  return normalizePathUnicode(driveRoot.replace(/\\/g, "/").replace(/\/+$/, ""));
+}
+
+/**
+ * LIKE patterns (with trailing `/%`) for this drive's absolute root.
+ * Includes NFC and NFD forms so SQLite binary LIKE still hits either encoding.
+ */
+export function absoluteDriveRootLikePatterns(driveRoot: string): string[] {
+  const root = driveRoot.replace(/\\/g, "/").replace(/\/+$/, "");
+  const forms = new Set([root.normalize("NFC"), root.normalize("NFD")]);
+  return [...forms].map((r) => `${escapeLikePattern(r)}/%`);
+}
+
+/** Strip `/Volumes/<Label>` or `/Users/<user>` prefix; return drive-relative remainder or null. */
+export function stripAbsoluteDriveRootPrefix(
+  portableId: string,
+  driveRoot: string,
+): string | null {
+  const id = normalizePathUnicode(portableId.replace(/\\/g, "/"));
+  const root = absoluteSeratoDriveRoot(driveRoot);
+  // Also try NFD root against NFC id after normalizing id — compare both forms of root.
+  for (const form of new Set([root, driveRoot.replace(/\\/g, "/").replace(/\/+$/, "").normalize("NFD")])) {
+    const r = normalizePathUnicode(form);
+    if (id.startsWith(r + "/")) {
+      const rest = id.slice(r.length + 1);
+      return rest ? normalizeRelativePath(rest) : null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Strip `/Volumes/<anyLabel>/` from a NULL-location portable_id for cross-label remap.
+ * Returns null for this drive's own root, for `/Users/…`, or when no remainder remains.
+ */
+export function stripForeignVolumesPrefix(
+  portableId: string,
+  thisDriveRoot: string,
+): string | null {
+  const id = normalizePathUnicode(portableId.replace(/\\/g, "/"));
+  if (!/^\/Volumes\//i.test(id)) return null;
+  if (/^\/Users\//i.test(id)) return null;
+  const thisRoot = absoluteSeratoDriveRoot(thisDriveRoot);
+  if (id === thisRoot || id.startsWith(thisRoot + "/")) return null;
+  const m = /^\/Volumes\/[^/]+\/(.+)$/i.exec(id);
+  if (!m?.[1]) return null;
+  return normalizeRelativePath(m[1]);
+}
+
+/**
+ * Keep a cross-label remap candidate only when its drive-relative path exists
+ * on the drive being scanned (NFC set). Internal → external remaps are rejected
+ * by {@link stripForeignVolumesPrefix}.
+ */
+export function keepCrossVolumeLegacyRemap(
+  portableId: string,
+  opts: {
+    driveRoot: string;
+    isInternal: boolean;
+    knownRelativePaths: ReadonlySet<string>;
+  },
+): string | null {
+  if (opts.isInternal) return null;
+  const relative = stripForeignVolumesPrefix(portableId, opts.driveRoot);
+  if (!relative) return null;
+  const nfc = normalizeRelativePath(relative);
+  if (!opts.knownRelativePaths.has(nfc)) return null;
+  return nfc;
 }
 
 /** Spans longer than this (or >3× track length) treat end_time as corrupt. */
@@ -95,7 +199,8 @@ export function isLongSeratoPlay(durationSec: number | null | undefined): boolea
 
 export type SeratoDbHistoryRow = {
   entryId: number;
-  locationId: number;
+  /** Null for Serato 5.1 rows written before the location row existed. */
+  locationId: number | null;
   locationUuidHex: string;
   portableId: string;
   title: string | null;
@@ -124,7 +229,13 @@ export type SeratoDbPlayEvent = {
 /** Convert a DB history row into a drive-relative play event, or null if unusable. */
 export function seratoDbRowToPlayEvent(
   row: SeratoDbHistoryRow,
-  opts: { isInternal: boolean },
+  opts: {
+    isInternal: boolean;
+    /** NULL-location / cross-label remap rows use the legacy dedupe key space. */
+    legacy?: boolean;
+    /** When set, skip portable_id mapping and use this NFC drive-relative path. */
+    relativePathOverride?: string;
+  },
 ): SeratoDbPlayEvent | null {
   if (!row.played) return null;
   const durationSec = historyEntryDurationSec({
@@ -133,13 +244,20 @@ export function seratoDbRowToPlayEvent(
     lengthSec: row.lengthSec,
   });
   if (!isLongSeratoPlay(durationSec)) return null;
-  const relativePath = portableIdToDriveRelative(row.portableId, opts);
+  const relativePath =
+    opts.relativePathOverride != null
+      ? normalizeRelativePath(opts.relativePathOverride)
+      : portableIdToDriveRelative(row.portableId, opts);
   if (!relativePath) return null;
+  const validated = validateDriveRelativePath(relativePath);
+  if (!validated.ok) return null;
   return {
-    relativePath,
+    relativePath: validated.path,
     playedAt: new Date(row.startTime * 1000).toISOString(),
     durationSec: durationSec!,
-    dedupeKey: seratoDbDedupeKey(row.locationUuidHex, row.entryId),
+    dedupeKey: opts.legacy
+      ? seratoDbLegacyDedupeKey(row.locationUuidHex, row.entryId)
+      : seratoDbDedupeKey(row.locationUuidHex, row.entryId),
     entryId: row.entryId,
     locationUuidHex: row.locationUuidHex,
     title: row.title,

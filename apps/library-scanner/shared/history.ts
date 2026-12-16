@@ -41,6 +41,7 @@ export type HistoryAdapter = {
     isInternal: boolean;
     homeDir?: string;
     seratoDbHwmByLocation?: Record<string, number>;
+    knownRelativePaths?: ReadonlySet<string>;
   }): Promise<PlayHistoryEvent[]>;
 };
 
@@ -223,9 +224,15 @@ export {
 export {
   portableIdToDriveRelative,
   seratoDbDedupeKey,
+  seratoDbLegacyDedupeKey,
+  seratoDbLegacyHwmKey,
+  seratoDbLegacyRemapHwmKey,
   historyEntryDurationSec,
   seratoDbRowToPlayEvent,
   mergeSeratoDbHwm,
   chunkPlays,
   locationUuidToHex,
+  stripAbsoluteDriveRootPrefix,
+  stripForeignVolumesPrefix,
+  keepCrossVolumeLegacyRemap,
 } from "./seratoSqliteMap";

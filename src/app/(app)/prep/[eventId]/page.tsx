@@ -222,6 +222,7 @@ export default async function PrepModePage({
       ) : (
         <PrepBoard
           eventId={eventId}
+          eventName={(event.name as string) || "Event"}
           devices={(devices ?? []).map((d) => ({
             id: d.id as string,
             label: d.label as string,

@@ -47,6 +47,25 @@ describe("library ingest schema", () => {
     assert.equal(parsed.ok, false);
   });
 
+  it("NFC-normalizes relative paths in the parsed ingest body", () => {
+    const parsed = parseIngestRequest({
+      idempotencyKey: "batch-nfc-0001",
+      actions: [
+        {
+          type: "songUpdate",
+          driveVolumeIdentity: "volume-uuid-12345678",
+          driveLabel: "Music SSD",
+          relativePath: "Pop/Cafe\u0301/track.mp3",
+          title: "Track",
+        },
+      ],
+    });
+    assert.equal(parsed.ok, true);
+    if (parsed.ok) {
+      assert.equal(parsed.data.actions[0]!.relativePath, "Pop/Caf\u00e9/track.mp3");
+    }
+  });
+
   it("rejects batches over 1000 actions", () => {
     const actions = Array.from({ length: 1001 }, (_, i) => ({
       type: "songRemoval" as const,

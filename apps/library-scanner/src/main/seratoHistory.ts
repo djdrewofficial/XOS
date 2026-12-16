@@ -227,6 +227,8 @@ export async function readSeratoHistory(opts: {
   isInternal: boolean;
   homeDir?: string;
   seratoDbHwmByLocation?: Record<string, number>;
+  /** NFC drive-relative paths on this drive — enables cross-label volume remap. */
+  knownRelativePaths?: ReadonlySet<string>;
 }): Promise<SeratoHistoryReadResult> {
   const home = opts.homeDir ?? homedir();
   try {
@@ -235,6 +237,7 @@ export async function readSeratoHistory(opts: {
       isInternal: opts.isInternal,
       homeDir: home,
       hwmByLocation: opts.seratoDbHwmByLocation,
+      knownRelativePaths: opts.knownRelativePaths,
     });
     for (const w of sqlite.warnings) console.warn(`[serato-history] ${w}`);
     if (sqlite.available) {
@@ -277,6 +280,7 @@ export async function readSeratoPlays(opts: {
   isInternal: boolean;
   homeDir?: string;
   seratoDbHwmByLocation?: Record<string, number>;
+  knownRelativePaths?: ReadonlySet<string>;
 }): Promise<PlayHistoryEvent[]> {
   const result = await readSeratoHistory(opts);
   return result.events;

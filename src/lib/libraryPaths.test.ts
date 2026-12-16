@@ -39,4 +39,11 @@ describe("library path validation", () => {
   it("normalizes separators", () => {
     assert.equal(normalizeRelativePath("Music\\\\Pop//a.mp3"), "Music/Pop/a.mp3");
   });
+
+  it("NFC-normalizes paths before accept", () => {
+    const nfd = "Music/Cafe\u0301/a.mp3";
+    const ok = validateDriveRelativePath(nfd);
+    assert.equal(ok.ok, true);
+    if (ok.ok) assert.equal(ok.path, "Music/Caf\u00e9/a.mp3");
+  });
 });
