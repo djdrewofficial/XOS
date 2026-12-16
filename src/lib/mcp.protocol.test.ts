@@ -311,12 +311,92 @@ describe("mcp protocol", () => {
     const { store: limited, addToken: addLimited } = memoryStore();
     const again = issued(["read.events"], { id: "limited" });
     addLimited(again.row);
-    const limits = { perToken: 2, perExecute: 10, windowMs: 60_000 };
+    const limits = { perTokenRead: 2, perToken: 10, perExecute: 10, windowMs: 60_000 };
     const ping = { jsonrpc: "2.0", id: 1, method: "ping" };
     assert.equal((await handleMcp(limited, [], { body: ping, authorization: `Bearer ${again.raw}`, limits })).status, 200);
     assert.equal((await handleMcp(limited, [], { body: ping, authorization: `Bearer ${again.raw}`, limits })).status, 200);
     const blocked = await handleMcp(limited, [], { body: ping, authorization: `Bearer ${again.raw}`, limits });
     assert.equal(blocked.status, 429);
+  });
+
+  it("gives read tools a looser rate limit than writes and annotates readOnlyHint", async () => {
+    const { store, addToken } = memoryStore();
+    const { raw, row } = issued(["read.events", "write.events"], { id: "rw-token" });
+    addToken(row);
+    let reads = 0;
+    let writes = 0;
+    const list: LiveTool = {
+      name: "events_list",
+      description: "List events for agents",
+      scopes: ["read.events"],
+      confirm: false,
+      inputSchema: { type: "object", additionalProperties: false, properties: {} },
+      async execute() {
+        reads += 1;
+        return { events: [] };
+      },
+    };
+    const note: LiveTool = {
+      name: "events_add_note",
+      description: "Add a note to an event",
+      scopes: ["write.events"],
+      confirm: false,
+      writes: true,
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: { event_id: { type: "string" }, body: { type: "string" } },
+      },
+      async execute() {
+        writes += 1;
+        return { ok: true };
+      },
+    };
+    const limits = { perTokenRead: 5, perToken: 2, perExecute: 10, windowMs: 60_000 };
+    for (let i = 0; i < 5; i += 1) {
+      const res = await handleMcp(store, [list, note], {
+        body: callTool("events_list", {}, 10 + i),
+        authorization: `Bearer ${raw}`,
+        limits,
+      });
+      assert.equal(res.status, 200);
+    }
+    assert.equal(reads, 5);
+    const sixthRead = await handleMcp(store, [list, note], {
+      body: callTool("events_list", {}, 99),
+      authorization: `Bearer ${raw}`,
+      limits,
+    });
+    assert.equal(sixthRead.status, 429);
+
+    const firstWrite = await handleMcp(store, [list, note], {
+      body: callTool("events_add_note", { event_id: "e", body: "a", idempotency_key: "write-key-01" }, 20),
+      authorization: `Bearer ${raw}`,
+      limits,
+    });
+    const secondWrite = await handleMcp(store, [list, note], {
+      body: callTool("events_add_note", { event_id: "e", body: "b", idempotency_key: "write-key-02" }, 21),
+      authorization: `Bearer ${raw}`,
+      limits,
+    });
+    const thirdWrite = await handleMcp(store, [list, note], {
+      body: callTool("events_add_note", { event_id: "e", body: "c", idempotency_key: "write-key-03" }, 22),
+      authorization: `Bearer ${raw}`,
+      limits,
+    });
+    assert.equal(firstWrite.status, 200);
+    assert.equal(secondWrite.status, 200);
+    assert.equal(thirdWrite.status, 429);
+    assert.equal(writes, 2);
+
+    const listed = await handleMcp(store, [list, note], {
+      body: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+      authorization: `Bearer ${raw}`,
+      limits: { perTokenRead: 100, perToken: 100, perExecute: 100 },
+    });
+    const tools = (listed.body as { result: { tools: Array<{ name: string; annotations?: { readOnlyHint?: boolean } }> } }).result.tools;
+    assert.equal(tools.find((tool) => tool.name === "events_list")?.annotations?.readOnlyHint, true);
+    assert.equal(tools.find((tool) => tool.name === "events_add_note")?.annotations?.readOnlyHint, false);
   });
 
   it("does not run a write twice when two calls share an idempotency key", async () => {

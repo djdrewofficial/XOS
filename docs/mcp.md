@@ -25,7 +25,7 @@ The server is stateless streamable HTTP. Each POST is one JSON-RPC message and t
 5. `xos_confirm` only reports that status. Calling it is not approval and does not run the action. A signed-in master admin opens Settings → Agent Access and approves that receipt. If a template or helper changed after the preview, approval stops and nothing runs. A chat host must still show its own draft card. The confirmation id is not that card.
 6. Every call is audited: token name, tool, redacted arguments, status, timing, confirmation id. Direct helper runs also record helper id, event id, recipients (from the preview), and the result.
 7. A write can send `Idempotency-Key` (header or `idempotency_key` argument). The same key and the same arguments return the first result and do not run again. A different call with the same key is rejected.
-8. A token is limited to 120 requests a minute and 20 actual writes a minute. Failed logins are limited per IP.
+8. Rate limits (editable under Settings → Agent Access after migration `00272`): **600 read calls** per token per minute (list/search/summary, tools/list, ping), **120 write calls** per token per minute, and **20 actual write executions** (and confirm previews) per minute. Failed logins are limited per IP. Read tools are annotated `readOnlyHint: true`.
 
 `xos_whoami` lists the token's scopes and the tools those scopes allow.
 
@@ -69,7 +69,9 @@ Built in, any valid token:
 | Tool | Scopes | Confirm |
 | --- | --- | --- |
 | search | any token; results follow read scopes | |
-| events_list | read.events | |
+| events_list | read.events | Date range, multi-status, type/venue/client filters, offset/cursor paging (limit ≤ 500), named fields on each row; optional `include_balance` with `money` |
+| events_search | read.events | Same filters as `events_list` (preferred name for agent search) |
+| events_summary | read.events | Counts for a filter set grouped by status / event type / month / venue |
 | events_get | read.events | |
 | events_get_join_links | read.events | |
 | events_form_options | read.events | |

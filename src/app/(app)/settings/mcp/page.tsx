@@ -1,7 +1,11 @@
 import { redirect } from "next/navigation";
 import { getMe } from "@/lib/auth";
+import { Section, Row, Note } from "@/components/SettingsForm";
+import SaveButton from "@/components/SaveButton";
+import { MCP_LIMIT_BOUNDS, limitsFromSettings } from "@/lib/mcp/limits";
 import { formatMcpScopeLabels } from "@/lib/mcp/scopes";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { saveMcpRateLimits } from "./actions";
 import {
   ApprovalCard,
   EditScopesForm,
@@ -130,6 +134,20 @@ export default async function McpSettingsPage() {
       }
       return ["ok", "begun", "completed", "confirmation_required", "error", "failed"].includes(row.status);
     }).slice(0, 25);
+  }
+
+  let rateLimitsReady = false;
+  let rateLimits = limitsFromSettings(null);
+  if (!setupNeeded) {
+    const { data, error } = await createAdminClient()
+      .from("company_settings")
+      .select("mcp_read_per_minute, mcp_write_per_minute, mcp_execute_per_minute, mcp_authfail_per_ip")
+      .eq("id", true)
+      .maybeSingle();
+    if (!error && data) {
+      rateLimitsReady = true;
+      rateLimits = limitsFromSettings(data);
+    }
   }
 
   return (
@@ -316,6 +334,66 @@ export default async function McpSettingsPage() {
               </table>
             </div>
           ) : null}
+
+          {rateLimitsReady ? (
+            <form action={saveMcpRateLimits} className="space-y-3">
+              <Section title="Agent rate limits">
+                <Note>
+                  Reads (list/search/summary) use a higher ceiling than writes. Changes are logged in Recent agent activity as settings.mcp_rate_limits.
+                </Note>
+                <Row label="Reads / minute" hint={`Per token. Default ${MCP_LIMIT_BOUNDS.read.default}. Range ${MCP_LIMIT_BOUNDS.read.min}–${MCP_LIMIT_BOUNDS.read.max}.`}>
+                  <input
+                    name="mcp_read_per_minute"
+                    type="number"
+                    min={MCP_LIMIT_BOUNDS.read.min}
+                    max={MCP_LIMIT_BOUNDS.read.max}
+                    defaultValue={rateLimits.perTokenRead}
+                    className="input w-32"
+                    required
+                  />
+                </Row>
+                <Row label="Write calls / minute" hint={`Per token for mutating tools. Default ${MCP_LIMIT_BOUNDS.write.default}. Range ${MCP_LIMIT_BOUNDS.write.min}–${MCP_LIMIT_BOUNDS.write.max}.`}>
+                  <input
+                    name="mcp_write_per_minute"
+                    type="number"
+                    min={MCP_LIMIT_BOUNDS.write.min}
+                    max={MCP_LIMIT_BOUNDS.write.max}
+                    defaultValue={rateLimits.perToken}
+                    className="input w-32"
+                    required
+                  />
+                </Row>
+                <Row label="Write executions / minute" hint={`Actual executes and confirm previews. Default ${MCP_LIMIT_BOUNDS.execute.default}. Range ${MCP_LIMIT_BOUNDS.execute.min}–${MCP_LIMIT_BOUNDS.execute.max}.`}>
+                  <input
+                    name="mcp_execute_per_minute"
+                    type="number"
+                    min={MCP_LIMIT_BOUNDS.execute.min}
+                    max={MCP_LIMIT_BOUNDS.execute.max}
+                    defaultValue={rateLimits.perExecute}
+                    className="input w-32"
+                    required
+                  />
+                </Row>
+                <Row label="Auth failures / IP / minute" hint={`Default ${MCP_LIMIT_BOUNDS.authfail.default}. Range ${MCP_LIMIT_BOUNDS.authfail.min}–${MCP_LIMIT_BOUNDS.authfail.max}.`}>
+                  <input
+                    name="mcp_authfail_per_ip"
+                    type="number"
+                    min={MCP_LIMIT_BOUNDS.authfail.min}
+                    max={MCP_LIMIT_BOUNDS.authfail.max}
+                    defaultValue={rateLimits.authFailsPerIp}
+                    className="input w-32"
+                    required
+                  />
+                </Row>
+              </Section>
+              <SaveButton>Save rate limits</SaveButton>
+            </form>
+          ) : (
+            <div className="card p-4 text-sm text-zinc-600">
+              Agent rate limits need migration <code>00272_mcp_rate_limit_settings.sql</code> before they appear here. This page does not apply it. Until then the connector uses built-in defaults (600 reads / 120 writes / 20 executions per minute).
+            </div>
+          )}
+
           <MintForm />
           <RotateForm tokens={activeService.map((token) => ({ id: token.id, name: token.name, token_prefix: token.token_prefix }))} />
         </>
@@ -344,6 +422,7 @@ function activityNote(row: AuditRow) {
     ? (row.args_redacted as Record<string, unknown>)
     : null;
   const bits: string[] = [];
+  if (row.tool_name === "settings.mcp_rate_limits") bits.push("Rate limits updated");
   if (args?.auto_approve === true) bits.push("Trusted agent (auto-ran)");
   if (args?.helpers_skip_xos_approval === true) bits.push("Helpers skip");
   if (row.confirmation_id) bits.push(`Receipt ${row.confirmation_id.slice(0, 8)}…`);
