@@ -12,11 +12,11 @@ export const dynamic = "force-static";
    services and this site). The mobile app has its own policy at /app-privacy. */
 export default function PrivacyPage() {
   return (
-    <main className="mx-auto max-w-3xl px-5 py-12 text-neutral-800 dark:text-neutral-200">
+    <main className="public-page mx-auto max-w-3xl px-5 py-12 text-neutral-800 dark:text-neutral-200">
       <h1 className="text-3xl font-extrabold tracking-tight text-neutral-900 dark:text-white">
         Privacy Policy
       </h1>
-      <p className="mt-2 text-sm text-neutral-500 dark:text-neutral-400">Last updated: August 7, 2026</p>
+      <p className="mt-2 text-sm text-neutral-600 dark:text-neutral-400">Last updated: August 7, 2026</p>
 
       <p className="mt-6 leading-relaxed">
         This policy explains how Xpress Entertainment Corp (&ldquo;Xpress,&rdquo; &ldquo;we,&rdquo;

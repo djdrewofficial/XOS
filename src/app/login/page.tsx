@@ -108,7 +108,11 @@ export default function LoginPage() {
           <ChoiceButton label="Email" onClick={() => { setError(null); setStep("email"); }} />
           <ChoiceButton label="Google" icon={faGoogle} disabled={loading} onClick={() => void startSso("google")} />
           <ChoiceButton label="Apple" icon={faApple} disabled={loading} onClick={() => void startSso("apple")} />
-          {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
+          {error && (
+            <p role="alert" aria-live="polite" className="text-sm text-red-600 dark:text-red-400">
+              {error}
+            </p>
+          )}
           <p className="text-center text-xs text-zinc-500">Staff sign-in. A passkey finishes on its own. Google and Apple ask for your passkey or code unless this device is remembered.</p>
         </div>
       ) : (
@@ -136,7 +140,11 @@ export default function LoginPage() {
             onChange={(e) => setPassword(e.target.value)}
             className="input mb-5 w-full"
           />
-          {error && <p className="mb-3 text-sm text-red-600 dark:text-red-400">{error}</p>}
+          {error && (
+            <p role="alert" aria-live="polite" className="mb-3 text-sm text-red-600 dark:text-red-400">
+              {error}
+            </p>
+          )}
           <button type="submit" disabled={loading} className="btn-primary w-full disabled:opacity-50">
             {loading ? "Signing in…" : "Log On"}
           </button>

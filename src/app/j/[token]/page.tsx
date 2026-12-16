@@ -24,7 +24,7 @@ export const metadata: Metadata = {
 function Shell({ children }: { children: React.ReactNode }) {
   return (
     <main
-      className={sans.className}
+      className={`public-page ${sans.className}`}
       style={{
         minHeight: "100vh",
         background: "linear-gradient(165deg, #2a1a52 0%, #4b328e 42%, #6a4db8 100%)",
@@ -59,6 +59,10 @@ function Shell({ children }: { children: React.ReactNode }) {
           <style>{`
             a.join-primary:hover { background: #fe3a3b !important; border-color: #fe3a3b !important; }
             a.join-outline:hover, button.join-outline:hover { border-color: #fe3a3b !important; color: #fe3a3b !important; }
+            a:focus-visible, button:focus-visible, input:focus-visible {
+              outline: 2px solid #4b328e;
+              outline-offset: 2px;
+            }
           `}</style>
           {children}
         </div>

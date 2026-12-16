@@ -98,7 +98,11 @@ function ZellePanel({
         <div className="mt-2 rounded-md bg-amber-50 px-2.5 py-1.5 text-xs text-amber-800 dark:bg-amber-500/10 dark:text-amber-300">{zelleMemo}</div>
       </div>
       {error && (
-        <div className="rounded-lg bg-red-50 px-3 py-2 text-center text-sm text-red-700 dark:bg-red-500/10 dark:text-red-300">
+        <div
+          role="alert"
+          aria-live="polite"
+          className="rounded-lg bg-red-50 px-3 py-2 text-center text-sm text-red-700 dark:bg-red-500/10 dark:text-red-300"
+        >
           {error}
         </div>
       )}

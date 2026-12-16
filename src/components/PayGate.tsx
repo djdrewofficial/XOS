@@ -69,7 +69,11 @@ export default function PayGate({ token }: { token: string }) {
       </div>
 
       {error && (
-        <div className="rounded-lg bg-red-50 px-3 py-2 text-center text-sm text-red-700 dark:bg-red-500/10 dark:text-red-300">
+        <div
+          role="alert"
+          aria-live="polite"
+          className="rounded-lg bg-red-50 px-3 py-2 text-center text-sm text-red-700 dark:bg-red-500/10 dark:text-red-300"
+        >
           {error}
         </div>
       )}
@@ -82,14 +86,18 @@ export default function PayGate({ token }: { token: string }) {
           }}
           className="space-y-3"
         >
+          <label htmlFor="pay-verify-phone" className="sr-only">
+            Mobile number on file
+          </label>
           <input
+            id="pay-verify-phone"
             type="tel"
             autoComplete="tel"
             inputMode="tel"
             value={phone}
             onChange={(e) => setPhone(e.target.value)}
             placeholder="(555) 123-4567"
-            className="w-full rounded-xl border border-zinc-300 bg-white px-4 py-3 text-center text-lg tracking-wide text-zinc-900 outline-none focus:border-brand dark:border-white/15 dark:bg-zinc-900 dark:text-white"
+            className="w-full rounded-xl border border-zinc-300 bg-white px-4 py-3 text-center text-lg tracking-wide text-zinc-900 outline-none focus:border-brand focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand dark:border-white/15 dark:bg-zinc-900 dark:text-white"
           />
           <button
             type="submit"
@@ -107,7 +115,11 @@ export default function PayGate({ token }: { token: string }) {
           }}
           className="space-y-3"
         >
+          <label htmlFor="pay-verify-code" className="sr-only">
+            Verification code
+          </label>
           <input
+            id="pay-verify-code"
             type="text"
             autoComplete="one-time-code"
             inputMode="numeric"
@@ -115,7 +127,7 @@ export default function PayGate({ token }: { token: string }) {
             value={code}
             onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
             placeholder="••••••"
-            className="w-full rounded-xl border border-zinc-300 bg-white px-4 py-3 text-center text-2xl font-bold tracking-[0.4em] text-zinc-900 outline-none focus:border-brand dark:border-white/15 dark:bg-zinc-900 dark:text-white"
+            className="w-full rounded-xl border border-zinc-300 bg-white px-4 py-3 text-center text-2xl font-bold tracking-[0.4em] text-zinc-900 outline-none focus:border-brand focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand dark:border-white/15 dark:bg-zinc-900 dark:text-white"
           />
           <button
             type="submit"

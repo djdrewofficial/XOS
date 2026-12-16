@@ -28,8 +28,11 @@ export default function ForgotPasswordPage() {
         <p className="mb-5 text-center text-xs leading-relaxed text-zinc-500">
           Enter the email on your account. If we have a match, we&apos;ll send a link to choose a new password.
         </p>
-        <label className="label-xs">Email</label>
+        <label className="label-xs" htmlFor="reset-email">
+          Email
+        </label>
         <input
+          id="reset-email"
           type="email"
           required
           autoComplete="email"
@@ -39,7 +42,11 @@ export default function ForgotPasswordPage() {
           className="input mb-5 w-full disabled:opacity-60"
         />
         {sent ? (
-          <p className="mb-2 rounded-lg bg-emerald-500/10 px-3 py-2 text-sm text-emerald-700 dark:text-emerald-300">
+          <p
+            role="status"
+            aria-live="polite"
+            className="mb-2 rounded-lg bg-emerald-500/10 px-3 py-2 text-sm text-emerald-700 dark:text-emerald-300"
+          >
             {SENT}
           </p>
         ) : (

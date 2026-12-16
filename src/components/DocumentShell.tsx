@@ -40,7 +40,7 @@ export default function DocumentShell({
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src="/logo-dark.png" alt={companyName} />
           <div className="xdoc-kind">{docType}</div>
-          <div className="xdoc-title">{title}</div>
+          <h1 className="xdoc-title">{title}</h1>
           <div className="xdoc-sub">
             {[clientName, eventDateLabel].filter(Boolean).join(" · ")}
           </div>

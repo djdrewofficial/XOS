@@ -42,7 +42,7 @@ export default async function MobileResetPage({ searchParams }: { searchParams: 
 
   return (
     <main
-      className={sans.className}
+      className={`public-page ${sans.className}`}
       style={{
         minHeight: "100vh",
         background: "#f6f2ff",
@@ -50,6 +50,12 @@ export default async function MobileResetPage({ searchParams }: { searchParams: 
         padding: "32px 16px",
       }}
     >
+      <style>{`
+        a:focus-visible, button:focus-visible {
+          outline: 2px solid #4b328e;
+          outline-offset: 2px;
+        }
+      `}</style>
       <section
         style={{
           maxWidth: 560,

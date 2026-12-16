@@ -321,11 +321,17 @@ export default function SetPasswordPage() {
 
   return (
     <AuthShell subtitle="XOS · Set Your Password">
-      {status === "loading" && <p className="text-sm text-zinc-500">Verifying your link…</p>}
+      {status === "loading" && (
+        <p role="status" aria-live="polite" className="text-sm text-zinc-500">
+          Verifying your link…
+        </p>
+      )}
 
       {status === "invalid" && (
         <div className="text-sm text-zinc-600 dark:text-zinc-400">
-          <p className="mb-4">This link is invalid or has expired. Request a new reset email and try again.</p>
+          <h1 className="mb-4 text-sm font-normal text-zinc-600 dark:text-zinc-400">
+            This link is invalid or has expired. Request a new reset email and try again.
+          </h1>
           <Link href="/auth/forgot-password" className="btn-primary mb-3 w-full">
             Request a new email
           </Link>
@@ -337,8 +343,11 @@ export default function SetPasswordPage() {
 
       {status === "ready" && !done && (
         <form onSubmit={handleSubmit}>
-          <label className="label-xs">New password</label>
+          <label className="label-xs" htmlFor="set-password-new">
+            New password
+          </label>
           <input
+            id="set-password-new"
             type="password"
             required
             value={pw}
@@ -347,8 +356,11 @@ export default function SetPasswordPage() {
             autoComplete="new-password"
           />
           <PasswordChecklist password={pw} />
-          <label className="label-xs">Confirm password</label>
+          <label className="label-xs" htmlFor="set-password-confirm">
+            Confirm password
+          </label>
           <input
+            id="set-password-confirm"
             type="password"
             required
             value={pw2}
@@ -357,7 +369,9 @@ export default function SetPasswordPage() {
             autoComplete="new-password"
           />
           {pw2.length > 0 && pw !== pw2 && (
-            <p className="mb-3 text-xs text-red-600 dark:text-red-400">Passwords don&apos;t match.</p>
+            <p role="status" aria-live="polite" className="mb-3 text-xs text-red-600 dark:text-red-400">
+              Passwords don&apos;t match.
+            </p>
           )}
           <p className="mb-4 mt-2 text-[11px] leading-snug text-zinc-400 dark:text-zinc-500">
             For your security, passwords found in known data breaches can&apos;t be used.
@@ -365,8 +379,11 @@ export default function SetPasswordPage() {
           {needsMfa && <MfaPasswordStep code={code} onCode={setCode} onSelection={onSelection} />}
           {needsNonce && (
             <div className="mb-4">
-              <label className="label-xs">Confirmation code</label>
+              <label className="label-xs" htmlFor="set-password-nonce">
+                Confirmation code
+              </label>
               <input
+                id="set-password-nonce"
                 type="text"
                 inputMode="numeric"
                 autoComplete="one-time-code"
@@ -378,11 +395,19 @@ export default function SetPasswordPage() {
             </div>
           )}
           {notice && (
-            <p className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+            <p
+              role="status"
+              aria-live="polite"
+              className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200"
+            >
               {notice}
             </p>
           )}
-          {error && <p className="mb-3 text-sm text-red-600 dark:text-red-400">{error}</p>}
+          {error && (
+            <p role="alert" aria-live="polite" className="mb-3 text-sm text-red-600 dark:text-red-400">
+              {error}
+            </p>
+          )}
           <button type="submit" disabled={saving || !canSubmit} className="btn-primary w-full disabled:opacity-50">
             {saving ? "Saving…" : "Set Password & Sign In"}
           </button>
@@ -390,7 +415,7 @@ export default function SetPasswordPage() {
       )}
 
       {done && (
-        <p className="text-sm font-semibold text-green-600 dark:text-green-400">
+        <p role="status" aria-live="polite" className="text-sm font-semibold text-green-600 dark:text-green-400">
           Password updated. Signing you in…
         </p>
       )}

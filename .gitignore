@@ -52,3 +52,4 @@ next-env.d.ts
 /apps/library-scanner/dist
 /apps/library-scanner/out
 /apps/library-scanner/release
+tmp/

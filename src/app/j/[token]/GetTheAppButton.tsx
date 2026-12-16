@@ -60,6 +60,7 @@ export default function GetTheAppButton({
       {noteVisible ? (
         <p
           role="status"
+          aria-live="polite"
           style={{
             margin: "10px 0 0",
             padding: "10px 12px",

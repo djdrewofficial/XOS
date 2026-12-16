@@ -21,7 +21,7 @@ export const metadata: Metadata = { robots: { index: false, follow: false } };
 
 function Shell({ children }: { children: React.ReactNode }) {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-zinc-100 p-4 dark:bg-zinc-950">
+    <main className="public-page flex min-h-screen items-center justify-center bg-zinc-100 p-4 dark:bg-zinc-950">
       <div className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-zinc-900 sm:p-8">
         <div className="mb-5 flex justify-center">
           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -31,7 +31,7 @@ function Shell({ children }: { children: React.ReactNode }) {
         </div>
         {children}
       </div>
-    </div>
+    </main>
   );
 }
 
@@ -99,10 +99,10 @@ export default async function WelcomePage({ params }: { params: Promise<{ token:
   if (!info && (await payTokenEventPast(supabase, token))) {
     return (
       <Shell>
-        <p className="text-center text-sm text-zinc-600 dark:text-zinc-400">
+        <h1 className="text-center text-sm font-normal text-zinc-600 dark:text-zinc-400">
           Your event date has passed, so online payment is closed. Please reach out to us about any remaining
           balance.
-        </p>
+        </h1>
       </Shell>
     );
   }
@@ -110,9 +110,9 @@ export default async function WelcomePage({ params }: { params: Promise<{ token:
   if (!info) {
     return (
       <Shell>
-        <p className="text-center text-sm text-zinc-600 dark:text-zinc-400">
+        <h1 className="text-center text-sm font-normal text-zinc-600 dark:text-zinc-400">
           This link isn&apos;t valid. Please reach out to us for an updated one.
-        </p>
+        </h1>
       </Shell>
     );
   }

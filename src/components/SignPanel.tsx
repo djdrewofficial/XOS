@@ -92,15 +92,19 @@ export default function SignPanel({
       </p>
       <form action={formAction} className="space-y-4">
         <div>
-          <label className="mb-1 block text-[11px] font-bold uppercase tracking-[0.14em] text-zinc-500">
+          <label
+            htmlFor="signer-name"
+            className="mb-1 block text-[11px] font-bold uppercase tracking-[0.14em] text-zinc-500"
+          >
             Type your full legal name
           </label>
           <input
+            id="signer-name"
             name="signer_name"
             required
             defaultValue={clientName ?? ""}
             placeholder="e.g. Jordan Alexander Smith"
-            className="w-full rounded-lg border border-zinc-300 px-4 py-3 font-[cursive] text-xl text-zinc-900 focus:border-brand-light focus:outline-none focus:ring-2 focus:ring-brand-light/30"
+            className="w-full rounded-lg border border-zinc-300 px-4 py-3 font-[cursive] text-xl text-zinc-900 focus:border-brand-light focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
           />
         </div>
         <label className="flex cursor-pointer items-start gap-3 rounded-lg bg-zinc-50 p-3.5 text-sm text-zinc-700">
@@ -119,7 +123,9 @@ export default function SignPanel({
           </label>
         )}
         {state?.error && (
-          <p className="rounded-lg bg-red-50 px-4 py-2.5 text-sm font-semibold text-red-700">{state.error}</p>
+          <p role="alert" aria-live="polite" className="rounded-lg bg-red-50 px-4 py-2.5 text-sm font-semibold text-red-700">
+            {state.error}
+          </p>
         )}
         <SignButton />
         <p className="text-center text-[11px] text-zinc-400">
