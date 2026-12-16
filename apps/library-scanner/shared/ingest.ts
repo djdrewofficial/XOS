@@ -82,7 +82,8 @@ export type IngestRequest = z.infer<typeof ingestRequestSchema>;
 export type IngestAction = z.infer<typeof ingestActionSchema>;
 export type SongUpdateAction = z.infer<typeof songUpdateActionSchema>;
 
-export const MAX_INGEST_BODY_BYTES = 2 * 1024 * 1024;
+/** Raised from 2 MiB so a Serato 5+ first-sync play backfill (~50 plays/action) fits. */
+export const MAX_INGEST_BODY_BYTES = 8 * 1024 * 1024;
 
 export function parseIngestRequest(body: unknown):
   | { ok: true; data: IngestRequest }

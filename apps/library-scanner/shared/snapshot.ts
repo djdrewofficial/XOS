@@ -12,6 +12,16 @@ export type DriveSnapshot = {
   volumeIdentity: string;
   updatedAt: string;
   tracks: Record<string, SnapshotTrack>;
+  /**
+   * Play-history dedupe cursor for `.session` / CSV fallbacks.
+   * Kept on the snapshot so it is only advanced after a successful ingest.
+   */
+  syncedPlayKeys?: string[];
+  /**
+   * Serato 5+ SQLite high-water marks: location uuid hex → max history_entry.id
+   * already processed for this drive. Primary cursor for master.sqlite sync.
+   */
+  seratoDbHwmByLocation?: Record<string, number>;
 };
 
 export type SnapshotDiff = {
@@ -25,6 +35,8 @@ export function emptySnapshot(volumeIdentity: string): DriveSnapshot {
     volumeIdentity,
     updatedAt: new Date(0).toISOString(),
     tracks: {},
+    syncedPlayKeys: [],
+    seratoDbHwmByLocation: {},
   };
 }
 
@@ -57,6 +69,10 @@ export function applyDiffToSnapshot(
   previous: DriveSnapshot,
   diff: SnapshotDiff,
   volumeIdentity: string,
+  opts?: {
+    syncedPlayKeys?: string[];
+    seratoDbHwmByLocation?: Record<string, number>;
+  },
 ): DriveSnapshot {
   const tracks = { ...previous.tracks };
   for (const path of diff.removals) delete tracks[path];
@@ -66,6 +82,9 @@ export function applyDiffToSnapshot(
     volumeIdentity,
     updatedAt: new Date().toISOString(),
     tracks,
+    syncedPlayKeys: opts?.syncedPlayKeys ?? previous.syncedPlayKeys ?? [],
+    seratoDbHwmByLocation:
+      opts?.seratoDbHwmByLocation ?? previous.seratoDbHwmByLocation ?? {},
   };
 }
 
@@ -78,5 +97,25 @@ export function parseSnapshot(text: string): DriveSnapshot {
   if (data.version !== 1 || typeof data.volumeIdentity !== "string" || typeof data.tracks !== "object") {
     throw new Error("invalid_snapshot");
   }
-  return data;
+  if (data.syncedPlayKeys != null && !Array.isArray(data.syncedPlayKeys)) {
+    throw new Error("invalid_snapshot");
+  }
+  const hwm: Record<string, number> = {};
+  if (data.seratoDbHwmByLocation && typeof data.seratoDbHwmByLocation === "object") {
+    for (const [k, v] of Object.entries(data.seratoDbHwmByLocation)) {
+      if (typeof k === "string" && typeof v === "number" && Number.isFinite(v) && v >= 0) {
+        hwm[k] = Math.floor(v);
+      }
+    }
+  }
+  return {
+    version: 1,
+    volumeIdentity: data.volumeIdentity,
+    updatedAt: typeof data.updatedAt === "string" ? data.updatedAt : new Date(0).toISOString(),
+    tracks: data.tracks,
+    syncedPlayKeys: Array.isArray(data.syncedPlayKeys)
+      ? data.syncedPlayKeys.filter((k) => typeof k === "string")
+      : [],
+    seratoDbHwmByLocation: hwm,
+  };
 }
