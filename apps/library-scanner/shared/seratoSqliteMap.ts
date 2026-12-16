@@ -57,9 +57,14 @@ export function seratoDbDedupeKey(locationUuidHex: string, entryId: number): str
   return `serato-db:${hex}:${entryId}`;
 }
 
+/** Spans longer than this (or >3× track length) treat end_time as corrupt. */
+const MAX_TRUSTED_PLAY_SPAN_SEC = 6 * 60 * 60;
+
 /**
  * Effective play duration in seconds from history_entry columns.
  * `end_time === -1` means "no end" — fall back to length_sec when present.
+ * Open-ended / absurd spans (e.g. end left running for days) also fall back
+ * to length_sec, or drop the play when length is unknown.
  */
 export function historyEntryDurationSec(opts: {
   startTime: number | null | undefined;
@@ -68,12 +73,20 @@ export function historyEntryDurationSec(opts: {
 }): number | null {
   const start = opts.startTime;
   if (start == null || !Number.isFinite(start) || start <= 0) return null;
+  const lengthOk =
+    opts.lengthSec != null && Number.isFinite(opts.lengthSec) && opts.lengthSec > 0
+      ? Math.round(opts.lengthSec)
+      : null;
   const end = opts.endTime;
-  if (end != null && end > 0 && end > start) return Math.round(end - start);
-  if (opts.lengthSec != null && Number.isFinite(opts.lengthSec) && opts.lengthSec > 0) {
-    return Math.round(opts.lengthSec);
+  if (end != null && end > 0 && end > start) {
+    const span = Math.round(end - start);
+    const absurd =
+      span > MAX_TRUSTED_PLAY_SPAN_SEC || (lengthOk != null && span > 3 * lengthOk);
+    if (!absurd) return span;
+    // Bad end_time — prefer track length over a multi-hour ghost span.
+    return lengthOk;
   }
-  return null;
+  return lengthOk;
 }
 
 export function isLongSeratoPlay(durationSec: number | null | undefined): boolean {

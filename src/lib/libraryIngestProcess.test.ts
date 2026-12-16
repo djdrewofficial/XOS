@@ -89,6 +89,52 @@ describe("ingest processing", () => {
     assert.equal((db.tables.dj_library_drives ?? []).length, 0);
   });
 
+  it("merges play chunks for the same song in one batch instead of overwriting", async () => {
+    const { client, db } = createMemorySupabase();
+    const chunk1 = Array.from({ length: 50 }, (_, i) => ({
+      sourceApp: "serato" as const,
+      playedAt: new Date(Date.UTC(2026, 4, 1, 12, 0, i)).toISOString(),
+      durationSec: 120,
+    }));
+    const chunk2 = Array.from({ length: 25 }, (_, i) => ({
+      sourceApp: "serato" as const,
+      playedAt: new Date(Date.UTC(2026, 4, 1, 13, 0, i)).toISOString(),
+      durationSec: 90,
+    }));
+    const res = await processIngestBatch(client, auth, {
+      idempotencyKey: "scan-chunks-0",
+      actions: [
+        update("Pop/long-history.mp3", { plays: chunk1 }),
+        update("Pop/long-history.mp3", { plays: chunk2 }),
+      ],
+    });
+    assert.ok(res.ok);
+    assert.equal(db.tables.dj_library_tracks!.length, 1);
+    assert.equal(db.tables.dj_library_play_history!.length, 75);
+  });
+
+  it("ignores duplicate plays on resend via (track_id, source_app, played_at)", async () => {
+    const { client, db } = createMemorySupabase();
+    const play = {
+      sourceApp: "serato" as const,
+      playedAt: "2026-05-01T20:00:00.000Z",
+      durationSec: 120,
+    };
+    const first = await processIngestBatch(client, auth, {
+      idempotencyKey: "scan-dedupe-0",
+      actions: [update("Pop/a.mp3", { plays: [play] })],
+    });
+    assert.ok(first.ok);
+    assert.equal(db.tables.dj_library_play_history!.length, 1);
+    // Different idempotency key, same play row — upsert ignoreDuplicates must not grow.
+    const again = await processIngestBatch(client, auth, {
+      idempotencyKey: "scan-dedupe-1",
+      actions: [update("Pop/a.mp3", { plays: [play, { ...play, playedAt: "2026-05-01T21:00:00.000Z" }] })],
+    });
+    assert.ok(again.ok);
+    assert.equal(db.tables.dj_library_play_history!.length, 2);
+  });
+
   it("rejects absolute paths and stores no mount point", async () => {
     const { client, db } = createMemorySupabase();
     for (const relativePath of ["/Volumes/SSD/a.mp3", "Users/drew/Music/a.mp3", "Volumes/SSD/a.mp3", "a/../../etc/passwd"]) {

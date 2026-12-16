@@ -194,7 +194,12 @@ export async function processIngestBatch(
       const path = paths.get(action)!;
       const key = `${driveId}\u0000${path}`;
       trackRows.set(key, trackRow(driveId, path, action, now));
-      if (action.plays?.length) playsByKey.set(key, action.plays);
+      // Scanner may split one song's plays into multiple songUpdate actions
+      // (≤50 plays each); append so later chunks do not drop earlier ones.
+      if (action.plays?.length) {
+        const prior = playsByKey.get(key);
+        playsByKey.set(key, prior?.length ? [...prior, ...action.plays] : action.plays);
+      }
       accepted += 1;
     }
 
