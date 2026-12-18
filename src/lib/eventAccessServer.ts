@@ -264,6 +264,43 @@ async function personName(admin: Admin, userId: string): Promise<string> {
   return "Someone";
 }
 
+/** Prefer signup display / invite name; else CRM client name (accounts or
+    explicit client_id); else email; else "A client". Never surfaces "Someone". */
+async function resolveJoinedClientName(
+  admin: Admin,
+  args: {
+    displayName?: string | null;
+    inviteName?: string | null;
+    email?: string | null;
+    userId?: string | null;
+    clientId?: string | null;
+  },
+): Promise<string> {
+  const direct = String(args.displayName ?? args.inviteName ?? "").trim();
+  let fallback: string | null = null;
+  if (!direct) {
+    if (args.userId) {
+      const fromAccount = await personName(admin, args.userId);
+      if (fromAccount && fromAccount !== "Someone") fallback = fromAccount;
+    }
+    if (!fallback && args.clientId) {
+      const { data: client } = await admin
+        .from("clients")
+        .select("first_name, last_name")
+        .eq("id", args.clientId)
+        .maybeSingle();
+      const name = `${client?.first_name ?? ""} ${client?.last_name ?? ""}`.trim();
+      if (name) fallback = name;
+    }
+  }
+  return clientJoinedDisplayName({
+    displayName: args.displayName,
+    inviteName: args.inviteName,
+    email: args.email,
+    fallbackName: fallback,
+  });
+}
+
 async function logEvent(admin: Admin, eventId: string, actor: string, action: string) {
   await admin.from("event_logs").insert({ event_id: eventId, actor: scrubText(actor, 80) || "Someone", action });
 }
@@ -869,9 +906,11 @@ export async function redeemJoinCode(args: {
   ) {
     await notifyClientJoinedApp(admin, {
       eventId: decision.eventId,
-      clientName: clientJoinedDisplayName({
+      clientName: await resolveJoinedClientName(admin, {
         displayName: args.displayName,
         email: args.email,
+        userId: args.userId,
+        clientId: args.clientId,
       }),
       roleLabel: "Partner",
     });
@@ -1102,9 +1141,11 @@ export async function claimInvitesForUser(args: {
     if (!shouldNotifyClientJoinedApp({ kind: "invite_claim", alreadyMember: false })) continue;
     await notifyClientJoinedApp(admin, {
       eventId: row.eventId,
-      clientName: clientJoinedDisplayName({
+      clientName: await resolveJoinedClientName(admin, {
         inviteName: row.name,
         email: row.email ?? email,
+        userId: args.userId,
+        clientId: args.clientId,
       }),
       roleLabel: row.role || "Partner",
     });
@@ -1662,9 +1703,11 @@ export async function redeemJoinLink(args: {
   ) {
     await notifyClientJoinedApp(admin, {
       eventId: decision.eventId,
-      clientName: clientJoinedDisplayName({
+      clientName: await resolveJoinedClientName(admin, {
         displayName: args.displayName,
         email: args.email,
+        userId: args.userId,
+        clientId: args.clientId,
       }),
       roleLabel: "Host",
     });

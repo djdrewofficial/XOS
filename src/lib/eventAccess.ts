@@ -467,14 +467,19 @@ export function shouldNotifyClientJoinedApp(input: {
   return true;
 }
 
-/** Display name for the admin notice: person → email → generic. */
+/** Display name for the admin notice: person → CRM fallback → email → generic.
+    `fallbackName` is a looked-up clients/accounts name; ignore placeholder
+    `"Someone"` so we still fall through to email / "A client". */
 export function clientJoinedDisplayName(input: {
   displayName?: string | null;
   inviteName?: string | null;
   email?: string | null;
+  fallbackName?: string | null;
 }): string {
   const name = String(input.displayName ?? input.inviteName ?? "").trim();
   if (name) return name;
+  const fallback = String(input.fallbackName ?? "").trim();
+  if (fallback && fallback !== "Someone") return fallback;
   const email = String(input.email ?? "").trim();
   if (email) return email;
   return "A client";

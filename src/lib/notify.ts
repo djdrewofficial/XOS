@@ -31,7 +31,14 @@ export type HeldNotice = {
   emailIds: string[];
   smsIds: string[];
   bells: { employeeId: string; title: string; body: string | null; href: string | null; typeKey: string }[];
-  pushes: { employeeIds: string[]; tiers: string[]; title: string; body: string | null; href: string | null }[];
+  pushes: {
+    employeeIds: string[];
+    tiers: string[];
+    title: string;
+    body: string | null;
+    href: string | null;
+    eventId?: string | null;
+  }[];
 };
 
 type TypeRow = {
@@ -211,9 +218,23 @@ async function dispatchInner(supabase: SupabaseClient, typeKey: string, ctx: Not
   const pushEmpIds = recipients.filter((r) => r.ch.push).map((r) => r.emp.id);
   const pushTiers = rows.filter((r) => STATIC_ROLES.has(r.audience) && r.push).map((r) => r.audience);
   if (ctx.hold) {
-    if (pushEmpIds.length || pushTiers.length) held.pushes.push({ employeeIds: pushEmpIds, tiers: pushTiers, title, body: body ?? null, href });
+    if (pushEmpIds.length || pushTiers.length) {
+      held.pushes.push({
+        employeeIds: pushEmpIds,
+        tiers: pushTiers,
+        title,
+        body: body ?? null,
+        href,
+        eventId: ctx.eventId ?? null,
+      });
+    }
   } else if (pushEmpIds.length || pushTiers.length) {
-    await sendPush(supabase, pushEmpIds, pushTiers, { title, body: body ?? undefined, href });
+    await sendPush(supabase, pushEmpIds, pushTiers, {
+      title,
+      body: body ?? undefined,
+      href,
+      eventId: ctx.eventId ?? null,
+    });
   }
 
   // ---- Email (staff alert) ----
@@ -318,6 +339,29 @@ function resolvePushClient(fallback: SupabaseClient, override?: SupabaseClient):
   }
 }
 
+/** Build Expo `data` for staff pushes. Preserves XOS Mobile `href` when set;
+    when an event id is known (explicit or parsed from `/events/<id>`), also
+    include `eventId` + client-app deep link so xpress-client can open that event. */
+export function buildExpoPushData(msg: {
+  href?: string | null;
+  eventId?: string | null;
+}): Record<string, string> {
+  const data: Record<string, string> = {};
+  if (msg.href) data.href = msg.href;
+
+  const trimmed = typeof msg.eventId === "string" ? msg.eventId.trim() : "";
+  let eventId = trimmed || null;
+  if (!eventId && msg.href) {
+    const m = msg.href.match(/^\/events\/([^/?#]+)$/);
+    if (m?.[1]) eventId = m[1];
+  }
+  if (eventId) {
+    data.eventId = eventId;
+    data.deepLink = "xpressclient://tab/home";
+  }
+  return data;
+}
+
 /** Look up active Expo push tokens for the given employees OR owner/unlinked
     devices matching one of the role tiers, then send.
 
@@ -330,7 +374,7 @@ export async function sendPush(
   supabase: SupabaseClient,
   employeeIds: string[],
   ownerTiers: string[],
-  msg: { title: string; body?: string; href?: string | null },
+  msg: { title: string; body?: string; href?: string | null; eventId?: string | null },
   opts?: { admin?: SupabaseClient }
 ): Promise<void> {
   const admin = resolvePushClient(supabase, opts?.admin);
@@ -394,13 +438,14 @@ export async function sendPush(
 
   const list = [...tokens];
   if (list.length === 0) return;
+  const data = buildExpoPushData(msg);
   await sendExpoPush(
     list.map((to) => ({
       to,
       title: msg.title,
       body: msg.body ?? "",
       sound: "default",
-      data: msg.href ? { href: msg.href } : {},
+      data,
     }))
   );
 }

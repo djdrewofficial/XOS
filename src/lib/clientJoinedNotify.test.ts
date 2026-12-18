@@ -50,10 +50,20 @@ describe("shouldNotifyClientJoinedApp", () => {
 });
 
 describe("client joined copy", () => {
-  it("prefers display name, then email, then a generic label", () => {
+  it("prefers display name, then CRM fallback, then email, then a generic label", () => {
     assert.equal(clientJoinedDisplayName({ displayName: " Jane Doe ", email: "a@b.com" }), "Jane Doe");
     assert.equal(clientJoinedDisplayName({ inviteName: " Partner ", email: "a@b.com" }), "Partner");
+    assert.equal(
+      clientJoinedDisplayName({ email: "a@b.com", fallbackName: "Camila Ruiz" }),
+      "Camila Ruiz",
+    );
+    assert.equal(
+      clientJoinedDisplayName({ email: "a@b.com", fallbackName: "Someone" }),
+      "a@b.com",
+      "placeholder Someone must not win over email",
+    );
     assert.equal(clientJoinedDisplayName({ email: "a@b.com" }), "a@b.com");
+    assert.equal(clientJoinedDisplayName({ fallbackName: "Someone" }), "A client");
     assert.equal(clientJoinedDisplayName({}), "A client");
   });
 
@@ -69,6 +79,17 @@ describe("client joined copy", () => {
     assert.equal(
       formatClientJoinedBody({ clientName: "Jane Doe", eventName: "Smith Wedding", roleLabel: "Partner" }),
       "Jane Doe joined Smith Wedding (Partner)",
+    );
+  });
+
+  it("keeps a real event name in the body (never replaces a present name)", () => {
+    assert.equal(
+      formatClientJoinedBody({ clientName: "Jane Doe", eventName: "Test & Demo Wedding" }),
+      "Jane Doe joined Test & Demo Wedding",
+    );
+    assert.equal(
+      formatClientJoinedBody({ clientName: "Jane Doe", eventName: "  " }),
+      "Jane Doe joined an event",
     );
   });
 });
@@ -117,6 +138,12 @@ describe("wiring", () => {
     assert.match(server, /notifyClientJoinedApp/);
     // Guest path must go through the role gate, not a bare dispatch.
     assert.match(server, /role: decision\.role/);
+  });
+
+  it("resolves client names via CRM fallback for all three join paths", () => {
+    assert.match(server, /resolveJoinedClientName/);
+    assert.equal((server.match(/resolveJoinedClientName\(/g) ?? []).length, 4); // def + 3 callers
+    assert.match(server, /from\("events"\)\.select\("name, client_id"\)/);
   });
 
   it("covers SQL invite claims that beat /invites/claim", () => {

@@ -1,6 +1,50 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it, mock } from "node:test";
-import { sendPush } from "./notify.ts";
+import { buildExpoPushData, sendPush } from "./notify.ts";
+
+describe("buildExpoPushData", () => {
+  it("includes href, eventId, and deepLink when eventId is set", () => {
+    assert.deepEqual(buildExpoPushData({ href: "/events/abc", eventId: "abc" }), {
+      href: "/events/abc",
+      eventId: "abc",
+      deepLink: "xpressclient://tab/home",
+    });
+  });
+
+  it("parses eventId from /events/<id> href when eventId is absent", () => {
+    assert.deepEqual(buildExpoPushData({ href: "/events/32e79b00-bfa5-4cc1-ae4d-488b0a2fab87" }), {
+      href: "/events/32e79b00-bfa5-4cc1-ae4d-488b0a2fab87",
+      eventId: "32e79b00-bfa5-4cc1-ae4d-488b0a2fab87",
+      deepLink: "xpressclient://tab/home",
+    });
+  });
+
+  it("prefers explicit eventId over href parsing", () => {
+    assert.deepEqual(buildExpoPushData({ href: "/events/from-href", eventId: "  explicit  " }), {
+      href: "/events/from-href",
+      eventId: "explicit",
+      deepLink: "xpressclient://tab/home",
+    });
+  });
+
+  it("keeps href alone when no event id can be resolved", () => {
+    assert.deepEqual(buildExpoPushData({ href: "/inbox" }), { href: "/inbox" });
+    assert.deepEqual(buildExpoPushData({ href: "/events/abc/edit" }), { href: "/events/abc/edit" });
+  });
+
+  it("omits href/eventId/deepLink when neither is present", () => {
+    assert.deepEqual(buildExpoPushData({}), {});
+    assert.deepEqual(buildExpoPushData({ href: null, eventId: null }), {});
+    assert.deepEqual(buildExpoPushData({ eventId: "   " }), {});
+  });
+
+  it("includes eventId and deepLink without href when only eventId is set", () => {
+    assert.deepEqual(buildExpoPushData({ eventId: "evt-1" }), {
+      eventId: "evt-1",
+      deepLink: "xpressclient://tab/home",
+    });
+  });
+});
 
 type Row = Record<string, unknown>;
 
@@ -87,9 +131,13 @@ describe("sendPush admin couple-app fan-out", () => {
     });
 
     const sent: string[] = [];
+    const payloads: { to: string; data?: Record<string, unknown> }[] = [];
     mock.method(globalThis, "fetch", async (_url: unknown, init?: { body?: string }) => {
-      const batch = JSON.parse(String(init?.body ?? "[]")) as { to: string }[];
-      for (const m of batch) sent.push(m.to);
+      const batch = JSON.parse(String(init?.body ?? "[]")) as { to: string; data?: Record<string, unknown> }[];
+      for (const m of batch) {
+        sent.push(m.to);
+        payloads.push(m);
+      }
       return { ok: true, json: async () => ({}) } as Response;
     });
 
@@ -97,12 +145,24 @@ describe("sendPush admin couple-app fan-out", () => {
       admin.client,
       ["emp-admin"],
       ["master_admin"],
-      { title: "Client joined", body: "Jane joined Smith Wedding", href: "/events/1" },
+      {
+        title: "Client joined",
+        body: "Jane joined Smith Wedding",
+        href: "/events/1",
+        eventId: "1",
+      },
       { admin: admin.client },
     );
 
     assert.deepEqual(sent.sort(), ["ExponentPushToken[xos-mobile]", "ExponentPushToken[xpress-djs]"].sort());
     assert.ok(admin.queries.some((q) => q.table === "app_device_tokens"));
+    for (const m of payloads) {
+      assert.deepEqual(m.data, {
+        href: "/events/1",
+        eventId: "1",
+        deepLink: "xpressclient://tab/home",
+      });
+    }
   });
 
   it("delivers to both tables for admin tier", async () => {
@@ -313,6 +373,68 @@ describe("sendPush admin couple-app fan-out", () => {
   });
 });
 
+describe("sendPush expo data payload", () => {
+  it("attaches href, eventId, and deepLink on delivered messages", async () => {
+    const admin = makeAdmin({
+      device_tokens: [
+        {
+          employee_id: "emp-a",
+          expo_push_token: "ExponentPushToken[staff]",
+          is_active: true,
+        },
+      ],
+      employees: [{ id: "emp-a", auth_user_id: "auth-a", permission_tier: "employee", is_active: true }],
+      app_device_tokens: [],
+    });
+
+    const payloads: Record<string, unknown>[] = [];
+    mock.method(globalThis, "fetch", async (_url: unknown, init?: { body?: string }) => {
+      const batch = JSON.parse(String(init?.body ?? "[]")) as { data?: Record<string, unknown> }[];
+      for (const m of batch) payloads.push(m.data ?? {});
+      return { ok: true } as Response;
+    });
+
+    await sendPush(
+      admin.client,
+      ["emp-a"],
+      [],
+      { title: "Joined", href: "/events/evt-9", eventId: "evt-9" },
+      { admin: admin.client },
+    );
+
+    assert.equal(payloads.length, 1);
+    assert.deepEqual(payloads[0], {
+      href: "/events/evt-9",
+      eventId: "evt-9",
+      deepLink: "xpressclient://tab/home",
+    });
+  });
+
+  it("omits eventId and deepLink when neither eventId nor /events href is present", async () => {
+    const admin = makeAdmin({
+      device_tokens: [
+        {
+          employee_id: "emp-a",
+          expo_push_token: "ExponentPushToken[staff]",
+          is_active: true,
+        },
+      ],
+      employees: [{ id: "emp-a", auth_user_id: "auth-a", permission_tier: "employee", is_active: true }],
+      app_device_tokens: [],
+    });
+
+    const payloads: Record<string, unknown>[] = [];
+    mock.method(globalThis, "fetch", async (_url: unknown, init?: { body?: string }) => {
+      const batch = JSON.parse(String(init?.body ?? "[]")) as { data?: Record<string, unknown> }[];
+      for (const m of batch) payloads.push(m.data ?? {});
+      return { ok: true } as Response;
+    });
+
+    await sendPush(admin.client, ["emp-a"], [], { title: "Ping", href: "/inbox" }, { admin: admin.client });
+    assert.deepEqual(payloads[0], { href: "/inbox" });
+  });
+});
+
 describe("notify source contracts", () => {
   it("selects auth_user_id on employee lookups used for push recipients", async () => {
     const { readFileSync } = await import("node:fs");
@@ -323,5 +445,8 @@ describe("notify source contracts", () => {
     assert.match(src, /app_device_tokens/);
     assert.match(src, /createAdminClient/);
     assert.match(src, /APP_PUSH_ADMIN_TIERS/);
+    assert.match(src, /buildExpoPushData/);
+    assert.match(src, /eventId: ctx\.eventId \?\? null/);
+    assert.match(src, /xpressclient:\/\/tab\/home/);
   });
 });
