@@ -16,9 +16,12 @@ export async function resolveOAuthStaffUser(
 ): Promise<{ userId: string; displayName: string; scopes: string[]; role: Role } | null> {
   const { data: emp } = await admin
     .from("employees")
-    .select("id, first_name, last_name, email, permission_tier")
+    .select("id, first_name, last_name, email, permission_tier, is_active")
     .eq("auth_user_id", user.id)
     .maybeSingle();
+
+  // Deactivated staff cannot connect MCP (same rule as getMe / xos_is_staff).
+  if (emp && emp.is_active === false) return null;
 
   let role: Role | null = emp && isRole(emp.permission_tier as string) ? (emp.permission_tier as Role) : null;
   if (!role && isOwnerEmail(user.email)) role = "master_admin";
@@ -55,7 +58,7 @@ export async function resolveOAuthStaffUser(
 export async function liveMcpScopesForUser(admin: SupabaseClient, userId: string): Promise<string[] | null> {
   const { data: emp } = await admin
     .from("employees")
-    .select("id, permission_tier")
+    .select("id, permission_tier, is_active")
     .eq("auth_user_id", userId)
     .maybeSingle();
   if (!emp) {
@@ -65,6 +68,7 @@ export async function liveMcpScopesForUser(admin: SupabaseClient, userId: string
     const { data: authUser } = await admin.auth.admin.getUserById(userId);
     return isOwnerEmail(authUser?.user?.email) ? mcpScopesForRole("master_admin") : null;
   }
+  if (emp.is_active === false) return null;
   if (!isRole(emp.permission_tier as string)) return null;
   const role = emp.permission_tier as Role;
   if (role === "employee" || role === "marketing") return null;

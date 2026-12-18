@@ -22,15 +22,14 @@ export async function buildEventContext(
   opts: { transcriptChars?: number } = {},
 ): Promise<string> {
   void opts.transcriptChars;
-  const { data: e } = await sb
-    .from("events")
-    .select(
-      `name, event_date, setup_time, start_time, end_time, guest_count, planning_seeded, custom_fields,
+  const { selectEventRow } = await import("@/lib/eventSource");
+  const { data: e } = await selectEventRow(
+    sb,
+    eventId,
+    `name, event_date, setup_time, start_time, end_time, guest_count, planning_seeded, custom_fields,
        event_type:event_types(name), status:event_statuses(name), venue:venues(name,address,city),
        package:packages(name), salesperson:employees(first_name,last_name,stage_name)`,
-    )
-    .eq("id", eventId)
-    .maybeSingle();
+  );
   if (!e) return "";
 
   const [{ data: ecs }, { data: staff }, { data: addons }, { data: secs }, { data: songs }, { data: qs }, { data: ans }] =

@@ -114,11 +114,15 @@ describe("sign-in gate", () => {
     assert.equal(decideMfaGate({ ...base, emailEnrolled: false, emailStepUp: true }), "enroll");
   });
 
-  it("requires setup only for roles that must have a factor, and fails open when assurance is unknown", () => {
+  it("requires setup only for roles that must have a factor, and fails closed when assurance is unknown", () => {
     assert.equal(decideMfaGate({ ...base, roleRequiresMfa: false }), "allow");
-    assert.equal(decideMfaGate({ ...base, aalKnown: false }), "allow");
+    // MFA-required + unread assurance → challenge (retryable), never allow.
+    assert.equal(decideMfaGate({ ...base, aalKnown: false }), "challenge");
     assert.equal(decideMfaGate({ ...base, aalKnown: false, emailEnrolled: true }), "challenge");
     assert.equal(decideMfaGate({ ...base, aalKnown: false, passkeyEnrolled: true }), "challenge");
+    // Email / passkey / trusted-device proofs still allow without aal2.
+    assert.equal(decideMfaGate({ ...base, aalKnown: false, emailEnrolled: true, emailStepUp: true }), "allow");
+    assert.equal(decideMfaGate({ ...base, aalKnown: false, roleRequiresMfa: false }), "allow");
   });
 
   it("treats a passkey ceremony as fully verified, and a passkey alone as something to answer", () => {

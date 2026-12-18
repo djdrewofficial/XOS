@@ -330,7 +330,11 @@ describe("wiring", () => {
     const route = readFileSync(join(root, "src/app/api/auth/hooks/send-sms/route.ts"), "utf8");
     assert.equal(middleware.split("isAuthSendSmsHook(").length - 1, 3);
     assert.match(middleware, /pathname === "\/api\/auth\/hooks\/send-sms"/);
-    assert.doesNotMatch(middleware, /startsWith\("\/api\/auth/);
+    // Hook helper must stay exact-path (not /api/auth/*). Other middleware may
+    // still prefix-match /api/auth/ for MFA/recovery fail-closed allowlists.
+    const hookFn = middleware.match(/function isAuthSendSmsHook\([\s\S]*?\n\}/);
+    assert.ok(hookFn, "isAuthSendSmsHook helper missing");
+    assert.doesNotMatch(hookFn[0], /startsWith\(/);
     assert.match(route, /sendDirectSms/);
     assert.match(route, /SEND_SMS_HOOK_SECRET/);
     assert.match(route, /toE164/);

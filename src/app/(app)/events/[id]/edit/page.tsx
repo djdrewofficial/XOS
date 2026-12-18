@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import EventForm from "@/components/EventForm";
 import { updateEvent, deleteEvent } from "../../actions";
+import { resolveEventSource } from "@/lib/eventSource";
 
 export const dynamic = "force-dynamic";
 
@@ -12,10 +13,11 @@ export default async function EditEventPage({
 }) {
   const { id } = await params;
   const supabase = await createClient();
+  const src = await resolveEventSource(supabase, false);
 
   const [{ data: event }, { data: clients }, { data: venues }, { data: packages }, { data: statuses }, { data: types }, { data: sources }] =
     await Promise.all([
-      supabase.from("events").select("*").eq("id", id).single(),
+      supabase.from(src.events).select("*").eq("id", id).single(),
       supabase.from("clients").select("id, first_name, last_name").order("first_name"),
       supabase.from("venues").select("id, name").order("name"),
       supabase.from("packages").select("id, name").eq("is_active", true).order("display_order"),

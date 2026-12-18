@@ -103,19 +103,13 @@ async function actorName(supabase: Awaited<ReturnType<typeof createClient>>): Pr
 
 type Tier = "master_admin" | "admin" | "salesperson" | "employee";
 
-/** Current signed-in user's permission tier. No employee row ⇒ treated as the
-    owner (master_admin), matching the dashboard's default (page.tsx). */
-async function currentTier(supabase: Awaited<ReturnType<typeof createClient>>): Promise<Tier> {
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return "employee";
-  const { data: emp } = await supabase
-    .from("employees")
-    .select("permission_tier")
-    .eq("auth_user_id", user.id)
-    .maybeSingle();
-  return ((emp?.permission_tier as Tier | undefined) ?? "master_admin");
+/** Current signed-in user's permission tier via getMe. Lookup failures and
+    missing/inactive employee rows deny (never invent master_admin). Owner
+    break-glass without an employee row still resolves inside getMe. */
+async function currentTier(supabase: Awaited<ReturnType<typeof createClient>>): Promise<Tier | null> {
+  const me = await getMe(supabase);
+  if (!me || me.accountType !== "staff") return null;
+  return me.role as Tier;
 }
 
 /** Throw unless the current user holds one of the allowed tiers. */
@@ -124,7 +118,7 @@ async function requireTier(
   allowed: Tier[]
 ): Promise<void> {
   const tier = await currentTier(supabase);
-  if (!allowed.includes(tier)) throw new Error("Not authorized.");
+  if (!tier || !allowed.includes(tier)) throw new Error("Not authorized.");
 }
 
 function eventPayload(formData: FormData) {
@@ -1451,16 +1445,18 @@ export async function updateEventLinks(eventId: string, formData: FormData) {
   await requireModule("events", "edit", { mode: "throw" });
   await officeOnly();
   const supabase = await createClient();
-  const { data: event } = await supabase
-    .from("events")
-    .select("custom_fields")
-    .eq("id", eventId)
-    .single();
+  const { selectEventRow } = await import("@/lib/eventSource");
+  const { data: event } = await selectEventRow<{ custom_fields?: Record<string, string> | null }>(
+    supabase,
+    eventId,
+    "custom_fields",
+  );
   const cf = { ...((event?.custom_fields as Record<string, string>) ?? {}) };
   cf.vibo_link = clean(formData.get("vibo_link")) ?? "";
   cf.gdrive_timeline = clean(formData.get("gdrive_timeline")) ?? "";
   cf.gdrive_folder = clean(formData.get("gdrive_folder")) ?? "";
   cf.photobooth_gallery = clean(formData.get("photobooth_gallery")) ?? "";
+  // UPDATE of revoked columns is fine without SELECT; do not .select() secrets back.
   const { error } = await supabase.from("events").update({ custom_fields: cf }).eq("id", eventId);
   if (error) throw new Error(error.message);
   revalidatePath(`/events/${eventId}`);
