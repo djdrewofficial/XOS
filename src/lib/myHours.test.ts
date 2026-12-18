@@ -210,7 +210,8 @@ describe("migrations shape (not applied)", () => {
     const payroll = readFileSync(join(process.cwd(), "src/app/(app)/payroll/actions.ts"), "utf8");
     assert.match(payroll, /staff_shifts/);
     assert.match(payroll, /staff_reimbursements/);
-    assert.match(payroll, /status:\s*["']paid["']/);
+    // Paid stamps live in applyPayablePaidStamp (shared with MCP); logPayment calls it.
+    assert.match(payroll, /applyPayablePaidStamp/);
     assert.match(payroll, /applyStaffShiftTimesheetFix/);
     assert.match(payroll, /status:\s*["']denied["']/);
 
@@ -228,6 +229,7 @@ describe("migrations shape (not applied)", () => {
     assert.match(ops, /You can't approve your own shift/);
     assert.match(ops, /Number\(emp\?\.hourly_rate\)/);
     assert.match(ops, /findOpenPunch/);
+    assert.match(ops, /status:\s*["']paid["']/);
     // Must not wipe all punches then insert only one side
     assert.doesNotMatch(clock, /soft-deletes every live punch|for \(const p of existing/);
     assert.doesNotMatch(ops, /soft-deletes every live punch|for \(const p of existing/);

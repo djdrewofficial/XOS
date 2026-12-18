@@ -4,7 +4,13 @@ import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { requireModule } from "@/lib/auth";
 import { generalShiftPayableAmount, staffCost, staffCostForPayroll, staffHours } from "@/lib/payroll";
+import {
+  activePayrollPaidTotal,
+  assertPayableRemovable,
+  cappedPayrollPaymentAmount,
+} from "@/lib/payrollPayments";
 import { type TimeClockSettingsLite } from "@/lib/timeClock";
+import { applyPayablePaidStamp, voidActivePayrollPayments } from "@/lib/timeClockOps";
 
 function clean(v: FormDataEntryValue | null): string | null {
   const s = (v ?? "").toString().trim();
@@ -277,8 +283,27 @@ export async function logPayment(payableId: string, formData: FormData) {
   await requireModule("payroll", "edit", { mode: "throw" });
   const supabase = await createClient();
   await requireAdmin(supabase);
-  const amount = num(formData.get("amount"));
-  if (amount <= 0) return;
+  const requested = num(formData.get("amount"));
+  if (requested <= 0) return;
+
+  const { data: payable, error: loadErr } = await supabase
+    .from("payroll_payables")
+    .select("id, amount_owed, payments:payroll_payments(amount, voided_at)")
+    .eq("id", payableId)
+    .maybeSingle();
+  if (loadErr) throw new Error(loadErr.message);
+  if (!payable) throw new Error("Payable not found.");
+  const payments =
+    (payable.payments as { amount: number; voided_at?: string | null }[] | null) ?? [];
+  const amount = cappedPayrollPaymentAmount(payable.amount_owed, payments, requested);
+  if (amount == null) {
+    throw new Error(
+      activePayrollPaidTotal(payments) + 0.001 >= Number(payable.amount_owed)
+        ? "Payable is already fully paid."
+        : "Payment amount must be greater than zero.",
+    );
+  }
+
   const { error } = await supabase.from("payroll_payments").insert({
     payable_id: payableId,
     amount,
@@ -286,31 +311,7 @@ export async function logPayment(payableId: string, formData: FormData) {
     notes: clean(formData.get("notes")),
   });
   if (error) throw new Error(error.message);
-  // Mark linked timesheets / shifts / receipts paid when fully covered
-  const { data: payable } = await supabase
-    .from("payroll_payables")
-    .select("id, amount_owed, payments:payroll_payments(amount)")
-    .eq("id", payableId)
-    .maybeSingle();
-  if (payable) {
-    const paid = ((payable.payments as { amount: number }[] | null) ?? []).reduce((s, x) => s + Number(x.amount), 0);
-    if (paid + 0.001 >= Number(payable.amount_owed)) {
-      const now = new Date().toISOString();
-      await supabase
-        .from("event_staff")
-        .update({ timesheet_status: "paid", paid_at: now })
-        .eq("timesheet_payable_id", payableId);
-      // General shifts + reimbursements also need Paid so My Pay / Receipts match.
-      await supabase
-        .from("staff_shifts")
-        .update({ status: "paid", paid_at: now, updated_at: now })
-        .eq("payable_id", payableId);
-      await supabase
-        .from("staff_reimbursements")
-        .update({ status: "paid", paid_at: now, updated_at: now })
-        .eq("payable_id", payableId);
-    }
-  }
+  await applyPayablePaidStamp(supabase, payableId);
   revalidatePath("/payroll");
   revalidatePath("/my/pay");
   revalidatePath("/my/receipts");
@@ -340,9 +341,54 @@ export async function removePayable(payableId: string) {
   await requireModule("payroll", "edit", { mode: "throw" });
   const supabase = await createClient();
   await requireAdmin(supabase);
+  const { count, error: countErr } = await supabase
+    .from("payroll_payments")
+    .select("id", { count: "exact", head: true })
+    .eq("payable_id", payableId);
+  if (countErr) throw new Error(countErr.message);
+  assertPayableRemovable(count ?? 0);
   await supabase.from("event_staff").update({ timesheet_payable_id: null }).eq("timesheet_payable_id", payableId);
-  await supabase.from("payroll_payables").delete().eq("id", payableId);
+  await supabase.from("staff_shifts").update({ payable_id: null }).eq("payable_id", payableId);
+  const { error } = await supabase.from("payroll_payables").delete().eq("id", payableId);
+  if (error) throw new Error(error.message);
   revalidatePath("/payroll");
+}
+
+/** Soft-void all active payments on a payable (audit trail kept). Use instead of remove when paid/partial. */
+export async function voidPayablePayments(payableId: string, formData: FormData) {
+  await requireModule("payroll", "edit", { mode: "throw" });
+  const supabase = await createClient();
+  const authUserId = await requireAdmin(supabase);
+  const { data: emp } = authUserId
+    ? await supabase.from("employees").select("id").eq("auth_user_id", authUserId).maybeSingle()
+    : { data: null };
+  const reason = clean(formData.get("reason")) ?? "Voided from payroll ledger";
+  if (!emp?.id) throw new Error("Your login is not linked to an employee profile.");
+  await voidActivePayrollPayments(supabase, payableId, {
+    reason,
+    editorEmployeeId: emp.id as string,
+  });
+  // Clear paid stamps so the row returns to unpaid/locked until re-paid.
+  const now = new Date().toISOString();
+  await supabase
+    .from("event_staff")
+    .update({ timesheet_status: "locked", paid_at: null })
+    .eq("timesheet_payable_id", payableId)
+    .eq("timesheet_status", "paid");
+  await supabase
+    .from("staff_shifts")
+    .update({ status: "locked", paid_at: null, updated_at: now })
+    .eq("payable_id", payableId)
+    .eq("status", "paid");
+  await supabase
+    .from("staff_reimbursements")
+    .update({ status: "approved", paid_at: null, updated_at: now })
+    .eq("payable_id", payableId)
+    .eq("status", "paid");
+  revalidatePath("/payroll");
+  revalidatePath("/my/pay");
+  revalidatePath("/my/receipts");
+  revalidatePath("/payroll/receipts");
 }
 
 export async function approveTimesheetChange(id: string) {
