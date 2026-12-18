@@ -454,6 +454,60 @@ export function evaluateLinkRedeem(input: {
   };
 }
 
+/** Whether admins should get a client_joined_app notice for this join outcome. */
+export function shouldNotifyClientJoinedApp(input: {
+  kind: "join_link" | "join_code" | "invite_claim";
+  alreadyMember: boolean;
+  /** Join-link role only. Guests never notify; hosts do on first join. */
+  role?: LinkRole | string | null;
+}): boolean {
+  if (input.alreadyMember) return false;
+  if (input.kind === "join_link") return input.role === "host";
+  // Join codes and partner invites are host/partner paths only.
+  return true;
+}
+
+/** Display name for the admin notice: person → email → generic. */
+export function clientJoinedDisplayName(input: {
+  displayName?: string | null;
+  inviteName?: string | null;
+  email?: string | null;
+}): string {
+  const name = String(input.displayName ?? input.inviteName ?? "").trim();
+  if (name) return name;
+  const email = String(input.email ?? "").trim();
+  if (email) return email;
+  return "A client";
+}
+
+/** Staff bell/push body. Partner (and other non-host roles) get a role suffix. */
+export function formatClientJoinedBody(input: {
+  clientName: string;
+  eventName: string;
+  roleLabel?: string | null;
+}): string {
+  const client = String(input.clientName || "").trim() || "A client";
+  const event = String(input.eventName || "").trim() || "an event";
+  const role = String(input.roleLabel ?? "").trim();
+  const base = `${client} joined ${event}`;
+  if (!role || /^host$/i.test(role)) return base;
+  return `${base} (${role})`;
+}
+
+/**
+ * Run a client_joined_app dispatch without ever throwing — join responses must
+ * succeed even when the notification catalog or push path fails.
+ */
+export async function safeNotifyClientJoined(notify: () => Promise<unknown>): Promise<"sent" | "failed"> {
+  try {
+    await notify();
+    return "sent";
+  } catch (err) {
+    console.error("[notify] client_joined_app failed", err);
+    return "failed";
+  }
+}
+
 /** Which pending invites this sign-in should accept, and which client to attach. */
 export function planInviteClaim(input: {
   accountType: AccountKind;

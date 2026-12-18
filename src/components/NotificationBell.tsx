@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faBell, faMoneyBillWave, faUmbrellaBeach, faEnvelopeOpenText, faCircleExclamation } from "@fortawesome/free-solid-svg-icons";
+import { faBell, faMoneyBillWave, faUmbrellaBeach, faEnvelopeOpenText, faCircleExclamation, faMobileScreen } from "@fortawesome/free-solid-svg-icons";
 import type { IconDefinition } from "@fortawesome/fontawesome-svg-core";
 
 type Notification = {
@@ -22,6 +22,7 @@ const TYPE_ICONS: Record<string, IconDefinition> = {
   unassigned_pending_payments: faCircleExclamation,
   time_off_requests: faUmbrellaBeach,
   email_bounced: faEnvelopeOpenText,
+  client_joined_app: faMobileScreen,
 };
 
 function timeAgo(iso: string): string {
