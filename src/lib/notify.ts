@@ -21,6 +21,10 @@ export type NotifyContext = {
   employeeIds?: string[];
   /** Insert email and SMS as held and return bell/push plans instead of delivering them. */
   hold?: boolean;
+  /** Skip staff_title_tpl merge rendering and use this title instead. */
+  titleOverride?: string | null;
+  /** Skip staff_body_tpl merge rendering and use this body instead. */
+  bodyOverride?: string | null;
 };
 
 export type HeldNotice = {
@@ -144,8 +148,19 @@ async function dispatchInner(supabase: SupabaseClient, typeKey: string, ctx: Not
   if (perEmployee.size === 0) return empty;
 
   // Render staff copy once (merge tags need an event). Falls back to raw text.
-  const title = await render(supabase, ctx.eventId, t.staff_title_tpl) ?? typeKey;
-  const body = await render(supabase, ctx.eventId, t.staff_body_tpl);
+  // Callers may override title/body when the catalog merge tags can't name the
+  // actor (e.g. a partner who just joined — not the event's primary client).
+  const title =
+    (typeof ctx.titleOverride === "string" && ctx.titleOverride.trim()
+      ? ctx.titleOverride.trim()
+      : null) ??
+    (await render(supabase, ctx.eventId, t.staff_title_tpl)) ??
+    typeKey;
+  const body =
+    (typeof ctx.bodyOverride === "string" && ctx.bodyOverride.trim()
+      ? ctx.bodyOverride.trim()
+      : null) ??
+    (await render(supabase, ctx.eventId, t.staff_body_tpl));
   const href = t.href_tpl ? substituteHref(t.href_tpl, ctx.eventId) : null;
 
   const recipients = [...perEmployee.values()];
