@@ -7,7 +7,9 @@ import { payVerifyRequired, isPayVerified, PAY_SESSION_COOKIE } from "@/lib/payV
 
 /* PUBLIC (middleware-exempt). Creates a PayPal order for a pay_token's event.
    The unguessable token is the authorization; the amount is validated against
-   the balance server-side so the client can't pay a bogus figure. */
+   the balance server-side so the client can't pay a bogus figure.
+   Persists base/fee/fee_pct on paypal_orders so capture can reject stale
+   orders and record the fee with the rate frozen here (audit P4). */
 
 export const dynamic = "force-dynamic";
 
@@ -52,19 +54,41 @@ export async function POST(req: Request) {
   }
 
   // clamp the requested base amount to (0, balance]; default to the suggested figure.
-  // PayPal charges base + the convenience fee; the capture re-derives the base.
+  // PayPal charges base + the convenience fee; capture re-splits with this fee_pct.
   const requested = Number(body.amount);
   const base = Math.min(
     info.balance,
     Number.isFinite(requested) && requested > 0 ? requested : info.suggested
   );
   if (!(base > 0)) return NextResponse.json({ error: "Invalid amount." }, { status: 400 });
-  const charge = withFee(base, info.settings.paypalFeePct);
+  const feePct = info.settings.paypalFeePct;
+  const charge = withFee(base, feePct);
+  const feeAmount = Math.round((charge - base) * 100) / 100;
 
   const result = await createPaypalOrder(charge, {
     customId: info.eventId,
     description: `Payment for ${info.eventName ?? "your event"}`,
   });
   if (!result.ok) return NextResponse.json({ error: result.error }, { status: 502 });
+
+  const { error: insertErr } = await supabase.from("paypal_orders").insert({
+    paypal_order_id: result.id,
+    event_id: info.eventId,
+    pay_token: token,
+    base_amount: base,
+    fee_amount: feeAmount,
+    fee_pct: feePct,
+    charged_amount: charge,
+    currency: "USD",
+    status: "created",
+  });
+  if (insertErr) {
+    console.error("[paypal] failed to persist order snapshot", insertErr.message);
+    return NextResponse.json(
+      { error: "Could not start this payment. Please try again." },
+      { status: 500 },
+    );
+  }
+
   return NextResponse.json({ id: result.id });
 }

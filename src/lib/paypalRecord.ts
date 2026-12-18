@@ -2,33 +2,75 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { processOutbox } from "@/lib/mailgun";
 import { signingEmailHtml, appUrl } from "@/lib/signing";
 import { runAutomations } from "@/lib/automations";
+import { feePctForRecording } from "@/lib/paypalOrderGuard";
 
 /** Split a gross PayPal charge (base + convenience fee) back into its base and
-    fee using the current fee %. The client is charged base*(1+feePct/100) at order
-    creation, so this recovers the base that reduces the balance. */
+    fee using the fee % that applied when the order was created. */
 export function splitPaypalCharge(charged: number, feePct: number): { base: number; fee: number } {
   const base = Math.round((charged / (1 + (feePct || 0) / 100)) * 100) / 100;
   const fee = Math.round((charged - base) * 100) / 100;
   return { base, fee };
 }
 
+export type RecordPaypalPaymentParams = {
+  eventId: string;
+  chargedAmount: number;
+  captureId: string;
+  payerEmail: string | null;
+  payerName?: string | null;
+  /** Fee % frozen on paypal_orders at create time. Prefer this over settings. */
+  feePct?: number | null;
+  /** When set, look up fee_pct from paypal_orders if feePct was not passed. */
+  paypalOrderId?: string | null;
+};
+
 /* Records a completed PayPal capture into the payments table — idempotent on
    paypal_capture_id, so the capture endpoint and the webhook can both call it
    and the payment lands exactly once. Takes the GROSS charged amount and splits
-   the convenience fee out HERE, so both callers credit the same base to the
-   balance (the webhook used to record the fee-inclusive amount → over-credit).
+   the convenience fee out HERE using the order's frozen fee_pct (audit P4).
    Links to the earliest still-unpaid scheduled payment and emails a receipt. */
 export async function recordPaypalPayment(
   supabase: SupabaseClient,
-  params: { eventId: string; chargedAmount: number; captureId: string; payerEmail: string | null; payerName?: string | null }
-): Promise<{ recorded: boolean; duplicate?: boolean; base: number; fee: number }> {
-  // one source of truth for the fee split — the global convenience-fee %
+  params: RecordPaypalPaymentParams
+): Promise<{ recorded: boolean; duplicate?: boolean; base: number; fee: number; feePct: number }> {
+  let orderFeePct: number | null = params.feePct ?? null;
+  if (orderFeePct == null && params.paypalOrderId) {
+    const { data: ord } = await supabase
+      .from("paypal_orders")
+      .select("fee_pct")
+      .eq("paypal_order_id", params.paypalOrderId)
+      .maybeSingle();
+    if (ord?.fee_pct != null) orderFeePct = Number(ord.fee_pct);
+  }
+  // Webhook path: resolve by capture_id after a prior capture marked the row,
+  // or by matching event + charged amount for the latest created order.
+  if (orderFeePct == null) {
+    const { data: byCapture } = await supabase
+      .from("paypal_orders")
+      .select("fee_pct")
+      .eq("capture_id", params.captureId)
+      .maybeSingle();
+    if (byCapture?.fee_pct != null) orderFeePct = Number(byCapture.fee_pct);
+  }
+  if (orderFeePct == null) {
+    const { data: byEvent } = await supabase
+      .from("paypal_orders")
+      .select("fee_pct, charged_amount")
+      .eq("event_id", params.eventId)
+      .eq("charged_amount", params.chargedAmount)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (byEvent?.fee_pct != null) orderFeePct = Number(byEvent.fee_pct);
+  }
+
   const { data: ps } = await supabase
     .from("payment_settings")
     .select("paypal_fee_pct")
     .eq("id", true)
     .maybeSingle();
-  const feePct = Number(ps?.paypal_fee_pct ?? 0);
+  const settingsFeePct = Number(ps?.paypal_fee_pct ?? 0);
+  const feePct = feePctForRecording(orderFeePct, settingsFeePct);
   const { base, fee } = splitPaypalCharge(params.chargedAmount, feePct);
 
   // already recorded? (capture endpoint or webhook beat us here)
@@ -37,7 +79,7 @@ export async function recordPaypalPayment(
     .select("id")
     .eq("paypal_capture_id", params.captureId)
     .maybeSingle();
-  if (existing) return { recorded: false, duplicate: true, base, fee };
+  if (existing) return { recorded: false, duplicate: true, base, fee, feePct };
 
   const { data: ev } = await supabase
     .from("events")
@@ -72,7 +114,7 @@ export async function recordPaypalPayment(
     .single();
   // a concurrent insert may win the unique index — treat as already-recorded
   if (error) {
-    if (error.code === "23505") return { recorded: false, duplicate: true, base, fee };
+    if (error.code === "23505") return { recorded: false, duplicate: true, base, fee, feePct };
     throw new Error(error.message);
   }
   const paymentId = paymentRow?.id as string | undefined;
@@ -117,5 +159,5 @@ export async function recordPaypalPayment(
   // fire any "payment received" automations (welcome email, etc.)
   await runAutomations(supabase, params.eventId, "payment_received", { paymentId });
 
-  return { recorded: true, base, fee };
+  return { recorded: true, base, fee, feePct };
 }
