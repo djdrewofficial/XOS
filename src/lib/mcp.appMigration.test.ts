@@ -100,11 +100,13 @@ describe("mcp app migration tools", () => {
   it("documents write.settings on list and confirm+comms on batch send", () => {
     const office = read("src/lib/mcp/tools/office.ts");
     const docs = read("docs/mcp.md");
+    const auth = read("src/lib/mcp/auth.ts");
     assert.match(docs, /comms_list_app_migration_events/);
     assert.match(docs, /comms_send_app_migration_batch/);
     assert.match(office, /comms_list_app_migration_events/);
     assert.match(office, /comms_send_app_migration_batch/);
     assert.match(office, /"comms_list_app_migration_events"/);
+    assert.match(auth, /comms_send_app_migration_batch/);
   });
 
   it("accepts list filters and rejects unknown fields", () => {

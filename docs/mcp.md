@@ -166,7 +166,7 @@ Built in, any valid token:
 | app_notifications_manual_send | write.settings | yes (always human) |
 | app_notifications_send_test | write.settings | yes |
 | comms_list_app_migration_events | write.settings | |
-| comms_send_app_migration_batch | write.settings, plus comms.email and/or comms.sms for the channels enabled | yes |
+| comms_send_app_migration_batch | write.settings, plus comms.email and/or comms.sms for the channels enabled | yes (always human) |
 | comms_send_email_template | comms.email, and comms.contract when the template attaches a document | yes |
 | comms_send_sms | comms.sms | yes |
 | comms_drain_outbox | comms.email, comms.sms | yes |
