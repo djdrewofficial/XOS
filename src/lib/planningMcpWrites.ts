@@ -7,9 +7,17 @@ import { parsePlanningNote } from "@/lib/planningNotes";
 
 export const PHOTOBOOTH_LIBRARY_MODULE = "photobooth";
 
-/** Strip accidental HTML tags from Vibo/export notes without decoding entities. */
+/** Strip accidental HTML tags from Vibo/export notes without decoding entities.
+    Preserves `\n` paragraph breaks (normalizes `\r\n` → `\n`). */
 export function stripAccidentalHtml(input: string): string {
-  return input.replace(/<\/?[a-zA-Z][^>]*>/g, " ").replace(/\s+/g, " ").trim();
+  return input
+    .replace(/<\/?[a-zA-Z][^>]*>/g, " ")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .replace(/[^\S\n]+/g, " ")
+    .replace(/ *\n */g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 /** Normalize an answer into the plain-text shape planning_question_answers stores. */
@@ -148,6 +156,10 @@ export type PlannedSongRow = {
   do_not_play: boolean;
   sort_order: number;
   matched_spotify: boolean;
+  match_status: "matched" | "manual_fallback" | "provided_spotify" | "not_requested";
+  match_reason: string | null;
+  matched_spotify_title: string | null;
+  matched_spotify_artist: string | null;
 };
 
 export function planSongWrites(
@@ -192,6 +204,7 @@ export function planSongWrites(
     const note = noteRaw == null ? null : String(noteRaw).trim() || null;
     const artwork = (raw.cover_art_url ?? raw.artwork_url ?? null);
     const artworkUrl = artwork == null ? null : String(artwork).trim() || null;
+    const providedSpotify = provider === "spotify" && Boolean(spotifyId);
 
     toInsert.push({
       title,
@@ -209,10 +222,421 @@ export function planSongWrites(
       do_not_play: raw.is_do_not_play === true || raw.do_not_play === true,
       sort_order: nextOrder++,
       matched_spotify: false,
+      match_status: providedSpotify ? "provided_spotify" : "not_requested",
+      match_reason: providedSpotify ? "Caller supplied Spotify id." : null,
+      matched_spotify_title: null,
+      matched_spotify_artist: null,
     });
   });
 
   return { toInsert, skipped, errors };
+}
+
+// ───────────────────────── Strict Spotify matcher ─────────────────────────
+
+const YOUTUBE_NOISE_RE =
+  /\s*[|\-–—]\s*lyrics\b|\(\s*official\s+(?:music\s+)?(?:video|audio)\s*\)|\[\s*official\s+(?:music\s+)?(?:video|audio)\s*\]|\(\s*official\s+audio\s*\)|\(\s*lyrics?\s*\)|\[\s*lyrics?\s*\]|\[\s*hd\s*\]|\(\s*hd\s*\)|\(\s*official\s*\)|\[\s*official\s*\]|\blyric\s+video\b|\bmusic\s+video\b/gi;
+
+const VERSION_KEEP_RE =
+  /\b(clean(?:\s+version)?|radio\s+edit|edited|no\s+curse|acoustic|remix|live|instrumental|sped\s+up|slowed(?:\s+down)?)\b/gi;
+
+const CLEAN_REQUEST_RE = /\b(clean(?:\s+version)?|radio\s+edit|edited|no\s+curse)\b/i;
+
+const COVERISH_REQUEST_RE =
+  /\b(karaoke|instrumental|cover|piano|string|acoustic|lullaby|tribute|backing\s+track)\b/i;
+
+const KARAOKE_INDICATORS = [
+  "karaoke",
+  "in the style of",
+  "originally performed by",
+  "made famous by",
+  "tribute to",
+  "backing track",
+  "piano cover",
+  "lullaby",
+  "ringtone",
+  "8-bit",
+  "8 bit",
+  "music box",
+  "prosound",
+  "party tyme",
+  "ameritz",
+  "hit crew",
+  "sings the hits",
+  "vitamin string quartet",
+] as const;
+
+/** Version/noise tokens ignored for core title similarity (kept for preference flags). */
+const TITLE_NOISE_TOKENS = new Set([
+  "clean", "radio", "edit", "edited", "version", "acoustic", "remix", "live",
+  "instrumental", "sped", "up", "slowed", "down", "official", "audio", "video",
+  "lyrics", "lyric", "hd", "4k", "music", "curse", "no",
+]);
+
+const TITLE_MIN_SCORE = 0.72;
+const ARTIST_MIN_SCORE = 0.55;
+const TITLE_COVERAGE_MIN = 0.8;
+
+export type SpotifyMatchCandidate = {
+  providerId: string;
+  title: string;
+  artist: string;
+  artists?: string[];
+  album?: string | null;
+  artworkUrl?: string | null;
+  previewUrl?: string | null;
+  externalUrl?: string | null;
+  durationMs?: number | null;
+  isrc?: string | null;
+  explicit?: boolean | null;
+};
+
+export type SpotifyMatchOk = {
+  status: "matched";
+  candidate: SpotifyMatchCandidate;
+  score: number;
+  reason: string;
+};
+
+export type SpotifyMatchMiss = {
+  status: "manual_fallback";
+  reason: string;
+};
+
+export type SpotifyMatchResult = SpotifyMatchOk | SpotifyMatchMiss;
+
+/** Lowercase, strip diacritics, normalize &/and/+, drop punctuation / feat. suffixes. */
+export function normalizeMusicMatchText(input: string): string {
+  return input
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/[\u2018\u2019\u201a\u201b'`]/g, "")
+    .replace(/[\u201c\u201d\u201e\u201f"]/g, "")
+    .replace(/[&+]/g, " and ")
+    .replace(/\b(feat\.?|ft\.?|featuring)\b.*$/i, "")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function tokenizeMusicMatch(input: string): string[] {
+  return normalizeMusicMatchText(input).split(" ").filter((t) => t.length > 0);
+}
+
+export function coreTitleTokens(input: string): string[] {
+  return tokenizeMusicMatch(input).filter((t) => !TITLE_NOISE_TOKENS.has(t) && t.length > 1);
+}
+
+/** Strip YouTube/Vibo noise from a title while keeping meaningful version cues. */
+export function cleanMusicSearchTitle(title: string): string {
+  let out = title.replace(YOUTUBE_NOISE_RE, " ");
+  // Drop leftover " | Something" tails that aren't version cues.
+  out = out.replace(/\s*[|\-–—]\s*(?!.*\b(clean|radio|edit|acoustic|remix|live|instrumental|sped|slowed)\b).+$/i, "");
+  out = out.replace(/\s+/g, " ").trim();
+  // Re-assert kept version phrases still present if they were in the original.
+  const kept = [...title.matchAll(new RegExp(VERSION_KEEP_RE.source, "gi"))].map((m) => m[0]);
+  for (const phrase of kept) {
+    if (!new RegExp(`\\b${phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+")}\\b`, "i").test(out)) {
+      out = `${out} ${phrase}`.trim();
+    }
+  }
+  return out.replace(/\s+/g, " ").trim() || title.trim();
+}
+
+export function buildSpotifySearchQuery(title: string, artist?: string | null): string {
+  const cleanedTitle = cleanMusicSearchTitle(title);
+  const cleanedArtist = artist?.trim() ? artist.trim() : "";
+  return [cleanedTitle, cleanedArtist].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+}
+
+export function wantsCleanVersion(title: string, artist?: string | null): boolean {
+  return CLEAN_REQUEST_RE.test(`${title} ${artist ?? ""}`);
+}
+
+export function wantsCoverishVersion(title: string, artist?: string | null): boolean {
+  return COVERISH_REQUEST_RE.test(`${title} ${artist ?? ""}`);
+}
+
+export function isKaraokeishText(text: string): boolean {
+  const n = text.toLowerCase();
+  return KARAOKE_INDICATORS.some((ind) => n.includes(ind));
+}
+
+export function isKaraokeishCandidate(candidate: SpotifyMatchCandidate, allowCoverish: boolean): boolean {
+  if (allowCoverish) return false;
+  const blob = [
+    candidate.title,
+    candidate.album ?? "",
+    candidate.artist,
+    ...(candidate.artists ?? []),
+  ].join(" ");
+  return isKaraokeishText(blob);
+}
+
+function tokenOverlap(a: string[], b: string[]): number {
+  if (!a.length || !b.length) return 0;
+  const setB = new Set(b);
+  let inter = 0;
+  for (const t of a) if (setB.has(t)) inter += 1;
+  const union = new Set([...a, ...b]).size;
+  return union ? inter / union : 0;
+}
+
+function tokenCoverage(query: string[], candidate: string[]): number {
+  if (!query.length) return 1;
+  const setC = new Set(candidate);
+  let hit = 0;
+  for (const t of query) if (setC.has(t)) hit += 1;
+  return hit / query.length;
+}
+
+/** Cheap normalized Levenshtein ratio for short titles (e.g. DtMF). */
+export function stringSimilarity(a: string, b: string): number {
+  const s = normalizeMusicMatchText(a);
+  const t = normalizeMusicMatchText(b);
+  if (!s && !t) return 1;
+  if (!s || !t) return 0;
+  if (s === t) return 1;
+  const m = s.length;
+  const n = t.length;
+  const dp = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = s[i - 1] === t[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+    }
+  }
+  return 1 - dp[m][n] / Math.max(m, n);
+}
+
+function titleScore(queryTitle: string, candidateTitle: string): { score: number; ok: boolean; reason?: string } {
+  const qCore = coreTitleTokens(queryTitle);
+  const cCore = coreTitleTokens(candidateTitle);
+  const qNorm = normalizeMusicMatchText(cleanMusicSearchTitle(queryTitle));
+  const cNorm = normalizeMusicMatchText(candidateTitle);
+
+  if (!qCore.length && !qNorm) return { score: 0, ok: false, reason: "Empty title." };
+
+  // Very short titles (DtMF, etc.): demand near-exact normalized equality.
+  if (qNorm.length > 0 && qNorm.length <= 5) {
+    const sim = stringSimilarity(qNorm, cNorm);
+    if (sim < 0.9 && cNorm !== qNorm && !cNorm.split(" ").includes(qNorm)) {
+      return { score: sim, ok: false, reason: `Short title "${qNorm}" did not match "${cNorm}".` };
+    }
+    return { score: Math.max(sim, 0.95), ok: true };
+  }
+
+  const overlap = tokenOverlap(qCore, cCore);
+  const coverage = tokenCoverage(qCore, cCore);
+  const sim = stringSimilarity(qCore.join(" "), cCore.join(" "));
+  const score = Math.max(overlap, sim * 0.95);
+
+  if (coverage < TITLE_COVERAGE_MIN) {
+    return { score, ok: false, reason: `Title coverage too low (${coverage.toFixed(2)}).` };
+  }
+  if (score < TITLE_MIN_SCORE) {
+    return { score, ok: false, reason: `Title similarity too low (${score.toFixed(2)}).` };
+  }
+  return { score, ok: true };
+}
+
+function artistScore(
+  queryArtist: string | null | undefined,
+  candidate: SpotifyMatchCandidate,
+  opts: { allowCoverish?: boolean } = {},
+): { score: number; ok: boolean; reason?: string } {
+  const raw = (queryArtist ?? "").trim();
+  if (!raw) return { score: 1, ok: true };
+
+  // Karaoke/tribute catalogs rarely credit the original artist once the caller asked for that style.
+  if (opts.allowCoverish && isKaraokeishText([candidate.title, candidate.album ?? "", candidate.artist, ...(candidate.artists ?? [])].join(" "))) {
+    return { score: 0.7, ok: true };
+  }
+
+  const qTokens = tokenizeMusicMatch(raw).filter((t) => t !== "and" && t.length > 1);
+  const artistStrings = [
+    candidate.artist,
+    ...(candidate.artists ?? []),
+    (candidate.artists ?? []).join(" "),
+  ].filter(Boolean);
+  const cBlob = artistStrings.join(" ");
+  const cTokens = tokenizeMusicMatch(cBlob).filter((t) => t !== "and" && t.length > 1);
+
+  const coverage = tokenCoverage(qTokens, cTokens);
+  const overlap = tokenOverlap(qTokens, cTokens);
+  const sim = stringSimilarity(raw, candidate.artist);
+  const score = Math.max(coverage, overlap, sim);
+
+  // Require most query artist tokens to appear somewhere in the candidate artists.
+  if (coverage < ARTIST_MIN_SCORE && score < 0.75) {
+    return { score, ok: false, reason: `Artist mismatch (coverage ${coverage.toFixed(2)}).` };
+  }
+  if (qTokens.length >= 2 && coverage < 0.5) {
+    return { score, ok: false, reason: `Artist tokens missing (coverage ${coverage.toFixed(2)}).` };
+  }
+  if (score < ARTIST_MIN_SCORE) {
+    return { score, ok: false, reason: `Artist similarity too low (${score.toFixed(2)}).` };
+  }
+  return { score, ok: true };
+}
+
+export function scoreSpotifyCandidate(
+  input: { title: string; artist?: string | null },
+  candidate: SpotifyMatchCandidate,
+): { ok: boolean; score: number; reason: string } {
+  const allowCoverish = wantsCoverishVersion(input.title, input.artist);
+  if (isKaraokeishCandidate(candidate, allowCoverish)) {
+    return { ok: false, score: 0, reason: "Rejected karaoke/tribute/cover-style candidate." };
+  }
+
+  if (wantsCleanVersion(input.title, input.artist) && candidate.explicit === true) {
+    return { ok: false, score: 0, reason: "Rejected explicit track because input asked for clean/radio edit." };
+  }
+
+  const title = titleScore(input.title, candidate.title);
+  if (!title.ok) {
+    return { ok: false, score: title.score, reason: title.reason ?? "Title did not match." };
+  }
+
+  const artist = artistScore(input.artist, candidate, { allowCoverish });
+  if (!artist.ok) {
+    return { ok: false, score: artist.score, reason: artist.reason ?? "Artist did not match." };
+  }
+
+  const score = title.score * 0.65 + artist.score * 0.35;
+  return {
+    ok: true,
+    score,
+    reason: `Verified title+artist (score ${score.toFixed(2)}).`,
+  };
+}
+
+/** Pick the highest-scoring candidate that passes strict title+artist verification. */
+export function pickStrictSpotifyMatch(
+  input: { title: string; artist?: string | null },
+  candidates: SpotifyMatchCandidate[],
+): SpotifyMatchResult {
+  if (!candidates.length) {
+    return { status: "manual_fallback", reason: "No Spotify candidates returned." };
+  }
+
+  const wantsClean = wantsCleanVersion(input.title, input.artist);
+  let best: { candidate: SpotifyMatchCandidate; score: number; reason: string } | null = null;
+  const rejections: string[] = [];
+
+  for (const candidate of candidates) {
+    const scored = scoreSpotifyCandidate(input, candidate);
+    if (!scored.ok) {
+      rejections.push(`${candidate.title} — ${scored.reason}`);
+      continue;
+    }
+    // Prefer non-explicit when the input asked for clean (even if explicit slipped through as unknown).
+    const preferBoost = wantsClean && candidate.explicit === false ? 0.02 : 0;
+    const score = scored.score + preferBoost;
+    if (!best || score > best.score) {
+      best = { candidate, score, reason: scored.reason };
+    }
+  }
+
+  if (!best) {
+    const reason = wantsClean
+      ? "No verified non-explicit Spotify match; keeping manual."
+      : rejections[0]
+        ? `No verified Spotify match (${rejections[0]}).`
+        : "No verified Spotify match.";
+    return { status: "manual_fallback", reason };
+  }
+
+  return {
+    status: "matched",
+    candidate: best.candidate,
+    score: best.score,
+    reason: best.reason,
+  };
+}
+
+export type MusicSearchFn = (
+  query: string,
+  opts: { providers: ["spotify"]; limit: number },
+) => Promise<{
+  results: Array<{
+    providerId: string;
+    title: string;
+    artist: string;
+    album?: string | null;
+    artworkUrl?: string | null;
+    previewUrl?: string | null;
+    externalUrl?: string | null;
+    durationMs?: number | null;
+    isrc?: string | null;
+    explicit?: boolean | null;
+  }>;
+}>;
+
+export async function matchSpotifyTrackStrict(
+  title: string,
+  artist: string | null | undefined,
+  searchFn?: MusicSearchFn,
+): Promise<SpotifyMatchResult> {
+  const search = searchFn ?? (async (q, opts) => {
+    const { searchMusic } = await import("@/lib/music");
+    return searchMusic(q, opts);
+  });
+
+  const query = buildSpotifySearchQuery(title, artist);
+  if (!query) return { status: "manual_fallback", reason: "Empty search query." };
+
+  try {
+    const result = await search(query, { providers: ["spotify"], limit: 10 });
+    const candidates: SpotifyMatchCandidate[] = (result.results ?? []).map((hit) => ({
+      providerId: hit.providerId,
+      title: hit.title,
+      artist: hit.artist,
+      artists: hit.artist ? hit.artist.split(",").map((a) => a.trim()).filter(Boolean) : [],
+      album: hit.album ?? null,
+      artworkUrl: hit.artworkUrl ?? null,
+      previewUrl: hit.previewUrl ?? null,
+      externalUrl: hit.externalUrl ?? null,
+      durationMs: hit.durationMs ?? null,
+      isrc: hit.isrc ?? null,
+      explicit: hit.explicit ?? null,
+    }));
+    return pickStrictSpotifyMatch({ title, artist }, candidates);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Spotify search failed.";
+    return { status: "manual_fallback", reason: message };
+  }
+}
+
+function applySpotifyMatchToRow(row: PlannedSongRow, match: SpotifyMatchResult): void {
+  if (match.status === "matched") {
+    const hit = match.candidate;
+    row.provider = "spotify";
+    row.provider_id = hit.providerId;
+    // Keep the couple's original title/artist; only fill missing artwork from Spotify.
+    row.artwork_url = row.artwork_url || hit.artworkUrl || null;
+    row.preview_url = row.preview_url || hit.previewUrl || null;
+    row.external_url = row.external_url || hit.externalUrl || null;
+    row.album = row.album || hit.album || null;
+    row.duration_ms = row.duration_ms ?? hit.durationMs ?? null;
+    row.isrc = row.isrc || hit.isrc || null;
+    row.matched_spotify = true;
+    row.match_status = "matched";
+    row.match_reason = match.reason;
+    row.matched_spotify_title = hit.title;
+    row.matched_spotify_artist = hit.artist;
+    return;
+  }
+  row.provider = "manual";
+  row.provider_id = null;
+  row.matched_spotify = false;
+  row.match_status = "manual_fallback";
+  row.match_reason = match.reason;
+  row.matched_spotify_title = null;
+  row.matched_spotify_artist = null;
 }
 
 export async function savePlannerAnswers(
@@ -279,12 +703,27 @@ export async function savePlannerAnswers(
   };
 }
 
+export type SongMatchReport = {
+  id: string;
+  title: string;
+  artist: string | null;
+  sort_order: number;
+  provider: string;
+  provider_id: string | null;
+  matched_spotify: boolean;
+  match_status: PlannedSongRow["match_status"];
+  match_reason: string | null;
+  matched_spotify_title: string | null;
+  matched_spotify_artist: string | null;
+};
+
 export type AddSongsResult = {
   added: number;
   skipped: number;
   matched_spotify: number;
+  manual_fallback: number;
   errors: { index: number; title?: string; error: string }[];
-  songs: { id: string; title: string; artist: string | null; sort_order: number; provider: string; provider_id: string | null; matched_spotify: boolean }[];
+  songs: SongMatchReport[];
   skipped_songs: { title: string; artist: string | null; reason: string }[];
 };
 
@@ -293,7 +732,7 @@ export async function addPlannerSongs(
   eventId: string,
   sectionId: string,
   songs: AddSongItem[],
-  opts: { match_spotify?: boolean } = {},
+  opts: { match_spotify?: boolean; searchFn?: MusicSearchFn } = {},
 ): Promise<AddSongsResult> {
   const { data: section, error: secErr } = await admin
     .from("planning_sections")
@@ -321,26 +760,10 @@ export async function addPlannerSongs(
   const planned = planSongWrites(songs, existingKeys, startOrder);
 
   if (opts.match_spotify === true) {
-    const { searchMusic } = await import("@/lib/music");
     for (const row of planned.toInsert) {
       if (row.provider === "spotify" && row.provider_id) continue;
-      try {
-        const q = [row.title, row.artist].filter(Boolean).join(" ");
-        const result = await searchMusic(q, { providers: ["spotify"], limit: 1 });
-        const hit = result.results[0];
-        if (!hit) continue;
-        row.provider = "spotify";
-        row.provider_id = hit.providerId;
-        row.artwork_url = row.artwork_url || hit.artworkUrl || null;
-        row.preview_url = row.preview_url || hit.previewUrl || null;
-        row.external_url = row.external_url || hit.externalUrl || null;
-        row.album = row.album || hit.album || null;
-        row.duration_ms = row.duration_ms ?? hit.durationMs ?? null;
-        row.isrc = row.isrc || hit.isrc || null;
-        row.matched_spotify = true;
-      } catch {
-        // Best-effort: leave as manual / provided fields.
-      }
+      const match = await matchSpotifyTrackStrict(row.title, row.artist, opts.searchFn);
+      applySpotifyMatchToRow(row, match);
     }
   }
 
@@ -382,6 +805,10 @@ export async function addPlannerSongs(
       provider: row.provider,
       provider_id: row.provider_id,
       matched_spotify: row.matched_spotify,
+      match_status: row.match_status,
+      match_reason: row.match_reason,
+      matched_spotify_title: row.matched_spotify_title,
+      matched_spotify_artist: row.matched_spotify_artist,
     });
   }
 
@@ -389,10 +816,360 @@ export async function addPlannerSongs(
     added: inserted.length,
     skipped: planned.skipped.length,
     matched_spotify: inserted.filter((s) => s.matched_spotify).length,
+    manual_fallback: inserted.filter((s) => s.match_status === "manual_fallback").length,
     errors,
     songs: inserted,
     skipped_songs: planned.skipped,
   };
+}
+
+/** Spotify metadata fields cleared when reverting to manual. */
+export const SPOTIFY_CLEAR_FIELDS = {
+  provider: "manual" as const,
+  provider_id: null,
+  preview_url: null,
+  external_url: null,
+  album: null,
+  duration_ms: null,
+  isrc: null,
+};
+
+export type UpdateSongInput = {
+  title?: string | null;
+  artist?: string | null;
+  notes?: string | null;
+  note?: string | null;
+  comment?: string | null;
+  is_must_play?: boolean;
+  is_do_not_play?: boolean;
+  must_play?: boolean;
+  do_not_play?: boolean;
+  sort_order?: number | null;
+  artwork_url?: string | null;
+  cover_art_url?: string | null;
+  preview_url?: string | null;
+  external_url?: string | null;
+  album?: string | null;
+  duration_ms?: number | null;
+  isrc?: string | null;
+  spotify_id?: string | null;
+  spotify_uri?: string | null;
+  provider?: "spotify" | "apple" | "youtube" | "manual" | null;
+  provider_id?: string | null;
+  clear_spotify?: boolean;
+  rematch_spotify?: boolean;
+};
+
+export function buildSongUpdatePatch(
+  existing: {
+    title: string;
+    artist: string | null;
+    note: string | null;
+    artwork_url: string | null;
+    provider: string;
+    provider_id: string | null;
+  },
+  input: UpdateSongInput,
+  rematch?: SpotifyMatchResult | null,
+): { patch: Record<string, unknown>; match_status: string | null; match_reason: string | null; matched_spotify_title: string | null; matched_spotify_artist: string | null } {
+  const patch: Record<string, unknown> = {};
+  let match_status: string | null = null;
+  let match_reason: string | null = null;
+  let matched_spotify_title: string | null = null;
+  let matched_spotify_artist: string | null = null;
+
+  if ("title" in input && input.title != null) {
+    const title = String(input.title).trim();
+    if (!title) throw new Error("Song title is required.");
+    patch.title = title;
+  }
+  if ("artist" in input) {
+    patch.artist = input.artist == null ? null : String(input.artist).trim() || null;
+  }
+  if ("notes" in input || "note" in input || "comment" in input) {
+    const noteRaw = input.note ?? input.notes ?? input.comment ?? null;
+    patch.note = noteRaw == null ? null : String(noteRaw).trim() || null;
+  }
+  if ("is_must_play" in input || "must_play" in input) {
+    patch.must_play = input.is_must_play === true || input.must_play === true;
+  }
+  if ("is_do_not_play" in input || "do_not_play" in input) {
+    patch.do_not_play = input.is_do_not_play === true || input.do_not_play === true;
+  }
+  if ("sort_order" in input && typeof input.sort_order === "number" && Number.isFinite(input.sort_order)) {
+    patch.sort_order = input.sort_order;
+  }
+  if ("artwork_url" in input || "cover_art_url" in input) {
+    const art = input.cover_art_url ?? input.artwork_url ?? null;
+    patch.artwork_url = art == null ? null : String(art).trim() || null;
+  }
+  for (const key of ["preview_url", "external_url", "album", "isrc"] as const) {
+    if (key in input) {
+      const v = input[key];
+      patch[key] = v == null ? null : String(v).trim() || null;
+    }
+  }
+  if ("duration_ms" in input) {
+    patch.duration_ms = typeof input.duration_ms === "number" && Number.isFinite(input.duration_ms) ? input.duration_ms : null;
+  }
+
+  if (input.clear_spotify === true) {
+    Object.assign(patch, SPOTIFY_CLEAR_FIELDS);
+    match_status = "cleared";
+    match_reason = "Cleared Spotify link; kept title/artist/artwork.";
+  } else if (rematch) {
+    if (rematch.status === "matched") {
+      const hit = rematch.candidate;
+      patch.provider = "spotify";
+      patch.provider_id = hit.providerId;
+      patch.preview_url = hit.previewUrl ?? null;
+      patch.external_url = hit.externalUrl ?? null;
+      patch.album = hit.album ?? null;
+      patch.duration_ms = hit.durationMs ?? null;
+      patch.isrc = hit.isrc ?? null;
+      if (!("artwork_url" in patch)) {
+        const currentArt = ("artwork_url" in patch ? patch.artwork_url : existing.artwork_url) as string | null;
+        if (!currentArt && hit.artworkUrl) patch.artwork_url = hit.artworkUrl;
+      }
+      match_status = "matched";
+      match_reason = rematch.reason;
+      matched_spotify_title = hit.title;
+      matched_spotify_artist = hit.artist;
+    } else {
+      Object.assign(patch, SPOTIFY_CLEAR_FIELDS);
+      match_status = "manual_fallback";
+      match_reason = rematch.reason;
+    }
+  } else {
+    const spotifyId = extractSpotifyId(input);
+    if (spotifyId) {
+      patch.provider = "spotify";
+      patch.provider_id = spotifyId;
+    } else if (input.provider === "manual" || input.provider === "apple" || input.provider === "youtube" || input.provider === "spotify") {
+      patch.provider = input.provider;
+      if ("provider_id" in input) {
+        patch.provider_id = input.provider_id == null ? null : String(input.provider_id).trim() || null;
+      }
+    }
+  }
+
+  if (!Object.keys(patch).length) throw new Error("No song fields were provided.");
+  // Never overwrite couple title/artist with Spotify names.
+  void existing;
+  return { patch, match_status, match_reason, matched_spotify_title, matched_spotify_artist };
+}
+
+export async function updatePlannerSong(
+  admin: SupabaseClient,
+  eventId: string,
+  songId: string,
+  input: UpdateSongInput,
+  opts: { searchFn?: MusicSearchFn } = {},
+): Promise<Record<string, unknown>> {
+  const { data: song, error } = await admin
+    .from("planning_songs")
+    .select("id, event_id, section_id, title, artist, note, artwork_url, provider, provider_id, preview_url, external_url, album, duration_ms, isrc, must_play, do_not_play, sort_order")
+    .eq("id", songId)
+    .eq("event_id", eventId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!song) throw new Error("That song is not on this event.");
+
+  let rematch: SpotifyMatchResult | null = null;
+  if (input.rematch_spotify === true) {
+    const title = ("title" in input && input.title != null ? String(input.title).trim() : String(song.title ?? ""));
+    const artist =
+      "artist" in input
+        ? (input.artist == null ? null : String(input.artist).trim() || null)
+        : ((song.artist as string | null) ?? null);
+    rematch = await matchSpotifyTrackStrict(title, artist, opts.searchFn);
+  }
+
+  const built = buildSongUpdatePatch(
+    {
+      title: String(song.title ?? ""),
+      artist: (song.artist as string | null) ?? null,
+      note: (song.note as string | null) ?? null,
+      artwork_url: (song.artwork_url as string | null) ?? null,
+      provider: String(song.provider ?? "manual"),
+      provider_id: (song.provider_id as string | null) ?? null,
+    },
+    input,
+    rematch,
+  );
+
+  const { error: upErr } = await admin
+    .from("planning_songs")
+    .update(built.patch)
+    .eq("id", songId)
+    .eq("event_id", eventId);
+  if (upErr) throw new Error(upErr.message);
+
+  return {
+    ok: true,
+    song_id: songId,
+    event_id: eventId,
+    ...built.patch,
+    match_status: built.match_status,
+    match_reason: built.match_reason,
+    matched_spotify_title: built.matched_spotify_title,
+    matched_spotify_artist: built.matched_spotify_artist,
+  };
+}
+
+export async function deletePlannerSongs(
+  admin: SupabaseClient,
+  eventId: string,
+  songIds: string[],
+): Promise<{ ok: true; deleted: number; deleted_ids: string[] }> {
+  const ids = [...new Set(songIds.map((id) => String(id).trim()).filter(Boolean))];
+  if (!ids.length) throw new Error("song_ids is required.");
+  for (const id of ids) {
+    if (!/^[0-9a-f-]{36}$/i.test(id)) throw new Error(`Invalid song_id: ${id}`);
+  }
+
+  const { data: rows, error } = await admin
+    .from("planning_songs")
+    .select("id, event_id")
+    .in("id", ids);
+  if (error) throw new Error(error.message);
+
+  const found = new Map((rows ?? []).map((r) => [r.id as string, r.event_id as string]));
+  const missing = ids.filter((id) => !found.has(id));
+  if (missing.length) throw new Error(`Song(s) not found: ${missing.join(", ")}`);
+  const wrongEvent = ids.filter((id) => found.get(id) !== eventId);
+  if (wrongEvent.length) throw new Error(`Song(s) do not belong to this event: ${wrongEvent.join(", ")}`);
+
+  const { error: delErr } = await admin.from("planning_songs").delete().in("id", ids).eq("event_id", eventId);
+  if (delErr) throw new Error(delErr.message);
+  return { ok: true, deleted: ids.length, deleted_ids: ids };
+}
+
+export type RematchSongDetail = {
+  song_id: string;
+  title: string;
+  artist: string | null;
+  section_id: string;
+  action: "kept_verified" | "updated_match" | "reverted_to_manual" | "stayed_manual";
+  match_reason: string | null;
+  matched_spotify_title?: string | null;
+  matched_spotify_artist?: string | null;
+  previous_provider?: string | null;
+  previous_provider_id?: string | null;
+};
+
+export type RematchSongsResult = {
+  dry_run: boolean;
+  total: number;
+  kept_verified: number;
+  updated_match: number;
+  reverted_to_manual: number;
+  stayed_manual: number;
+  changes: RematchSongDetail[];
+};
+
+export function decideRematchAction(
+  song: { provider: string; provider_id: string | null },
+  match: SpotifyMatchResult,
+): RematchSongDetail["action"] {
+  const hadSpotify = song.provider === "spotify" && Boolean(song.provider_id);
+  if (match.status === "matched") {
+    if (hadSpotify && song.provider_id === match.candidate.providerId) return "kept_verified";
+    return "updated_match";
+  }
+  if (hadSpotify) return "reverted_to_manual";
+  return "stayed_manual";
+}
+
+export async function rematchPlannerSongs(
+  admin: SupabaseClient,
+  eventId: string,
+  opts: { section_id?: string | null; dry_run?: boolean; searchFn?: MusicSearchFn } = {},
+): Promise<RematchSongsResult> {
+  const dryRun = opts.dry_run === true;
+  let q = admin
+    .from("planning_songs")
+    .select("id, section_id, title, artist, artwork_url, provider, provider_id, note, must_play, do_not_play, sort_order")
+    .eq("event_id", eventId)
+    .is("hidden_at", null)
+    .order("sort_order", { ascending: true });
+  if (opts.section_id) q = q.eq("section_id", opts.section_id);
+
+  const { data: songs, error } = await q;
+  if (error) throw new Error(error.message);
+
+  const summary: RematchSongsResult = {
+    dry_run: dryRun,
+    total: (songs ?? []).length,
+    kept_verified: 0,
+    updated_match: 0,
+    reverted_to_manual: 0,
+    stayed_manual: 0,
+    changes: [],
+  };
+
+  for (const song of songs ?? []) {
+    const title = String(song.title ?? "");
+    const artist = (song.artist as string | null) ?? null;
+    const match = await matchSpotifyTrackStrict(title, artist, opts.searchFn);
+    const action = decideRematchAction(
+      { provider: String(song.provider ?? "manual"), provider_id: (song.provider_id as string | null) ?? null },
+      match,
+    );
+
+    summary[action] += 1;
+
+    if (action === "kept_verified" || action === "stayed_manual") {
+      continue;
+    }
+
+    const detail: RematchSongDetail = {
+      song_id: song.id as string,
+      title,
+      artist,
+      section_id: song.section_id as string,
+      action,
+      match_reason: match.status === "matched" ? match.reason : match.reason,
+      previous_provider: (song.provider as string | null) ?? null,
+      previous_provider_id: (song.provider_id as string | null) ?? null,
+    };
+
+    if (match.status === "matched") {
+      detail.matched_spotify_title = match.candidate.title;
+      detail.matched_spotify_artist = match.candidate.artist;
+      if (!dryRun) {
+        const patch: Record<string, unknown> = {
+          provider: "spotify",
+          provider_id: match.candidate.providerId,
+          preview_url: match.candidate.previewUrl ?? null,
+          external_url: match.candidate.externalUrl ?? null,
+          album: match.candidate.album ?? null,
+          duration_ms: match.candidate.durationMs ?? null,
+          isrc: match.candidate.isrc ?? null,
+        };
+        if (!(song.artwork_url as string | null) && match.candidate.artworkUrl) {
+          patch.artwork_url = match.candidate.artworkUrl;
+        }
+        const { error: upErr } = await admin
+          .from("planning_songs")
+          .update(patch)
+          .eq("id", song.id)
+          .eq("event_id", eventId);
+        if (upErr) throw new Error(upErr.message);
+      }
+    } else if (!dryRun) {
+      const { error: upErr } = await admin
+        .from("planning_songs")
+        .update({ ...SPOTIFY_CLEAR_FIELDS })
+        .eq("id", song.id)
+        .eq("event_id", eventId);
+      if (upErr) throw new Error(upErr.message);
+    }
+
+    summary.changes.push(detail);
+  }
+
+  return summary;
 }
 
 export async function updatePlannerSectionFields(

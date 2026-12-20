@@ -115,16 +115,28 @@ describe("mcp app migration tools", () => {
     assert.match(auth, /comms_send_app_migration_batch/);
     assert.match(auth, /planning_save_answers/);
     assert.match(auth, /planning_add_songs/);
+    assert.match(auth, /planning_update_song/);
+    assert.match(auth, /planning_delete_songs/);
+    assert.match(auth, /planning_rematch_songs/);
     assert.match(auth, /MIGRATION_SKIP_XOS_APPROVAL_TOOLS/);
     assert.match(office, /"planning_save_answers"/);
     assert.match(office, /"planning_add_songs"/);
+    assert.match(office, /"planning_update_song"/);
+    assert.match(office, /"planning_delete_songs"/);
+    assert.match(office, /"planning_rematch_songs"/);
     assert.match(docs, /planning_save_answers/);
     assert.match(docs, /planning_add_songs/);
+    assert.match(docs, /planning_update_song/);
+    assert.match(docs, /planning_delete_songs/);
+    assert.match(docs, /planning_rematch_songs/);
     assert.deepEqual([...MIGRATION_SKIP_XOS_APPROVAL_TOOLS], [
       "events_set_planning_template",
       "comms_send_app_migration_batch",
       "planning_save_answers",
       "planning_add_songs",
+      "planning_update_song",
+      "planning_delete_songs",
+      "planning_rematch_songs",
     ]);
   });
 

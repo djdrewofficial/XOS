@@ -50,6 +50,9 @@ export const MIGRATION_SKIP_XOS_APPROVAL_TOOLS = [
   // Group B planner writes (answers + songs):
   "planning_save_answers",
   "planning_add_songs",
+  "planning_update_song",
+  "planning_delete_songs",
+  "planning_rematch_songs",
 ] as const;
 
 const ALWAYS_HUMAN = new Set<string>(ALWAYS_HUMAN_APPROVAL_TOOLS);

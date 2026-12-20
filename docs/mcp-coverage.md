@@ -30,7 +30,7 @@ Signing URLs and other client secret links are stored for the admin approval scr
 | Helper visibility, required fields, and automatic triggers | `helpers_update` with `visibility_json`. Omitting that object does not change visibility. |
 | Template schedule and visibility columns | `email_templates_update` with `schedule_json`. Omitting it does not change the schedule. |
 | Planner template questions and event planner sections/questions | `planner_questions` and `planner_event_edit` (includes delete_section + attach_library_section for photobooth). |
-| Planner answers and songs (migration) | `planning_save_answers` and `planning_add_songs`. |
+| Planner answers and songs (migration) | `planning_save_answers`, `planning_add_songs`, `planning_update_song`, `planning_delete_songs`, and `planning_rematch_songs`. |
 | Venue and vendor contact rows | `venues_contact` and `vendors_contact`, deleted only when the row belongs to that parent. |
 | Per-event scheduled send that is due today | `comms_run_scheduled`. It sends the rendered messages it listed. It does not call the global cron. |
 | Spotify playlist sync and export | `spotify_sync_event` and `spotify_export`, only when a Spotify account is already connected. |

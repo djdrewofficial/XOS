@@ -29,6 +29,8 @@ export interface MusicTrack {
   durationMs?: number | null;
   previewUrl?: string | null;
   externalUrl?: string | null;
+  /** Spotify only — used by the strict planner song matcher. */
+  explicit?: boolean | null;
 }
 
 export type ProviderStatus = "ok" | "unconfigured" | "error";
@@ -148,6 +150,7 @@ async function searchSpotify(q: string, limit: number): Promise<MusicTrack[]> {
     durationMs: t.duration_ms ?? null,
     previewUrl: t.preview_url ?? null, // often null for new apps; fallback elsewhere
     externalUrl: t.external_urls?.spotify ?? null,
+    explicit: typeof t.explicit === "boolean" ? t.explicit : null,
   }));
 }
 
@@ -163,6 +166,7 @@ interface SpotifyTrackObj {
   name?: string;
   duration_ms?: number;
   preview_url?: string | null;
+  explicit?: boolean;
   external_ids?: { isrc?: string };
   external_urls?: { spotify?: string };
   artists?: { name: string }[];
@@ -181,6 +185,7 @@ function spotifyTrackToMusic(t: SpotifyTrackObj): MusicTrack {
     durationMs: t.duration_ms ?? null,
     previewUrl: t.preview_url ?? null,
     externalUrl: t.external_urls?.spotify ?? null,
+    explicit: typeof t.explicit === "boolean" ? t.explicit : null,
   };
 }
 
@@ -459,6 +464,7 @@ interface SpotifySearch {
       name: string;
       duration_ms?: number;
       preview_url?: string | null;
+      explicit?: boolean;
       external_ids?: { isrc?: string };
       external_urls?: { spotify?: string };
       artists?: { name: string }[];
