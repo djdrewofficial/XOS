@@ -34,11 +34,20 @@ export const ALWAYS_HUMAN_APPROVAL_TOOLS = [
   "timeclock_mark_unpaid",
   /** Couple-app broadcasts can hit every device — never auto-approve for trusted tokens. */
   "app_notifications_manual_send",
-  /** Migration batches can email/text up to 50 clients — never auto-approve. */
+] as const;
+
+/**
+ * Vibo → Xpress App migration: these two tools skip Agent Access / master-admin
+ * receipts for every MCP auth mode (trusted API tokens and OAuth sessions).
+ * Re-enable approval by removing a name from this list after the migration.
+ */
+export const MIGRATION_SKIP_XOS_APPROVAL_TOOLS = [
+  "events_set_planning_template",
   "comms_send_app_migration_batch",
 ] as const;
 
 const ALWAYS_HUMAN = new Set<string>(ALWAYS_HUMAN_APPROVAL_TOOLS);
+const MIGRATION_SKIP = new Set<string>(MIGRATION_SKIP_XOS_APPROVAL_TOOLS);
 
 /** helpers_run alone may skip the XOS receipt when the token record allows it. */
 export function helpersRunSkipsXosApproval(
@@ -58,9 +67,15 @@ export function toolAlwaysNeedsHumanApproval(tool: {
   return false;
 }
 
+/** True for the temporary Vibo→Xpress App migration tools that always skip receipts. */
+export function toolSkipsXosApprovalForMigration(toolName: string): boolean {
+  return MIGRATION_SKIP.has(toolName);
+}
+
 /**
  * Whether a confirm tool may execute without creating an mcp_confirmations receipt.
- * Read only from mcp_service_tokens (helpers_skip_xos_approval and/or auto_approve).
+ * Read only from mcp_service_tokens (helpers_skip_xos_approval and/or auto_approve),
+ * except the temporary MIGRATION_SKIP_XOS_APPROVAL_TOOLS bypass.
  * Never from client-supplied arguments.
  */
 export function skipsXosApproval(
@@ -69,6 +84,8 @@ export function skipsXosApproval(
 ): boolean {
   if (!tool.confirm) return false;
   if (toolAlwaysNeedsHumanApproval(tool)) return false;
+  // Temporary: Vibo→Xpress App migration tools run immediately for all auth modes.
+  if (toolSkipsXosApprovalForMigration(tool.name)) return true;
   if (helpersRunSkipsXosApproval(tool.name, token)) return true;
   return token.auto_approve === true;
 }

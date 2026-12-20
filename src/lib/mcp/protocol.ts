@@ -1,6 +1,6 @@
 import { canonicalJson, sha256 } from "./crypto";
 import { auditView, hideClientLinks, redact } from "./redact";
-import { skipsXosApproval, tokenDecision, type ServiceTokenRow } from "./auth";
+import { skipsXosApproval, tokenDecision, toolSkipsXosApprovalForMigration, type ServiceTokenRow } from "./auth";
 import { idempotencyKeyError } from "./idempotency";
 import { missingScopes, scopesAllow } from "./scopes";
 import type { McpStore } from "./store";
@@ -624,7 +624,9 @@ function publicTool(tool: LiveTool, skipXosReceipt = false) {
     : skipXosReceipt
       ? tool.name === "helpers_run"
         ? " This token may run helpers_run without an Agent Access receipt. Chat approval is still expected before calling it."
-        : " This token is trusted, so this tool runs immediately without an Agent Access receipt. The run is still written to the audit log."
+        : toolSkipsXosApprovalForMigration(tool.name)
+          ? " Runs immediately without an Agent Access receipt (temporary Vibo→Xpress App migration bypass). The run is still written to the audit log."
+          : " This token is trusted, so this tool runs immediately without an Agent Access receipt. The run is still written to the audit log."
       : "";
   const draft = tool.scopes.some((scope) => scope.startsWith("comms."))
     ? " A chat host must still show a draft card for a human to accept. This confirmation id is not that card."

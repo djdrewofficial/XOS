@@ -924,9 +924,10 @@ export const officeTools: LiveTool[] = [
       return { ok: true };
     },
   },
+  // XOS approval bypassed for Vibo→Xpress App migration (see MIGRATION_SKIP_XOS_APPROVAL_TOOLS).
   {
     name: "events_set_planning_template",
-    description: "Switch the planner template. This re-seeds the planner and clears the event's current planner answers.",
+    description: "Switch the planner template. This re-seeds the planner and clears the event's current planner answers. Runs immediately without an Agent Access receipt (temporary Vibo→Xpress App migration bypass).",
     scopes: ["write.planning"],
     confirm: true,
     inputSchema: obj({ event_id: UUID, template_id: UUID }, ["event_id"]),
@@ -2283,10 +2284,11 @@ export const officeTools: LiveTool[] = [
       };
     },
   },
+  // XOS approval bypassed for Vibo→Xpress App migration (see MIGRATION_SKIP_XOS_APPROVAL_TOOLS).
   {
     name: "comms_send_app_migration_batch",
     description:
-      "Send the App Migration (Switch from Vibo) email and/or SMS to an explicit list of event ids (max 50). Defaults to the migration templates. Never sends to \"all\" — event_ids is required. Same pipeline as POST /api/app-migration/send. Requires settings edit plus the comms scopes for the channels you enable. Always needs Agent Access approval.",
+      "Send the App Migration (Switch from Vibo) email and/or SMS to an explicit list of event ids (max 50). Defaults to the migration templates. Never sends to \"all\" — event_ids is required. Same pipeline as POST /api/app-migration/send. Requires settings edit plus the comms scopes for the channels you enable. Runs immediately without an Agent Access receipt (temporary Vibo→Xpress App migration bypass).",
     scopes: ["write.settings"],
     confirm: true,
     inputSchema: obj(

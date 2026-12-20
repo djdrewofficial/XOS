@@ -94,7 +94,7 @@ Built in, any valid token:
 | events_update_financials | write.events, money | yes |
 | events_assign_staff | write.events, write.staff | |
 | events_remove_staff | write.events | yes |
-| events_set_planning_template | write.planning | yes |
+| events_set_planning_template | write.planning | no (migration bypass) |
 | planning_get | read.planning | Sections include `songs_enabled` / `song_limit` (Music-tab playlists = songs on + null/unlimited or limit ≥ 10), legacy `is_playlist`, and nested `songs` |
 | planner_event_edit | write.planning | `settings_json` may set section fields including legacy `is_playlist` (Music-tab membership uses null or song_limit ≥ 10) |
 | clients_list | read.clients | |
@@ -166,7 +166,7 @@ Built in, any valid token:
 | app_notifications_manual_send | write.settings | yes (always human) |
 | app_notifications_send_test | write.settings | yes |
 | comms_list_app_migration_events | write.settings | |
-| comms_send_app_migration_batch | write.settings, plus comms.email and/or comms.sms for the channels enabled | yes (always human) |
+| comms_send_app_migration_batch | write.settings, plus comms.email and/or comms.sms for the channels enabled | no (migration bypass) |
 | comms_send_email_template | comms.email, and comms.contract when the template attaches a document | yes |
 | comms_send_sms | comms.sms | yes |
 | comms_drain_outbox | comms.email, comms.sms | yes |
@@ -185,7 +185,7 @@ Built in, any valid token:
 
 `comms_send_email_template` queues the row the way a helper's send-email action does, then runs the same outbox.
 
-`comms_list_app_migration_events` and `comms_send_app_migration_batch` mirror `/app-migration` and `/api/app-migration/*` (settings edit). The batch tool always needs an explicit `event_ids` list (max 50), defaults to the Switch-from-Vibo templates, and uses the same Agent Access confirm receipt as other client-facing sends.
+`comms_list_app_migration_events` and `comms_send_app_migration_batch` mirror `/app-migration` and `/api/app-migration/*` (settings edit). The batch tool always needs an explicit `event_ids` list (max 50) and defaults to the Switch-from-Vibo templates. For the Vibo→Xpress App migration, `comms_send_app_migration_batch` and `events_set_planning_template` skip Agent Access receipts for all MCP auth modes (trusted API tokens and OAuth); scope checks and audit logging still apply. Re-enable approval by removing them from `MIGRATION_SKIP_XOS_APPROVAL_TOOLS` in `src/lib/mcp/auth.ts`.
 
 ## Not exposed
 
