@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  extractPrimaryArtist,
   pickVerifiedPreview,
   resolveMusicPreviewUrl,
+  splitArtistNames,
   type PreviewFetch,
 } from "./musicPreview.ts";
 import type { SpotifyMatchCandidate } from "./planningMcpWrites.ts";
@@ -145,6 +147,112 @@ describe("pickVerifiedPreview", () => {
     ]);
     assert.equal(picked, null);
   });
+
+  it("multi-artist: Back That Azz Up / Juvenile, Lil Wayne & Manny Fresh matches Juvenile", () => {
+    const picked = pickVerifiedPreview(
+      "Back That Azz Up",
+      "Juvenile, Lil Wayne & Manny Fresh",
+      [
+        cand({
+          providerId: "good",
+          title: "Back That Azz Up",
+          artist: "Juvenile",
+          previewUrl: "https://preview.example/back.mp3",
+        }),
+      ],
+    );
+    assert.ok(picked);
+    assert.equal(picked!.matchedTitle, "Back That Azz Up");
+    assert.equal(picked!.matchedArtist, "Juvenile");
+    assert.equal(picked!.url, "https://preview.example/back.mp3");
+  });
+
+  it("multi-artist prefers candidates that also credit featured artists", () => {
+    const picked = pickVerifiedPreview(
+      "Back That Azz Up",
+      "Juvenile, Lil Wayne & Manny Fresh",
+      [
+        cand({
+          providerId: "plain",
+          title: "Back That Azz Up",
+          artist: "Juvenile",
+          previewUrl: "https://preview.example/plain.mp3",
+        }),
+        cand({
+          providerId: "feat",
+          title: "Back That Azz Up (feat. Lil Wayne & Mannie Fresh)",
+          artist: "Juvenile",
+          previewUrl: "https://preview.example/feat.mp3",
+        }),
+      ],
+    );
+    assert.ok(picked);
+    assert.equal(picked!.url, "https://preview.example/feat.mp3");
+    assert.match(picked!.matchedTitle, /feat/i);
+  });
+
+  it("multi-artist still rejects karaoke / lullaby / wrong title", () => {
+    assert.equal(
+      pickVerifiedPreview("Back That Azz Up", "Juvenile, Lil Wayne & Manny Fresh", [
+        cand({
+          providerId: "karaoke",
+          title: "Back That Azz Up",
+          artist: "Karaoke Kit",
+          album: "In the Style of Juvenile",
+          previewUrl: "https://preview.example/k.mp3",
+        }),
+      ]),
+      null,
+    );
+
+    assert.equal(
+      pickVerifiedPreview("Back That Azz Up", "Juvenile, Lil Wayne & Manny Fresh", [
+        cand({
+          providerId: "wrong-title",
+          title: "Slow Motion",
+          artist: "Juvenile",
+          previewUrl: "https://preview.example/slow.mp3",
+        }),
+      ]),
+      null,
+    );
+
+    assert.equal(
+      pickVerifiedPreview("Back That Azz Up", "Juvenile, Lil Wayne & Manny Fresh", [
+        cand({
+          providerId: "remix",
+          title: "Back That Azz Up (Club Remix)",
+          artist: "Juvenile",
+          previewUrl: "https://preview.example/remix.mp3",
+        }),
+      ]),
+      null,
+    );
+  });
+});
+
+describe("extractPrimaryArtist / splitArtistNames", () => {
+  it("extracts Juvenile from a Vibo multi-artist string", () => {
+    assert.deepEqual(splitArtistNames("Juvenile, Lil Wayne & Manny Fresh"), [
+      "Juvenile",
+      "Lil Wayne",
+      "Manny Fresh",
+    ]);
+    assert.equal(extractPrimaryArtist("Juvenile, Lil Wayne & Manny Fresh"), "Juvenile");
+  });
+
+  it("handles feat./ft./x/with separators", () => {
+    assert.equal(extractPrimaryArtist("Drake feat. Rihanna"), "Drake");
+    assert.equal(extractPrimaryArtist("Drake ft. Rihanna"), "Drake");
+    assert.equal(extractPrimaryArtist("Drake featuring Rihanna"), "Drake");
+    assert.equal(extractPrimaryArtist("Calvin Harris x Disciples"), "Calvin Harris");
+    assert.equal(extractPrimaryArtist("Beyoncé with Jay-Z"), "Beyoncé");
+  });
+
+  it("leaves a single artist unchanged", () => {
+    assert.equal(extractPrimaryArtist("Bad Bunny"), "Bad Bunny");
+    assert.deepEqual(splitArtistNames("Bad Bunny"), ["Bad Bunny"]);
+  });
 });
 
 describe("resolveMusicPreviewUrl (mocked fetch)", () => {
@@ -242,5 +350,51 @@ describe("resolveMusicPreviewUrl (mocked fetch)", () => {
 
     const result = await resolveMusicPreviewUrl("Titi Me Pregunto", "Bad Bunny", { fetchFn });
     assert.equal(result.url, null);
+  });
+
+  it("retries iTunes with primaryArtist when the full multi-artist query misses", async () => {
+    const seenTerms: string[] = [];
+    const fetchFn: PreviewFetch = async (url) => {
+      if (url.includes("itunes.apple.com")) {
+        const term = decodeURIComponent((url.match(/term=([^&]+)/) ?? [])[1] ?? "");
+        seenTerms.push(term);
+        // Full multi-artist misspelled query returns nothing useful.
+        if (/Manny Fresh/i.test(term)) {
+          return jsonResponse({ results: [] });
+        }
+        // Primary-artist retry finds Juvenile's track.
+        if (/^Juvenile\b/i.test(term) && /Back That Azz Up/i.test(term)) {
+          return jsonResponse({
+            results: [
+              {
+                trackId: 42,
+                trackName: "Back That Azz Up",
+                artistName: "Juvenile",
+                previewUrl: "https://itunes.example/back.m4a",
+              },
+            ],
+          });
+        }
+        return jsonResponse({ results: [] });
+      }
+      if (url.includes("api.deezer.com")) {
+        return jsonResponse({ data: [] });
+      }
+      return jsonResponse({}, false);
+    };
+
+    const result = await resolveMusicPreviewUrl(
+      "Back That Azz Up",
+      "Juvenile, Lil Wayne & Manny Fresh",
+      { fetchFn },
+    );
+    assert.equal(result.source, "itunes");
+    assert.equal(result.url, "https://itunes.example/back.m4a");
+    assert.equal(result.matchedArtist, "Juvenile");
+    assert.ok(seenTerms.some((t) => /Manny Fresh/i.test(t)), "searched full artist first");
+    assert.ok(
+      seenTerms.some((t) => /^Juvenile\b/i.test(t) && !/Lil Wayne/i.test(t)),
+      "retried with primary artist",
+    );
   });
 });
