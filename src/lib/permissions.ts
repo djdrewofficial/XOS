@@ -46,7 +46,7 @@ export const MODULES: ModuleDef[] = [
   { key: "payroll", label: "Payroll", routes: ["/payroll", "/time-clock"] },
   { key: "reports", label: "Reports", routes: ["/reports"] },
   // /staff/settings is longer than /staff, so moduleForPath maps it here (settings edit).
-  { key: "settings", label: "Settings", routes: ["/settings", "/staff/settings"] },
+  { key: "settings", label: "Settings", routes: ["/settings", "/staff/settings", "/app-migration"] },
   // The photo gallery (photobooth.xpressdjs.com) is its own app; this row decides who
   // XOS signs in there (/sso/gallery): Edit = gallery admin, View = gallery editor.
   { key: "gallery", label: "Photo Gallery", routes: [] },

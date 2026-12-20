@@ -51,6 +51,7 @@ import {
   faComments,
   faHouse,
   faWallet,
+  faMobileScreen,
 } from "@fortawesome/free-solid-svg-icons";
 
 type NavItem = { href: string; label: string; icon: IconDefinition; module: string };
@@ -167,6 +168,7 @@ const SECTIONS: { heading: string; items: Entry[] }[] = [
         items: [
           { href: "/settings/notifications", label: "Notifications", icon: faBell, module: "settings" },
           { href: "/settings/app-notifications", label: "App Notifications", icon: faBell, module: "settings" },
+          { href: "/app-migration", label: "App Migration", icon: faMobileScreen, module: "settings" },
           { href: "/settings/briefings", label: "Daily Briefing", icon: faSun, module: "settings" },
           { href: "/settings/assistant", label: "AI", icon: faRobot, module: "settings" },
           { href: "/settings/fireflies", label: "Fireflies", icon: faComments, module: "settings" },
