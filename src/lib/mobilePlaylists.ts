@@ -37,7 +37,9 @@ export async function loadEventPlaylists(
       .order("sort_order"),
     rls
       .from("planning_songs")
-      .select("id, section_id, title, artist, note, external_url, requested_by, must_play, do_not_play, sort_order, hidden_at")
+      .select(
+        "id, section_id, title, artist, note, external_url, artwork_url, preview_url, requested_by, must_play, do_not_play, sort_order, hidden_at",
+      )
       .eq("event_id", eventId)
       .order("sort_order"),
   ]);
@@ -54,6 +56,8 @@ export async function loadEventPlaylists(
       artist: (row.artist as string | null) ?? null,
       note: (row.note as string | null) ?? null,
       externalUrl: (row.external_url as string | null) ?? null,
+      artworkUrl: (row.artwork_url as string | null) ?? null,
+      previewUrl: (row.preview_url as string | null) ?? null,
       requestedBy: (row.requested_by as string | null) ?? null,
       mustPlay: Boolean(row.must_play),
       doNotPlay: Boolean(row.do_not_play),

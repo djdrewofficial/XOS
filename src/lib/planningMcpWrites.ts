@@ -240,10 +240,21 @@ const YOUTUBE_NOISE_RE =
 const VERSION_KEEP_RE =
   /\b(clean(?:\s+version)?|radio\s+edit|edited|no\s+curse|acoustic|remix|live|instrumental|sped\s+up|slowed(?:\s+down)?)\b/gi;
 
+/** Known edition / version suffixes that may follow a dash after the real title. */
+const EDITION_DASH_SUFFIX_RE =
+  /^(?:clean(?:\s+version)?|radio\s+edit|edited|no\s+curse|explicit|single\s+version|album\s+version|acoustic(?:\s+version)?|remaster(?:ed)?(?:\s+\d{2,4})?|deluxe(?:\s+edition)?|expanded(?:\s+edition)?|remix|live(?:\s+version)?|instrumental(?:\s+version)?|sped\s+up|slowed(?:\s+down)?|from\b.+|feat\.?.+|ft\.?.+|featuring\b.+)$/i;
+
 const CLEAN_REQUEST_RE = /\b(clean(?:\s+version)?|radio\s+edit|edited|no\s+curse)\b/i;
 
 const COVERISH_REQUEST_RE =
   /\b(karaoke|instrumental|cover|piano|string|acoustic|lullaby|tribute|backing\s+track)\b/i;
+
+/** Remix / alt-mix tags on candidates — rejected unless the couple asked for them. */
+const REMIXISH_CANDIDATE_RE =
+  /\b(remix|club\s+mix|extended\s+mix|vip\s+mix|sped\s+up|slowed(?:\s+down)?|nightcore|8[\s-]?d(?:\s+audio)?)\b/i;
+
+const REMIXISH_REQUEST_RE =
+  /\b(remix|mix|sped\s+up|slowed(?:\s+down)?|nightcore|8[\s-]?d(?:\s+audio)?)\b/i;
 
 const KARAOKE_INDICATORS = [
   "karaoke",
@@ -328,11 +339,51 @@ export function coreTitleTokens(input: string): string[] {
   return tokenizeMusicMatch(input).filter((t) => !TITLE_NOISE_TOKENS.has(t) && t.length > 1);
 }
 
-/** Strip YouTube/Vibo noise from a title while keeping meaningful version cues. */
-export function cleanMusicSearchTitle(title: string): string {
+/**
+ * Strip YouTube/Vibo noise from a title while keeping meaningful version cues.
+ * When the title looks like `Artist - Actual Title` (left side matches the
+ * artist, or the right side is not a known edition tag), keep the actual title
+ * — never strip an arbitrary dash suffix down to just the artist name.
+ */
+export function cleanMusicSearchTitle(title: string, artist?: string | null): string {
   let out = title.replace(YOUTUBE_NOISE_RE, " ");
-  // Drop leftover " | Something" tails that aren't version cues.
-  out = out.replace(/\s*[|\-–—]\s*(?!.*\b(clean|radio|edit|acoustic|remix|live|instrumental|sped|slowed)\b).+$/i, "");
+  // Drop hashtag challenge spam ("#FlexLinedancechallenge").
+  out = out.replace(/#[\w.-]+/g, " ");
+  // Drop leftover " | Something" tails that aren't version cues (YouTube).
+  out = out.replace(/\s*[|]\s*(?!.*\b(clean|radio|edit|acoustic|remix|live|instrumental|sped|slowed)\b).+$/i, "");
+
+  const dashParts = out.match(/^(.+?)\s*[-–—]\s*(.+)$/);
+  if (dashParts) {
+    const left = dashParts[1].trim();
+    const right = dashParts[2].trim();
+    const leftNorm = normalizeMusicMatchText(left);
+    const artistNorm = artist?.trim() ? normalizeMusicMatchText(artist) : "";
+    const rightIsEdition = EDITION_DASH_SUFFIX_RE.test(right);
+    const leftTokens = tokenizeMusicMatch(left).filter((t) => t.length > 1);
+    const artistTokens = artist?.trim()
+      ? tokenizeMusicMatch(artist).filter((t) => t.length > 1)
+      : [];
+    const artistTokenHit =
+      leftTokens.length > 0 &&
+      artistTokens.length > 0 &&
+      leftTokens.filter((t) => artistTokens.includes(t)).length / leftTokens.length >= 0.8;
+    const leftMatchesArtist =
+      Boolean(artistNorm) &&
+      (leftNorm === artistNorm ||
+        artistNorm.includes(leftNorm) ||
+        leftNorm.includes(artistNorm) ||
+        artistTokenHit);
+
+    if (leftMatchesArtist && right) {
+      // "Cupid - FLEX dance song..." → keep "FLEX dance song..."
+      out = right;
+    } else if (rightIsEdition) {
+      // "Song - Remastered / Radio Edit / From ..." → keep the song title.
+      out = left;
+    }
+    // Otherwise keep the full "Left - Right" string (do not strip arbitrarily).
+  }
+
   out = out.replace(/\s+/g, " ").trim();
   // Re-assert kept version phrases still present if they were in the original.
   const kept = [...title.matchAll(new RegExp(VERSION_KEEP_RE.source, "gi"))].map((m) => m[0]);
@@ -345,7 +396,7 @@ export function cleanMusicSearchTitle(title: string): string {
 }
 
 export function buildSpotifySearchQuery(title: string, artist?: string | null): string {
-  const cleanedTitle = cleanMusicSearchTitle(title);
+  const cleanedTitle = cleanMusicSearchTitle(title, artist);
   const cleanedArtist = artist?.trim() ? artist.trim() : "";
   return [cleanedTitle, cleanedArtist].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
 }
@@ -356,6 +407,36 @@ export function wantsCleanVersion(title: string, artist?: string | null): boolea
 
 export function wantsCoverishVersion(title: string, artist?: string | null): boolean {
   return COVERISH_REQUEST_RE.test(`${title} ${artist ?? ""}`);
+}
+
+export function wantsRemixVersion(title: string, artist?: string | null): boolean {
+  return REMIXISH_REQUEST_RE.test(`${title} ${artist ?? ""}`);
+}
+
+export function isRemixishCandidate(candidate: SpotifyMatchCandidate, allowRemix: boolean): boolean {
+  if (allowRemix) return false;
+  const blob = `${candidate.title} ${candidate.album ?? ""}`;
+  return REMIXISH_CANDIDATE_RE.test(blob);
+}
+
+/** True when artwork is missing or not on Spotify's CDN (e.g. dead Vibo hosts). */
+export function needsSpotifyArtworkRefresh(artworkUrl: string | null | undefined): boolean {
+  if (!artworkUrl || !artworkUrl.trim()) return true;
+  try {
+    const host = new URL(artworkUrl).hostname.toLowerCase();
+    return host !== "i.scdn.co" && !host.endsWith(".scdn.co");
+  } catch {
+    return true;
+  }
+}
+
+/** Prefer Spotify artwork whenever a verified match supplies one. */
+export function resolveMatchedArtworkUrl(
+  existingUrl: string | null | undefined,
+  spotifyArtworkUrl: string | null | undefined,
+): string | null {
+  if (spotifyArtworkUrl?.trim()) return spotifyArtworkUrl.trim();
+  return existingUrl?.trim() || null;
 }
 
 export function isKaraokeishText(text: string): boolean {
@@ -492,11 +573,18 @@ export function scoreSpotifyCandidate(
     return { ok: false, score: 0, reason: "Rejected karaoke/tribute/cover-style candidate." };
   }
 
+  const allowRemix = wantsRemixVersion(input.title, input.artist);
+  if (isRemixishCandidate(candidate, allowRemix)) {
+    return { ok: false, score: 0, reason: "Rejected unrequested remix/alt-mix candidate." };
+  }
+
   if (wantsCleanVersion(input.title, input.artist) && candidate.explicit === true) {
     return { ok: false, score: 0, reason: "Rejected explicit track because input asked for clean/radio edit." };
   }
 
-  const title = titleScore(input.title, candidate.title);
+  // Score against the cleaned query title so "Artist - Song" inputs compare the real song name.
+  const queryTitle = cleanMusicSearchTitle(input.title, input.artist);
+  const title = titleScore(queryTitle, candidate.title);
   if (!title.ok) {
     return { ok: false, score: title.score, reason: title.reason ?? "Title did not match." };
   }
@@ -616,8 +704,9 @@ function applySpotifyMatchToRow(row: PlannedSongRow, match: SpotifyMatchResult):
     const hit = match.candidate;
     row.provider = "spotify";
     row.provider_id = hit.providerId;
-    // Keep the couple's original title/artist; only fill missing artwork from Spotify.
-    row.artwork_url = row.artwork_url || hit.artworkUrl || null;
+    // Keep the couple's original title/artist; refresh artwork from Spotify when available
+    // so dead Vibo/Anghami/Audius hosts get replaced by i.scdn.co.
+    row.artwork_url = resolveMatchedArtworkUrl(row.artwork_url, hit.artworkUrl);
     row.preview_url = row.preview_url || hit.previewUrl || null;
     row.external_url = row.external_url || hit.externalUrl || null;
     row.album = row.album || hit.album || null;
@@ -927,9 +1016,9 @@ export function buildSongUpdatePatch(
       patch.album = hit.album ?? null;
       patch.duration_ms = hit.durationMs ?? null;
       patch.isrc = hit.isrc ?? null;
-      if (!("artwork_url" in patch)) {
-        const currentArt = ("artwork_url" in patch ? patch.artwork_url : existing.artwork_url) as string | null;
-        if (!currentArt && hit.artworkUrl) patch.artwork_url = hit.artworkUrl;
+      if (!("artwork_url" in patch) && hit.artworkUrl) {
+        // Replace missing or non-Spotify (Vibo/Anghami/Audius) artwork with Spotify's CDN.
+        patch.artwork_url = hit.artworkUrl;
       }
       match_status = "matched";
       match_reason = rematch.reason;
@@ -1069,12 +1158,18 @@ export type RematchSongsResult = {
 };
 
 export function decideRematchAction(
-  song: { provider: string; provider_id: string | null },
+  song: { provider: string; provider_id: string | null; artwork_url?: string | null },
   match: SpotifyMatchResult,
 ): RematchSongDetail["action"] {
   const hadSpotify = song.provider === "spotify" && Boolean(song.provider_id);
   if (match.status === "matched") {
-    if (hadSpotify && song.provider_id === match.candidate.providerId) return "kept_verified";
+    if (hadSpotify && song.provider_id === match.candidate.providerId) {
+      // Same verified Spotify track, but artwork is missing or still on a dead Vibo host.
+      if (match.candidate.artworkUrl && needsSpotifyArtworkRefresh(song.artwork_url)) {
+        return "updated_match";
+      }
+      return "kept_verified";
+    }
     return "updated_match";
   }
   if (hadSpotify) return "reverted_to_manual";
@@ -1113,7 +1208,11 @@ export async function rematchPlannerSongs(
     const artist = (song.artist as string | null) ?? null;
     const match = await matchSpotifyTrackStrict(title, artist, opts.searchFn);
     const action = decideRematchAction(
-      { provider: String(song.provider ?? "manual"), provider_id: (song.provider_id as string | null) ?? null },
+      {
+        provider: String(song.provider ?? "manual"),
+        provider_id: (song.provider_id as string | null) ?? null,
+        artwork_url: (song.artwork_url as string | null) ?? null,
+      },
       match,
     );
 
@@ -1147,7 +1246,7 @@ export async function rematchPlannerSongs(
           duration_ms: match.candidate.durationMs ?? null,
           isrc: match.candidate.isrc ?? null,
         };
-        if (!(song.artwork_url as string | null) && match.candidate.artworkUrl) {
+        if (match.candidate.artworkUrl) {
           patch.artwork_url = match.candidate.artworkUrl;
         }
         const { error: upErr } = await admin

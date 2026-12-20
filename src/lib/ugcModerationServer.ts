@@ -601,7 +601,9 @@ export async function listEventContent(req: Request, eventId: string): Promise<N
   const [songsRes, likesRes, answersRes, sectionsRes, avoidRes, ideasRes, coverRes, boothRes, fileRes] = await Promise.all([
     who.rls
       .from("planning_songs")
-      .select("id, section_id, title, artist, note, external_url, requested_by, must_play, do_not_play, sort_order, hidden_at")
+      .select(
+        "id, section_id, title, artist, note, external_url, artwork_url, preview_url, requested_by, must_play, do_not_play, sort_order, hidden_at",
+      )
       .eq("event_id", eventId)
       .order("sort_order"),
     who.rls.from("planning_song_likes").select("song_id, account_id, hidden_at, planning_songs!inner(event_id)").eq("planning_songs.event_id", eventId),
@@ -648,6 +650,8 @@ export async function listEventContent(req: Request, eventId: string): Promise<N
         artist: (row.artist as string | null) ?? null,
         note: (row.note as string | null) ?? null,
         externalUrl: (row.external_url as string | null) ?? null,
+        artworkUrl: (row.artwork_url as string | null) ?? null,
+        previewUrl: (row.preview_url as string | null) ?? null,
         requestedBy: (row.requested_by as string | null) ?? null,
         mustPlay: Boolean(row.must_play),
         doNotPlay: Boolean(row.do_not_play),
@@ -766,6 +770,8 @@ export async function listEventContent(req: Request, eventId: string): Promise<N
       artist: song.artist,
       note: song.note,
       externalUrl: song.externalUrl,
+      artworkUrl: song.artworkUrl,
+      previewUrl: song.previewUrl,
       requestedBy: song.requestedBy,
       mustPlay: song.mustPlay,
       doNotPlay: song.doNotPlay,
