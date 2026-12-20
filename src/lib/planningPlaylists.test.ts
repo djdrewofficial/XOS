@@ -130,6 +130,37 @@ describe("buildPlaylists", () => {
     assert.equal(playlists[2].songs.length, 1);
   });
 
+  it("passes artworkUrl and previewUrl through (including null)", () => {
+    const playlists = buildPlaylists({
+      role: "host",
+      sections: [{ id: "p1", title: "Cocktail Vibes", songsEnabled: true, songLimit: 20, sortOrder: 0 }],
+      songs: [
+        {
+          id: "s1",
+          sectionId: "p1",
+          title: "Levitating",
+          artist: "Dua Lipa",
+          sortOrder: 0,
+          artworkUrl: "https://i.scdn.co/image/abc",
+          previewUrl: "https://p.example/a.mp3",
+        },
+        {
+          id: "s2",
+          sectionId: "p1",
+          title: "Manual Song",
+          artist: null,
+          sortOrder: 1,
+          artworkUrl: null,
+          previewUrl: null,
+        },
+      ],
+    });
+    assert.equal(playlists[0].songs[0].artworkUrl, "https://i.scdn.co/image/abc");
+    assert.equal(playlists[0].songs[0].previewUrl, "https://p.example/a.mp3");
+    assert.equal(playlists[0].songs[1].artworkUrl, null);
+    assert.equal(playlists[0].songs[1].previewUrl, null);
+  });
+
   it("includes null, 10, 20, and 50 and excludes limits 1-9", () => {
     const cases = [null, 10, 20, 50].map((limit, i) => ({
       id: `ok${i}`,

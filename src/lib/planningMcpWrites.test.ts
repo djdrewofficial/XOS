@@ -7,11 +7,13 @@ import {
   cleanMusicSearchTitle,
   decideRematchAction,
   extractSpotifyId,
+  needsSpotifyArtworkRefresh,
   normalizeMusicMatchText,
   normalizePlannerAnswer,
   pickStrictSpotifyMatch,
   planAnswerWrites,
   planSongWrites,
+  resolveMatchedArtworkUrl,
   scoreSpotifyCandidate,
   songKey,
   stripAccidentalHtml,
@@ -131,6 +133,80 @@ describe("strict Spotify matcher", () => {
       normalizeMusicMatchText("SZA & Bad Bunny"),
       normalizeMusicMatchText("SZA and Bad Bunny"),
     );
+  });
+
+  it("extracts Actual Title from Artist - Title dash form (CUPID edge case)", () => {
+    const cleaned = cleanMusicSearchTitle(
+      "CUPID - FLEX dance song) #FlexLinedancechallenge",
+      "Cupid",
+    );
+    assert.match(cleaned, /FLEX dance song/i);
+    assert.doesNotMatch(cleaned, /^CUPID$/i);
+    assert.doesNotMatch(cleaned, /#Flex/i);
+
+    // Known edition suffixes after a dash are stripped from the core title
+    // (version cues may be re-appended for search by VERSION_KEEP).
+    assert.equal(cleanMusicSearchTitle("We Found Love - Remastered"), "We Found Love");
+    assert.match(cleanMusicSearchTitle("All I Do Is Win - Radio Edit"), /^All I Do Is Win\b/i);
+    assert.doesNotMatch(cleanMusicSearchTitle("All I Do Is Win - Radio Edit"), /-/);
+
+    const cupid = pickStrictSpotifyMatch(
+      { title: "CUPID - FLEX dance song) #FlexLinedancechallenge", artist: "Cupid" },
+      [
+        cand({ providerId: "shuffle", title: "Cupid Shuffle", artist: "Cupid" }),
+        cand({ providerId: "flex", title: "Cupid - Twin Ver. (FIFTY FIFTY) - Sped Up Version", artist: "FASSounds" }),
+      ],
+    );
+    // Must NOT match Cupid Shuffle just because the dash strip left "CUPID".
+    assert.notEqual(cupid.status === "matched" ? cupid.candidate.providerId : null, "shuffle");
+    if (cupid.status === "matched") {
+      assert.notEqual(cupid.candidate.title, "Cupid Shuffle");
+    }
+  });
+
+  it("rejects unrequested remixes (Give Me Everything / Bingo Players Remix)", () => {
+    const pitbull = pickStrictSpotifyMatch(
+      { title: "Give Me Everything (ft. Ne-Yo, Afrojack & Nayer)", artist: "Pitbull" },
+      [
+        cand({
+          providerId: "remix",
+          title: "Give Me Everything (feat. Ne-Yo, Afrojack & Nayer) - Bingo Players Remix",
+          artist: "Pitbull",
+        }),
+        cand({
+          providerId: "original",
+          title: "Give Me Everything (feat. Ne-Yo, Afrojack & Nayer)",
+          artist: "Pitbull",
+        }),
+      ],
+    );
+    assert.equal(pitbull.status, "matched");
+    if (pitbull.status === "matched") {
+      assert.equal(pitbull.candidate.providerId, "original");
+      assert.doesNotMatch(pitbull.candidate.title, /Bingo Players Remix/i);
+    }
+
+    const onlyRemix = pickStrictSpotifyMatch(
+      { title: "Give Me Everything (ft. Ne-Yo, Afrojack & Nayer)", artist: "Pitbull" },
+      [
+        cand({
+          providerId: "remix",
+          title: "Give Me Everything (feat. Ne-Yo, Afrojack & Nayer) - Bingo Players Remix",
+          artist: "Pitbull",
+        }),
+      ],
+    );
+    assert.equal(onlyRemix.status, "manual_fallback");
+
+    const wantsRemix = scoreSpotifyCandidate(
+      { title: "Titanium Remix", artist: "David Guetta" },
+      cand({
+        providerId: "remix",
+        title: "Titanium (Remix)",
+        artist: "David Guetta",
+      }),
+    );
+    assert.equal(wantsRemix.ok, true);
   });
 
   it("rejects wrong-song top hits from the pilot (I Hope You Dance / Cha Cha Slide / Recessional / DtMF)", () => {
@@ -308,8 +384,8 @@ describe("planning_update_song / rematch helpers", () => {
     assert.equal(matched.patch.provider, "spotify");
     assert.equal(matched.patch.provider_id, "good");
     assert.equal(matched.matched_spotify_title, "Cha Cha Slide");
-    // Existing Vibo cover art is preserved; Spotify art only fills a blank.
-    assert.equal("artwork_url" in matched.patch, false);
+    // Verified Spotify match replaces dead/non-Spotify Vibo artwork.
+    assert.equal(matched.patch.artwork_url, "https://spotify/art.jpg");
 
     const reverted = buildSongUpdatePatch(
       {
@@ -333,8 +409,13 @@ describe("planning_update_song / rematch helpers", () => {
   it("decideRematchAction classifies kept / updated / reverted / stayed", () => {
     assert.equal(
       decideRematchAction(
-        { provider: "spotify", provider_id: "a" },
-        { status: "matched", score: 1, reason: "ok", candidate: { providerId: "a", title: "T", artist: "A" } },
+        { provider: "spotify", provider_id: "a", artwork_url: "https://i.scdn.co/image/abc" },
+        {
+          status: "matched",
+          score: 1,
+          reason: "ok",
+          candidate: { providerId: "a", title: "T", artist: "A", artworkUrl: "https://i.scdn.co/image/abc" },
+        },
       ),
       "kept_verified",
     );
@@ -359,5 +440,60 @@ describe("planning_update_song / rematch helpers", () => {
       ),
       "stayed_manual",
     );
+  });
+
+  it("decideRematchAction refreshes artwork when verified Spotify art is on a dead Vibo host", () => {
+    assert.equal(
+      decideRematchAction(
+        {
+          provider: "spotify",
+          provider_id: "same",
+          artwork_url: "https://anghamicoverart.akamaized.net/cover.jpg",
+        },
+        {
+          status: "matched",
+          score: 1,
+          reason: "ok",
+          candidate: {
+            providerId: "same",
+            title: "T",
+            artist: "A",
+            artworkUrl: "https://i.scdn.co/image/fresh",
+          },
+        },
+      ),
+      "updated_match",
+    );
+    assert.equal(
+      decideRematchAction(
+        {
+          provider: "spotify",
+          provider_id: "same",
+          artwork_url: null,
+        },
+        {
+          status: "matched",
+          score: 1,
+          reason: "ok",
+          candidate: {
+            providerId: "same",
+            title: "T",
+            artist: "A",
+            artworkUrl: "https://i.scdn.co/image/fresh",
+          },
+        },
+      ),
+      "updated_match",
+    );
+    assert.equal(needsSpotifyArtworkRefresh("https://creatornode2.audius.co/ipfs/xyz"), true);
+    assert.equal(needsSpotifyArtworkRefresh("https://i.scdn.co/image/abc"), false);
+    assert.equal(
+      resolveMatchedArtworkUrl(
+        "https://anghcdn.co/cover.jpg",
+        "https://i.scdn.co/image/new",
+      ),
+      "https://i.scdn.co/image/new",
+    );
+    assert.equal(resolveMatchedArtworkUrl("https://vibo/old.jpg", null), "https://vibo/old.jpg");
   });
 });
