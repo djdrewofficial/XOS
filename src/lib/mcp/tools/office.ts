@@ -16,7 +16,13 @@ import { AccessError, peekJoinLinks } from "@/lib/eventAccessServer";
 import { loadEventPlanning } from "@/lib/planning";
 import { assignAddonSections } from "@/lib/planning";
 import { reseedEventPlanning } from "@/lib/planning";
-import { addPlannerSongs, savePlannerAnswers } from "@/lib/planningMcpWrites";
+import {
+  addPlannerSongs,
+  deletePlannerSongs,
+  rematchPlannerSongs,
+  savePlannerAnswers,
+  updatePlannerSong,
+} from "@/lib/planningMcpWrites";
 import { disableEventDemoMode, enableEventDemoMode } from "@/lib/demoMode";
 import { sendAppDemo } from "@/lib/sendAppDemo";
 import {
@@ -991,7 +997,7 @@ export const officeTools: LiveTool[] = [
   {
     name: "planning_add_songs",
     description:
-      "Batch-add songs to one planner section (planning_songs), preserving input order via sort_order. Idempotent on re-runs: skips exact title+artist duplicates already in that section. Songs without Spotify ids store as provider=manual and still render (title/artist/artwork_url/preview_url). Optional match_spotify=true best-effort enriches via catalog search and never fails the batch on unmatched tracks. Supports must_play / do_not_play flags. Runs immediately without an Agent Access receipt (temporary Vibo→Xpress App migration bypass).",
+      "Batch-add songs to one planner section (planning_songs), preserving input order via sort_order. Idempotent on re-runs: skips exact title+artist duplicates already in that section. Songs without Spotify ids store as provider=manual and still render (title/artist/artwork_url/preview_url). Optional match_spotify=true runs the strict Spotify matcher (multi-candidate, karaoke/explicit rejection, title+artist verification); unmatched tracks stay provider=manual with the couple's exact title/artist/artwork. Supports must_play / do_not_play flags. Runs immediately without an Agent Access receipt (temporary Vibo→Xpress App migration bypass).",
     scopes: ["write.planning"],
     confirm: true,
     inputSchema: obj({
@@ -1035,6 +1041,79 @@ export const officeTools: LiveTool[] = [
         songs as Parameters<typeof addPlannerSongs>[3],
         { match_spotify: args.match_spotify === true },
       );
+    },
+  },
+  // XOS approval bypassed for Vibo→Xpress App migration (see MIGRATION_SKIP_XOS_APPROVAL_TOOLS).
+  {
+    name: "planning_update_song",
+    description:
+      "Update one planning_songs row on an event. Supports title/artist/notes/flags/sort_order/artwork and Spotify metadata. clear_spotify=true reverts to provider=manual and clears Spotify fields while keeping title/artist/artwork. rematch_spotify=true re-runs the strict Spotify matcher on the song's title+artist. Keeps the couple's original title/artist when matching. Runs immediately without an Agent Access receipt (temporary Vibo→Xpress App migration bypass).",
+    scopes: ["write.planning"],
+    confirm: true,
+    inputSchema: obj({
+      event_id: UUID,
+      song_id: UUID,
+      title: { type: "string", minLength: 1 },
+      artist: { type: "string" },
+      notes: { type: "string" },
+      note: { type: "string" },
+      comment: { type: "string" },
+      is_must_play: { type: "boolean" },
+      is_do_not_play: { type: "boolean" },
+      must_play: { type: "boolean" },
+      do_not_play: { type: "boolean" },
+      sort_order: { type: "integer" },
+      artwork_url: { type: "string" },
+      cover_art_url: { type: "string" },
+      preview_url: { type: "string" },
+      external_url: { type: "string" },
+      album: { type: "string" },
+      duration_ms: { type: "integer" },
+      isrc: { type: "string" },
+      spotify_id: { type: "string" },
+      spotify_uri: { type: "string" },
+      provider: { type: "string", enum: ["spotify", "apple", "youtube", "manual"] },
+      provider_id: { type: "string" },
+      clear_spotify: { type: "boolean" },
+      rematch_spotify: { type: "boolean" },
+    }, ["event_id", "song_id"]),
+    async execute(args, ctx) {
+      return updatePlannerSong(adminOf(ctx), s(args, "event_id")!, s(args, "song_id")!, args as Parameters<typeof updatePlannerSong>[3]);
+    },
+  },
+  // XOS approval bypassed for Vibo→Xpress App migration (see MIGRATION_SKIP_XOS_APPROVAL_TOOLS).
+  {
+    name: "planning_delete_songs",
+    description:
+      "Delete planning_songs by song_ids, scoped to event_id. Verifies every song belongs to that event before deleting. Runs immediately without an Agent Access receipt (temporary Vibo→Xpress App migration bypass).",
+    scopes: ["write.planning"],
+    confirm: true,
+    inputSchema: obj({
+      event_id: UUID,
+      song_ids: { type: "array", minItems: 1, maxItems: 200, items: UUID },
+    }, ["event_id", "song_ids"]),
+    async execute(args, ctx) {
+      const ids = Array.isArray(args.song_ids) ? (args.song_ids as string[]) : [];
+      return deletePlannerSongs(adminOf(ctx), s(args, "event_id")!, ids);
+    },
+  },
+  // XOS approval bypassed for Vibo→Xpress App migration (see MIGRATION_SKIP_XOS_APPROVAL_TOOLS).
+  {
+    name: "planning_rematch_songs",
+    description:
+      "Batch re-verify planning_songs on an event with the strict Spotify matcher (optional section_id). Updates verified Spotify links; if no verified match and the song currently has a Spotify link, clears Spotify fields and reverts to provider=manual while preserving title/artist/notes/flags/sort_order/artwork. dry_run=true reports counts/changes without writing. Runs immediately without an Agent Access receipt (temporary Vibo→Xpress App migration bypass).",
+    scopes: ["write.planning"],
+    confirm: true,
+    inputSchema: obj({
+      event_id: UUID,
+      section_id: UUID,
+      dry_run: { type: "boolean" },
+    }, ["event_id"]),
+    async execute(args, ctx) {
+      return rematchPlannerSongs(adminOf(ctx), s(args, "event_id")!, {
+        section_id: s(args, "section_id"),
+        dry_run: args.dry_run === true,
+      });
     },
   },
   {

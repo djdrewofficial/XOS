@@ -97,7 +97,10 @@ Built in, any valid token:
 | events_set_planning_template | write.planning | no (migration bypass) |
 | planning_get | read.planning | Sections include `songs_enabled` / `song_limit` (Music-tab playlists = songs on + null/unlimited or limit ≥ 10), legacy `is_playlist`, and nested `songs` |
 | planning_save_answers | write.planning | no (migration bypass). Batch upsert `planning_question_answers`; `overwrite` default false skips non-empty answers |
-| planning_add_songs | write.planning | no (migration bypass). Batch insert `planning_songs` in order; skips title+artist dupes; optional `match_spotify` |
+| planning_add_songs | write.planning | no (migration bypass). Batch insert `planning_songs` in order; skips title+artist dupes; optional strict `match_spotify` |
+| planning_update_song | write.planning | no (migration bypass). Update one song; `clear_spotify` / `rematch_spotify` |
+| planning_delete_songs | write.planning | no (migration bypass). Delete `song_ids[]` scoped to `event_id` |
+| planning_rematch_songs | write.planning | no (migration bypass). Batch re-verify Spotify links; optional `section_id` / `dry_run` |
 | planner_event_edit | write.planning | add/update/delete section, questions, attach_library_section (`module=photobooth`); notes via `client_notes`/`staff_notes`, times via `time_label` |
 | clients_list | read.clients | |
 | clients_get | read.clients | |
@@ -187,7 +190,7 @@ Built in, any valid token:
 
 `comms_send_email_template` queues the row the way a helper's send-email action does, then runs the same outbox.
 
-`comms_list_app_migration_events` and `comms_send_app_migration_batch` mirror `/app-migration` and `/api/app-migration/*` (settings edit). The batch tool always needs an explicit `event_ids` list (max 50) and defaults to the Switch-from-Vibo templates. For the Vibo→Xpress App migration, `comms_send_app_migration_batch`, `events_set_planning_template`, `planning_save_answers`, and `planning_add_songs` skip Agent Access receipts for all MCP auth modes (trusted API tokens and OAuth); scope checks and audit logging still apply. Re-enable approval by removing them from `MIGRATION_SKIP_XOS_APPROVAL_TOOLS` in `src/lib/mcp/auth.ts`.
+`comms_list_app_migration_events` and `comms_send_app_migration_batch` mirror `/app-migration` and `/api/app-migration/*` (settings edit). The batch tool always needs an explicit `event_ids` list (max 50) and defaults to the Switch-from-Vibo templates. For the Vibo→Xpress App migration, `comms_send_app_migration_batch`, `events_set_planning_template`, `planning_save_answers`, `planning_add_songs`, `planning_update_song`, `planning_delete_songs`, and `planning_rematch_songs` skip Agent Access receipts for all MCP auth modes (trusted API tokens and OAuth); scope checks and audit logging still apply. Re-enable approval by removing them from `MIGRATION_SKIP_XOS_APPROVAL_TOOLS` in `src/lib/mcp/auth.ts`.
 
 Group B planner migration notes: answers live in `planning_question_answers.answer` (text; multiselect is `a|b`). Songs live in `planning_songs` and render without Spotify ids (`provider=manual` + title/artist/artwork). Section times are `planning_sections.time_label` (not start/end columns). Photo-booth is `planner_event_edit` action `attach_library_section` with `module=photobooth` (clones the library section; does not add a billing add-on).
 
