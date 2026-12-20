@@ -16,7 +16,11 @@ import {
 import { generateServiceToken } from "./mcp/crypto.ts";
 import { handleMcp, toolText, type LiveTool } from "./mcp/protocol.ts";
 import { memoryStore } from "./mcp/store.ts";
-import type { ServiceTokenRow } from "./mcp/auth.ts";
+import {
+  MIGRATION_SKIP_XOS_APPROVAL_TOOLS,
+  skipsXosApproval,
+  type ServiceTokenRow,
+} from "./mcp/auth.ts";
 import { McpScopeError } from "./mcp/types.ts";
 import { validateArgs } from "./mcp/validate.ts";
 
@@ -103,10 +107,17 @@ describe("mcp app migration tools", () => {
     const auth = read("src/lib/mcp/auth.ts");
     assert.match(docs, /comms_list_app_migration_events/);
     assert.match(docs, /comms_send_app_migration_batch/);
+    assert.match(docs, /migration bypass/);
     assert.match(office, /comms_list_app_migration_events/);
     assert.match(office, /comms_send_app_migration_batch/);
     assert.match(office, /"comms_list_app_migration_events"/);
+    assert.match(office, /XOS approval bypassed for Vibo→Xpress App migration/);
     assert.match(auth, /comms_send_app_migration_batch/);
+    assert.match(auth, /MIGRATION_SKIP_XOS_APPROVAL_TOOLS/);
+    assert.deepEqual([...MIGRATION_SKIP_XOS_APPROVAL_TOOLS], [
+      "events_set_planning_template",
+      "comms_send_app_migration_batch",
+    ]);
   });
 
   it("accepts list filters and rejects unknown fields", () => {
@@ -159,7 +170,30 @@ describe("mcp app migration tools", () => {
     assert.equal(summary.alreadySentMigration, 1);
   });
 
-  it("holds the batch send behind a confirmation receipt (no execute)", async () => {
+  it("skips XOS approval for migration tools even without auto_approve / trusted flags", () => {
+    const untrusted = { auto_approve: false, helpers_skip_xos_approval: false };
+    assert.equal(
+      skipsXosApproval(
+        { name: "comms_send_app_migration_batch", confirm: true, scopes: ["write.settings"] },
+        untrusted,
+      ),
+      true,
+    );
+    assert.equal(
+      skipsXosApproval(
+        { name: "events_set_planning_template", confirm: true, scopes: ["write.planning"] },
+        untrusted,
+      ),
+      true,
+    );
+    // Other confirm tools still require a receipt for non-trusted callers.
+    assert.equal(
+      skipsXosApproval({ name: "payments_add", confirm: true, scopes: ["money"] }, untrusted),
+      false,
+    );
+  });
+
+  it("runs the batch send immediately without an Agent Access receipt (OAuth / non-trusted)", async () => {
     let executed = 0;
     const tool: LiveTool = {
       name: "comms_send_app_migration_batch",
@@ -184,34 +218,96 @@ describe("mcp app migration tools", () => {
       },
       async execute() {
         executed += 1;
-        return { ok: true, emailsSent: 99 };
+        return { ok: true, emailsSent: 2, smsSent: 1 };
       },
     };
 
     const { store, addToken } = memoryStore();
+    // OAuth / non-trusted: no auto_approve, no helpers_skip — still must execute.
     const { raw, row: token } = issued(["write.settings", "comms.email", "comms.sms"]);
     addToken(token);
 
     const res = await handleMcp(store, [tool], {
       body: callTool("comms_send_app_migration_batch", {
         event_ids: [EVENT_A],
-        idempotency_key: "migration-preview-01",
+        idempotency_key: "migration-direct-01",
       }),
       authorization: `Bearer ${raw}`,
       now: new Date("2026-12-20T12:00:00Z"),
     });
 
-    assert.equal(executed, 0);
+    assert.equal(executed, 1);
     const body = toolText((res.body as { result: unknown }).result) as {
       confirmation_id?: string;
       status?: string;
       executed?: boolean;
-      receipt?: { event_count?: number };
+      ok?: boolean;
+      emailsSent?: number;
     };
-    assert.ok(body.confirmation_id);
-    assert.equal(body.executed, false);
-    assert.equal(body.status, "pending_human");
-    assert.equal(body.receipt?.event_count, 1);
+    assert.equal(body.confirmation_id, undefined);
+    assert.equal(body.status, undefined);
+    assert.equal(body.ok, true);
+    assert.equal(body.emailsSent, 2);
+
+    const audits = await store.audits();
+    assert.equal(audits.at(-1)?.status, "ok");
+    assert.equal(audits.at(-1)?.toolName, "comms_send_app_migration_batch");
+    assert.equal(audits.at(-1)?.confirmationId, null);
+  });
+
+  it("runs events_set_planning_template immediately without an Agent Access receipt (OAuth / non-trusted)", async () => {
+    let executed = 0;
+    const tool: LiveTool = {
+      name: "events_set_planning_template",
+      description: "Switch planner template",
+      scopes: ["write.planning"],
+      confirm: true,
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["event_id"],
+        properties: {
+          event_id: { type: "string", format: "uuid" },
+          template_id: { type: "string", format: "uuid" },
+        },
+      },
+      async execute(args) {
+        executed += 1;
+        return { ok: true, event_id: args.event_id, template_id: args.template_id ?? null };
+      },
+    };
+
+    const { store, addToken } = memoryStore();
+    const { raw, row: token } = issued(["write.planning"]);
+    addToken(token);
+
+    const TEMPLATE = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const res = await handleMcp(store, [tool], {
+      body: callTool("events_set_planning_template", {
+        event_id: EVENT_A,
+        template_id: TEMPLATE,
+        idempotency_key: "planning-direct-01",
+      }),
+      authorization: `Bearer ${raw}`,
+      now: new Date("2026-12-20T12:00:00Z"),
+    });
+
+    assert.equal(executed, 1);
+    const body = toolText((res.body as { result: unknown }).result) as {
+      confirmation_id?: string;
+      status?: string;
+      ok?: boolean;
+      template_id?: string;
+    };
+    assert.equal(body.confirmation_id, undefined);
+    assert.equal(body.status, undefined);
+    assert.equal(body.ok, true);
+    assert.equal(body.template_id, TEMPLATE);
+
+    const audits = await store.audits();
+    assert.equal(audits.at(-1)?.status, "ok");
+    assert.equal(audits.at(-1)?.toolName, "events_set_planning_template");
+    assert.equal(audits.at(-1)?.confirmationId, null);
   });
 
   it("rejects batch send without write.settings", async () => {
