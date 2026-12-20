@@ -16,6 +16,7 @@ import { AccessError, peekJoinLinks } from "@/lib/eventAccessServer";
 import { loadEventPlanning } from "@/lib/planning";
 import { assignAddonSections } from "@/lib/planning";
 import { reseedEventPlanning } from "@/lib/planning";
+import { addPlannerSongs, savePlannerAnswers } from "@/lib/planningMcpWrites";
 import { disableEventDemoMode, enableEventDemoMode } from "@/lib/demoMode";
 import { sendAppDemo } from "@/lib/sendAppDemo";
 import {
@@ -950,6 +951,90 @@ export const officeTools: LiveTool[] = [
     async execute(args, ctx) {
       const plan = await loadEventPlanning(adminOf(ctx), s(args, "event_id")!, "00000000-0000-0000-0000-000000000000", "staff");
       return stripSecrets(plan);
+    },
+  },
+  // XOS approval bypassed for Vibo→Xpress App migration (see MIGRATION_SKIP_XOS_APPROVAL_TOOLS).
+  {
+    name: "planning_save_answers",
+    description:
+      "Batch-save questionnaire answers on an event planner (planning_question_answers). Answer text must match XOS storage: free text for short/long/contact-style prompts; select/image_select = chosen label; multiselect = pipe-separated labels (a|b); yesno = Yes/No; scale = 1–10. Arrays are joined with | and booleans become Yes/No. Default overwrite=false skips questions that already have a non-empty answer (safe for re-runs / couples who started in the app). Runs immediately without an Agent Access receipt (temporary Vibo→Xpress App migration bypass).",
+    scopes: ["write.planning"],
+    confirm: true,
+    inputSchema: obj({
+      event_id: UUID,
+      answers: {
+        type: "array",
+        minItems: 1,
+        maxItems: 200,
+        items: obj({
+          question_id: UUID,
+          answer: {
+            oneOf: [
+              { type: "string" },
+              { type: "number" },
+              { type: "boolean" },
+              { type: "array", items: { type: "string" } },
+            ],
+          },
+        }, ["question_id", "answer"]),
+      },
+      overwrite: { type: "boolean" },
+    }, ["event_id", "answers"]),
+    async execute(args, ctx) {
+      const answers = Array.isArray(args.answers) ? (args.answers as { question_id: string; answer: unknown }[]) : [];
+      return savePlannerAnswers(adminOf(ctx), s(args, "event_id")!, answers, {
+        overwrite: args.overwrite === true,
+      });
+    },
+  },
+  // XOS approval bypassed for Vibo→Xpress App migration (see MIGRATION_SKIP_XOS_APPROVAL_TOOLS).
+  {
+    name: "planning_add_songs",
+    description:
+      "Batch-add songs to one planner section (planning_songs), preserving input order via sort_order. Idempotent on re-runs: skips exact title+artist duplicates already in that section. Songs without Spotify ids store as provider=manual and still render (title/artist/artwork_url/preview_url). Optional match_spotify=true best-effort enriches via catalog search and never fails the batch on unmatched tracks. Supports must_play / do_not_play flags. Runs immediately without an Agent Access receipt (temporary Vibo→Xpress App migration bypass).",
+    scopes: ["write.planning"],
+    confirm: true,
+    inputSchema: obj({
+      event_id: UUID,
+      section_id: UUID,
+      songs: {
+        type: "array",
+        minItems: 1,
+        maxItems: 200,
+        items: obj({
+          title: { type: "string", minLength: 1 },
+          artist: { type: "string" },
+          cover_art_url: { type: "string" },
+          artwork_url: { type: "string" },
+          notes: { type: "string" },
+          comment: { type: "string" },
+          note: { type: "string" },
+          spotify_id: { type: "string" },
+          spotify_uri: { type: "string" },
+          provider: { type: "string", enum: ["spotify", "apple", "youtube", "manual"] },
+          provider_id: { type: "string" },
+          preview_url: { type: "string" },
+          external_url: { type: "string" },
+          album: { type: "string" },
+          duration_ms: { type: "integer" },
+          isrc: { type: "string" },
+          is_must_play: { type: "boolean" },
+          is_do_not_play: { type: "boolean" },
+          must_play: { type: "boolean" },
+          do_not_play: { type: "boolean" },
+        }, ["title"]),
+      },
+      match_spotify: { type: "boolean" },
+    }, ["event_id", "section_id", "songs"]),
+    async execute(args, ctx) {
+      const songs = Array.isArray(args.songs) ? (args.songs as Record<string, unknown>[]) : [];
+      return addPlannerSongs(
+        adminOf(ctx),
+        s(args, "event_id")!,
+        s(args, "section_id")!,
+        songs as Parameters<typeof addPlannerSongs>[3],
+        { match_spotify: args.match_spotify === true },
+      );
     },
   },
   {

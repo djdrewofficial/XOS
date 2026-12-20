@@ -288,8 +288,10 @@ export async function addTemplateSection(db: EditorDb, templateId: string, input
 const EVENT_SECTION_KEYS = [
   "title", "icon", "intro", "section_type", "guest_enabled", "song_limit", "must_play_limit",
   "songs_enabled", "questions_enabled", "notes_enabled", "time_enabled", "time_label",
-  "is_playlist", "on_timeline", "on_music",
+  "is_playlist", "on_timeline", "on_music", "module", "client_notes",
 ] as const;
+
+export const PLANNER_SECTION_MODULES = ["photobooth", "vendors"] as const;
 
 export function eventSectionPatch(input: Record<string, unknown>): Row {
   const patch: Row = {};
@@ -302,10 +304,34 @@ export function eventSectionPatch(input: Record<string, unknown>): Row {
 
 export async function updateEventSection(db: EditorDb, eventId: string, sectionId: string, input: Record<string, unknown>) {
   const patch = eventSectionPatch(input);
+  if ("module" in patch) {
+    if (patch.module == null || patch.module === "") {
+      patch.module = null;
+    } else {
+      const mod = String(patch.module).trim();
+      if (!(PLANNER_SECTION_MODULES as readonly string[]).includes(mod)) {
+        throw new Error(`module must be one of ${PLANNER_SECTION_MODULES.join(", ")} (or null to clear).`);
+      }
+      patch.module = mod;
+    }
+  }
+  if ("client_notes" in patch) {
+    const notes = patch.client_notes == null ? null : String(patch.client_notes).trim() || null;
+    if (notes && notes.length > 4000) throw new Error("Notes must be 4000 characters or fewer.");
+    patch.client_notes = notes;
+  }
   const existing = await row(db.from("planning_sections").select("id").eq("id", sectionId).eq("event_id", eventId).maybeSingle());
   if (!existing) throw new Error("That section is not on this event.");
   await done(db.from("planning_sections").update(patch).eq("id", sectionId).eq("event_id", eventId));
   return patch;
+}
+
+/** Permanent staff-style delete of an event planner section (cascades questions/songs). */
+export async function deleteEventSection(db: EditorDb, eventId: string, sectionId: string) {
+  const existing = await row(db.from("planning_sections").select("id, title").eq("id", sectionId).eq("event_id", eventId).maybeSingle());
+  if (!existing) throw new Error("That section is not on this event.");
+  await done(db.from("planning_sections").delete().eq("id", sectionId).eq("event_id", eventId));
+  return { ok: true as const, deleted_id: sectionId, title: (existing.title as string | null) ?? null };
 }
 
 export async function addEventSection(db: EditorDb, eventId: string, input: { title?: string | null; section_type?: string | null; after_sort_order?: number | null }) {

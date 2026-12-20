@@ -37,13 +37,19 @@ export const ALWAYS_HUMAN_APPROVAL_TOOLS = [
 ] as const;
 
 /**
- * Vibo → Xpress App migration: these two tools skip Agent Access / master-admin
+ * Vibo → Xpress App migration: these tools skip Agent Access / master-admin
  * receipts for every MCP auth mode (trusted API tokens and OAuth sessions).
- * Re-enable approval by removing a name from this list after the migration.
+ * Temporary for Group A (app invites / template switch) and Group B (planner
+ * answers + songs). Re-enable approval by removing a name from this list after
+ * the migration. Scopes and audit logging stay intact.
+ * Note: planner_event_edit stays confirm:false (no receipt) so it is not listed.
  */
 export const MIGRATION_SKIP_XOS_APPROVAL_TOOLS = [
   "events_set_planning_template",
   "comms_send_app_migration_batch",
+  // Group B planner writes (answers + songs):
+  "planning_save_answers",
+  "planning_add_songs",
 ] as const;
 
 const ALWAYS_HUMAN = new Set<string>(ALWAYS_HUMAN_APPROVAL_TOOLS);

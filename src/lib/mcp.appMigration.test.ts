@@ -113,10 +113,18 @@ describe("mcp app migration tools", () => {
     assert.match(office, /"comms_list_app_migration_events"/);
     assert.match(office, /XOS approval bypassed for Vibo→Xpress App migration/);
     assert.match(auth, /comms_send_app_migration_batch/);
+    assert.match(auth, /planning_save_answers/);
+    assert.match(auth, /planning_add_songs/);
     assert.match(auth, /MIGRATION_SKIP_XOS_APPROVAL_TOOLS/);
+    assert.match(office, /"planning_save_answers"/);
+    assert.match(office, /"planning_add_songs"/);
+    assert.match(docs, /planning_save_answers/);
+    assert.match(docs, /planning_add_songs/);
     assert.deepEqual([...MIGRATION_SKIP_XOS_APPROVAL_TOOLS], [
       "events_set_planning_template",
       "comms_send_app_migration_batch",
+      "planning_save_answers",
+      "planning_add_songs",
     ]);
   });
 
