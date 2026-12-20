@@ -8,6 +8,8 @@ export type JsonSchema = {
   items?: JsonSchema;
   minimum?: number;
   maximum?: number;
+  minItems?: number;
+  maxItems?: number;
   minLength?: number;
   maxLength?: number;
   description?: string;
@@ -63,6 +65,12 @@ export function validateArgs(schema: JsonSchema, value: unknown, path = ""): str
   }
   if (schema.type === "array") {
     if (!Array.isArray(value)) return `${path.slice(0, -1) || "value"} must be an array`;
+    if (schema.minItems != null && value.length < schema.minItems) {
+      return `${path.slice(0, -1) || "value"} must have at least ${schema.minItems} item(s)`;
+    }
+    if (schema.maxItems != null && value.length > schema.maxItems) {
+      return `${path.slice(0, -1) || "value"} must have at most ${schema.maxItems} item(s)`;
+    }
     if (schema.items) {
       for (let i = 0; i < value.length; i++) {
         const err = validateArgs(schema.items, value[i], `${path.slice(0, -1)}[${i}].`);

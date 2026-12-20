@@ -165,6 +165,8 @@ Built in, any valid token:
 | app_notifications_manual_preview | read.settings | |
 | app_notifications_manual_send | write.settings | yes (always human) |
 | app_notifications_send_test | write.settings | yes |
+| comms_list_app_migration_events | write.settings | |
+| comms_send_app_migration_batch | write.settings, plus comms.email and/or comms.sms for the channels enabled | yes |
 | comms_send_email_template | comms.email, and comms.contract when the template attaches a document | yes |
 | comms_send_sms | comms.sms | yes |
 | comms_drain_outbox | comms.email, comms.sms | yes |
@@ -182,6 +184,8 @@ Built in, any valid token:
 - Token flag on: same as the event-page helper button — `executeBookingHelper` (`run_booking_helper` + `drainEventOutbox`) with no hold GUC and no receipt. No new tool parameters; call `helpers_run` the same way.
 
 `comms_send_email_template` queues the row the way a helper's send-email action does, then runs the same outbox.
+
+`comms_list_app_migration_events` and `comms_send_app_migration_batch` mirror `/app-migration` and `/api/app-migration/*` (settings edit). The batch tool always needs an explicit `event_ids` list (max 50), defaults to the Switch-from-Vibo templates, and uses the same Agent Access confirm receipt as other client-facing sends.
 
 ## Not exposed
 
