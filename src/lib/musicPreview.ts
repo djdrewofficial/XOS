@@ -4,7 +4,9 @@
    Never returns an unverified track — same strict title+artist rules as the
    Spotify matcher (karaoke/tribute/lullaby/cover/remix rejection).
    Multi-artist Vibo imports (e.g. "Juvenile, Lil Wayne & Manny Fresh") also
-   accept a catalog hit credited only to the primary artist. */
+   accept a catalog hit credited only to the primary artist. YouTube channel
+   suffixes (" - Topic", "VEVO") and "Artist - Song" manual import titles are
+   cleaned before search/verify. */
 
 import {
   normalizeMusicMatchText,
@@ -18,18 +20,32 @@ export type PreviewFetch = (
   init?: RequestInit,
 ) => Promise<Response>;
 
+export type ProviderIssue = {
+  provider: "itunes" | "deezer";
+  status: number | "timeout" | "network";
+};
+
 export type PreviewResolveResult = {
   url: string | null;
   source: "itunes" | "deezer" | null;
   matchedTitle?: string | null;
   matchedArtist?: string | null;
+  providerIssues?: ProviderIssue[];
 };
 
 const PREVIEW_TIMEOUT_MS = 3500;
 
 /** Split Vibo-style multi-artist strings on common separators. */
 const MULTI_ARTIST_SPLIT_RE =
-  /\s*(?:,|&|\/|\bx\b|\bwith\b|\bfeaturing\b|\bfeat\.?|\bft\.?)\s+/i;
+  /\s*(?:,|&|\/|\bx\b|\band\b|\bwith\b|\bfeaturing\b|\bfeat\.?|\bft\.?)\s+/i;
+
+/** Known junk parentheticals from YouTube / dirty edits — safe to strip. */
+const TITLE_JUNK_PAREN_RE =
+  /\(\s*(?:official(?:\s+music)?\s+video|official\s+audio|lyrics?(?:\s+video)?|music\s+video|audio|hd|4k|super\s+clean\s+edit|dirty\s+version|explicit\s+video)\s*\)|\[\s*(?:official(?:\s+music)?\s+video|official\s+audio|lyrics?(?:\s+video)?|music\s+video|audio|hd|4k|super\s+clean\s+edit|dirty\s+version)\s*\]/gi;
+
+/** Edition / version dash suffixes — not "Artist - Song" embeddings. */
+const EMBEDDED_EDITION_SUFFIX_RE =
+  /^(?:clean(?:\s+version)?|radio\s+edit|edited|no\s+curse|explicit|single\s+version|album\s+version|acoustic(?:\s+version)?|remaster(?:ed)?(?:\s+\d{2,4})?|deluxe(?:\s+edition)?|expanded(?:\s+edition)?|remix|live(?:\s+version)?|instrumental(?:\s+version)?|sped\s+up|slowed(?:\s+down)?|from\b.+)$/i;
 
 type ItunesSong = {
   trackId?: number;
@@ -48,8 +64,71 @@ type DeezerTrack = {
   album?: { title?: string };
 };
 
+type FetchJsonResult<T> = {
+  data: T | null;
+  issue?: Omit<ProviderIssue, "provider">;
+};
+
 function cleanSearchTerm(s: string): string {
-  return s.replace(/\s*[([].*?[)\]]\s*/g, " ").replace(/\s+/g, " ").trim();
+  return s
+    .replace(/\s*[([].*?[)\]]\s*/g, " ")
+    .replace(/#[\w.-]+/g, " ")
+    .replace(/[()[\]]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Remove unmatched parentheses/brackets left over from messy imports. */
+export function stripUnmatchedBrackets(input: string): string {
+  const chars = [...input];
+  const stack: number[] = [];
+  const remove = new Set<number>();
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    if (ch === "(" || ch === "[") {
+      stack.push(i);
+    } else if (ch === ")" || ch === "]") {
+      if (!stack.length) {
+        remove.add(i);
+        continue;
+      }
+      const openIdx = stack[stack.length - 1];
+      const open = chars[openIdx];
+      if ((open === "(" && ch === ")") || (open === "[" && ch === "]")) {
+        stack.pop();
+      } else {
+        remove.add(i);
+      }
+    }
+  }
+  for (const idx of stack) remove.add(idx);
+  return chars.filter((_, i) => !remove.has(i)).join("");
+}
+
+/**
+ * Strip YouTube/uploader noise from titles for search + verify:
+ * known junk parentheticals, #hashtags, and stray unmatched brackets.
+ * Keeps meaningful version cues like (Radio) / (ReMarqable Remix).
+ */
+export function cleanPreviewTitle(title: string | null | undefined): string {
+  let s = (title ?? "").trim();
+  if (!s) return "";
+  s = s.replace(TITLE_JUNK_PAREN_RE, " ");
+  s = s.replace(/#[\w.-]+/g, " ");
+  s = stripUnmatchedBrackets(s);
+  return s.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Clean YouTube channel suffixes from artist names before search/match.
+ * "Desloc Piccalo - Topic" → "Desloc Piccalo", "TylaVEVO" → "Tyla".
+ */
+export function cleanPreviewArtist(artist: string | null | undefined): string {
+  let s = (artist ?? "").trim();
+  if (!s) return "";
+  s = s.replace(/\s*-\s*Topic\s*$/i, "").trim();
+  s = s.replace(/VEVO$/i, "").trim();
+  return s;
 }
 
 /**
@@ -72,6 +151,55 @@ export function splitArtistNames(artist: string | null | undefined): string[] {
 export function extractPrimaryArtist(artist: string | null | undefined): string {
   const parts = splitArtistNames(artist);
   return parts[0] ?? (artist ?? "").trim();
+}
+
+/** Featured artists named in the title: "(ft. Rihanna)", "feat. Lil Wayne". */
+export function extractFeaturedArtistsFromTitle(title: string | null | undefined): string[] {
+  const raw = (title ?? "").trim();
+  if (!raw) return [];
+  const paren = raw.match(/\((?:feat\.?|ft\.?|featuring)\s+([^)]+)\)/i);
+  const inline = !paren
+    ? raw.match(/\b(?:feat\.?|ft\.?|featuring)\s+(.+?)(?:\s*[([|]|$)/i)
+    : null;
+  const blob = (paren?.[1] ?? inline?.[1] ?? "").trim();
+  if (!blob) return [];
+  return splitArtistNames(blob);
+}
+
+/**
+ * When a manual YouTube import stuffed "Artist - Song" into the title and left
+ * an uploader as the artist, extract the embedded pair. Returns null when the
+ * dash looks like an edition suffix or there is no clear artist/song split.
+ */
+export function extractEmbeddedArtistTitle(
+  title: string | null | undefined,
+  // Callers pass the uploader/channel artist for context; the split itself is
+  // title-only. Kept so retries can compare embedded vs cleaned uploader.
+  _uploaderArtist?: string | null,
+): { artist: string; title: string } | null {
+  const raw = cleanPreviewTitle(title);
+  if (!raw) return null;
+
+  // Prefer spaced dashes; also allow tight "Artist-Song" (e.g. F.L.Y-Swag Surfin).
+  const spaced = raw.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+  const tight = !spaced ? raw.match(/^(.+?)-([A-Za-z0-9].+)$/) : null;
+  const parts = spaced ?? tight;
+  if (!parts) return null;
+
+  let left = parts[1].trim();
+  let right = parts[2].trim();
+  if (!left || !right) return null;
+
+  // "Song - Radio Edit" is not an embedded artist.
+  if (EMBEDDED_EDITION_SUFFIX_RE.test(right)) return null;
+
+  left = cleanPreviewArtist(left);
+  right = cleanPreviewTitle(right);
+  // Song core must be non-empty after dropping a trailing feat./ft. credit.
+  const songCore = right.replace(/\b(?:feat\.?|ft\.?|featuring)\b.*$/i, "").trim() || right;
+  if (!left || left.length < 2 || !songCore) return null;
+
+  return { artist: left, title: right };
 }
 
 /**
@@ -119,19 +247,35 @@ function featuredArtistBonus(
   return hits;
 }
 
+function uniqueArtists(names: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const name of names) {
+    const n = name.trim();
+    if (!n) continue;
+    const key = normalizeMusicMatchText(n);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(n);
+  }
+  return out;
+}
+
 async function fetchJson<T>(
   url: string,
   fetchFn: PreviewFetch,
   timeoutMs: number,
-): Promise<T | null> {
+): Promise<FetchJsonResult<T>> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const res = await fetchFn(url, { cache: "no-store", signal: ctrl.signal });
-    if (!res.ok) return null;
-    return (await res.json()) as T;
-  } catch {
-    return null;
+    if (!res.ok) return { data: null, issue: { status: res.status } };
+    return { data: (await res.json()) as T };
+  } catch (err) {
+    const name = err instanceof Error ? err.name : "";
+    if (name === "AbortError") return { data: null, issue: { status: "timeout" } };
+    return { data: null, issue: { status: "network" } };
   } finally {
     clearTimeout(timer);
   }
@@ -164,35 +308,49 @@ function deezerToCandidates(data: DeezerTrack[]): SpotifyMatchCandidate[] {
 }
 
 /**
- * When the full multi-artist string fails strict coverage (catalog credits only
- * the lead artist), accept candidates that match the primary artist under the
- * same title + non-cover/non-karaoke/non-remix rules. Featured names in the
+ * When the request lists multiple artists (or the title has feat./ft. credits),
+ * accept a candidate credited to ANY one of those artists under the same strict
+ * title + non-cover/non-karaoke/non-remix rules. Featured names in the
  * candidate artist/title are a ranking bonus only.
  */
-function pickMultiArtistPrimaryMatch(
+function pickMultiArtistAnyMatch(
   title: string,
   artist: string,
   candidates: SpotifyMatchCandidate[],
 ): { url: string; matchedTitle: string; matchedArtist: string } | null {
-  const names = splitArtistNames(artist);
-  const primary = names[0] ?? "";
-  if (!primary || names.length < 2) return null;
-  // Only apply when the field is genuinely multi-artist (primary ≠ full string).
-  if (normalizeMusicMatchText(primary) === normalizeMusicMatchText(artist)) return null;
+  const fromField = splitArtistNames(artist);
+  const fromTitle = extractFeaturedArtistsFromTitle(title);
+  const names = uniqueArtists([...fromField, ...fromTitle]);
+
+  // Only apply when genuinely multi-artist OR title carries feat. credits.
+  if (fromTitle.length === 0) {
+    if (names.length < 2) return null;
+    const primary = names[0] ?? "";
+    if (
+      primary &&
+      normalizeMusicMatchText(primary) === normalizeMusicMatchText(artist)
+    ) {
+      return null;
+    }
+  } else if (names.length < 1) {
+    return null;
+  }
 
   let best: {
     candidate: SpotifyMatchCandidate;
     score: number;
   } | null = null;
 
-  for (const candidate of candidates) {
-    const scored = scoreSpotifyCandidate({ title, artist: primary }, candidate);
-    if (!scored.ok) continue;
-    const bonus = featuredArtistBonus(names, candidate);
-    // Small tiebreaker so "Juvenile feat. Lil Wayne" outranks plain "Juvenile".
-    const score = scored.score + bonus * 0.02;
-    if (!best || score > best.score) {
-      best = { candidate, score };
+  for (const name of names) {
+    for (const candidate of candidates) {
+      const scored = scoreSpotifyCandidate({ title, artist: name }, candidate);
+      if (!scored.ok) continue;
+      const bonus = featuredArtistBonus(names, candidate);
+      // Small tiebreaker so multi-credit candidates outrank single-artist hits.
+      const score = scored.score + bonus * 0.02;
+      if (!best || score > best.score) {
+        best = { candidate, score };
+      }
     }
   }
 
@@ -213,8 +371,13 @@ export function pickVerifiedPreview(
   artist: string | null | undefined,
   candidates: SpotifyMatchCandidate[],
 ): { url: string; matchedTitle: string; matchedArtist: string } | null {
+  const cleanedTitle = cleanPreviewTitle(title) || title.trim();
+  const cleanedArtist = cleanPreviewArtist(artist);
   const withPreview = candidates.filter((c) => Boolean(c.previewUrl?.trim()));
-  const match = pickStrictSpotifyMatch({ title, artist }, withPreview);
+  const match = pickStrictSpotifyMatch(
+    { title: cleanedTitle, artist: cleanedArtist || artist },
+    withPreview,
+  );
   if (match.status === "matched" && match.candidate.previewUrl) {
     return {
       url: match.candidate.previewUrl,
@@ -223,9 +386,20 @@ export function pickVerifiedPreview(
     };
   }
 
-  const fullArtist = (artist ?? "").trim();
-  if (!fullArtist) return null;
-  return pickMultiArtistPrimaryMatch(title, fullArtist, withPreview);
+  const fullArtist = cleanedArtist || (artist ?? "").trim();
+  if (!fullArtist && !extractFeaturedArtistsFromTitle(cleanedTitle).length) {
+    return null;
+  }
+  return pickMultiArtistAnyMatch(cleanedTitle, fullArtist, withPreview);
+}
+
+function pushIssue(
+  issues: ProviderIssue[],
+  provider: ProviderIssue["provider"],
+  issue: FetchJsonResult<unknown>["issue"],
+): void {
+  if (!issue) return;
+  issues.push({ provider, status: issue.status });
 }
 
 /** Search iTunes once for a given artist term and verify against the requested artist. */
@@ -235,12 +409,18 @@ async function searchItunesOnce(
   verifyArtist: string | null | undefined,
   fetchFn: PreviewFetch,
   timeoutMs: number,
+  issues: ProviderIssue[],
 ): Promise<PreviewResolveResult> {
   const term = `${cleanSearchTerm(searchArtist ?? "")} ${cleanSearchTerm(title)}`.trim();
   if (!term) return { url: null, source: null };
 
   const url = `https://itunes.apple.com/search?media=music&entity=song&limit=20&term=${encodeURIComponent(term)}`;
-  const json = await fetchJson<{ results?: ItunesSong[] }>(url, fetchFn, timeoutMs);
+  const { data: json, issue } = await fetchJson<{ results?: ItunesSong[] }>(
+    url,
+    fetchFn,
+    timeoutMs,
+  );
+  pushIssue(issues, "itunes", issue);
   if (!json?.results?.length) return { url: null, source: null };
 
   const picked = pickVerifiedPreview(title, verifyArtist, itunesToCandidates(json.results));
@@ -260,12 +440,18 @@ async function searchDeezerOnce(
   verifyArtist: string | null | undefined,
   fetchFn: PreviewFetch,
   timeoutMs: number,
+  issues: ProviderIssue[],
 ): Promise<PreviewResolveResult> {
   const q = [searchArtist?.trim(), title.trim()].filter(Boolean).join(" ");
   if (!q) return { url: null, source: null };
 
   const url = `https://api.deezer.com/search?q=${encodeURIComponent(q)}&limit=10`;
-  const json = await fetchJson<{ data?: DeezerTrack[] }>(url, fetchFn, timeoutMs);
+  const { data: json, issue } = await fetchJson<{ data?: DeezerTrack[] }>(
+    url,
+    fetchFn,
+    timeoutMs,
+  );
+  pushIssue(issues, "deezer", issue);
   if (!json?.data?.length) return { url: null, source: null };
 
   const picked = pickVerifiedPreview(title, verifyArtist, deezerToCandidates(json.data));
@@ -291,18 +477,20 @@ async function searchWithPrimaryRetry(
     verifyArtist: string | null | undefined,
     fetchFn: PreviewFetch,
     timeoutMs: number,
+    issues: ProviderIssue[],
   ) => Promise<PreviewResolveResult>,
   fetchFn: PreviewFetch,
   timeoutMs: number,
+  issues: ProviderIssue[],
 ): Promise<PreviewResolveResult> {
   const full = (artist ?? "").trim();
   const primary = extractPrimaryArtist(artist);
 
-  const first = await searchOnce(title, full || null, artist, fetchFn, timeoutMs);
+  const first = await searchOnce(title, full || null, artist, fetchFn, timeoutMs, issues);
   if (first.url) return first;
 
   if (primary && full && normalizeMusicMatchText(primary) !== normalizeMusicMatchText(full)) {
-    const retry = await searchOnce(title, primary, artist, fetchFn, timeoutMs);
+    const retry = await searchOnce(title, primary, artist, fetchFn, timeoutMs, issues);
     if (retry.url) return retry;
   }
 
@@ -315,22 +503,69 @@ export async function searchItunesPreview(
   artist: string | null | undefined,
   fetchFn: PreviewFetch = fetch,
   timeoutMs = PREVIEW_TIMEOUT_MS,
+  issues: ProviderIssue[] = [],
 ): Promise<PreviewResolveResult> {
-  return searchWithPrimaryRetry(title, artist, searchItunesOnce, fetchFn, timeoutMs);
+  return searchWithPrimaryRetry(title, artist, searchItunesOnce, fetchFn, timeoutMs, issues);
 }
 
-/** Search Deezer (limit=10) and return verified preview or null. */
+/**
+ * Search Deezer (limit=10) and return verified preview or null.
+ * Tries cleaned artist+title first (with primary-artist retry), then a
+ * title-only search still verified against the requested artist.
+ */
 export async function searchDeezerPreview(
   title: string,
   artist: string | null | undefined,
   fetchFn: PreviewFetch = fetch,
   timeoutMs = PREVIEW_TIMEOUT_MS,
+  issues: ProviderIssue[] = [],
 ): Promise<PreviewResolveResult> {
-  return searchWithPrimaryRetry(title, artist, searchDeezerOnce, fetchFn, timeoutMs);
+  const withArtist = await searchWithPrimaryRetry(
+    title,
+    artist,
+    searchDeezerOnce,
+    fetchFn,
+    timeoutMs,
+    issues,
+  );
+  if (withArtist.url) return withArtist;
+
+  // Title-only fallback — still enforces the same strict artist+title verify.
+  if (title.trim()) {
+    const titleOnly = await searchDeezerOnce(
+      title,
+      null,
+      artist,
+      fetchFn,
+      timeoutMs,
+      issues,
+    );
+    if (titleOnly.url) return titleOnly;
+  }
+
+  return { url: null, source: null };
+}
+
+async function resolveOnce(
+  title: string,
+  artist: string | null | undefined,
+  fetchFn: PreviewFetch,
+  timeoutMs: number,
+  issues: ProviderIssue[],
+): Promise<PreviewResolveResult> {
+  const itunes = await searchItunesPreview(title, artist, fetchFn, timeoutMs, issues);
+  if (itunes.url) return itunes;
+
+  const deezer = await searchDeezerPreview(title, artist, fetchFn, timeoutMs, issues);
+  if (deezer.url) return deezer;
+
+  return { url: null, source: null };
 }
 
 /**
- * Resolve a preview URL: iTunes first, then one Deezer fallback.
+ * Resolve a preview URL: iTunes first, then Deezer (artist+title, then
+ * title-only). Cleans YouTube artist suffixes and retries with embedded
+ * "Artist - Song" title pairs when the uploader credit fails verification.
  * Returns `{ url: null }` when neither source has a strictly verified match.
  */
 export async function resolveMusicPreviewUrl(
@@ -343,12 +578,48 @@ export async function resolveMusicPreviewUrl(
 
   const fetchFn = opts.fetchFn ?? fetch;
   const timeoutMs = opts.timeoutMs ?? PREVIEW_TIMEOUT_MS;
+  const issues: ProviderIssue[] = [];
 
-  const itunes = await searchItunesPreview(trimmedTitle, artist, fetchFn, timeoutMs);
-  if (itunes.url) return itunes;
+  const cleanedTitle = cleanPreviewTitle(trimmedTitle) || trimmedTitle;
+  const cleanedArtist = cleanPreviewArtist(artist);
 
-  const deezer = await searchDeezerPreview(trimmedTitle, artist, fetchFn, timeoutMs);
-  if (deezer.url) return deezer;
+  const first = await resolveOnce(
+    cleanedTitle,
+    cleanedArtist || artist,
+    fetchFn,
+    timeoutMs,
+    issues,
+  );
+  if (first.url) {
+    return { ...first, providerIssues: issues.length ? issues : undefined };
+  }
 
-  return { url: null, source: null };
+  // Manual YouTube imports: title holds "Artist - Song", artist is an uploader.
+  const embedded = extractEmbeddedArtistTitle(trimmedTitle, cleanedArtist || artist);
+  if (embedded) {
+    const sameArtist =
+      normalizeMusicMatchText(embedded.artist) ===
+      normalizeMusicMatchText(cleanedArtist || artist || "");
+    const sameTitle =
+      normalizeMusicMatchText(embedded.title) ===
+      normalizeMusicMatchText(cleanedTitle);
+    if (!sameArtist || !sameTitle) {
+      const retry = await resolveOnce(
+        embedded.title,
+        embedded.artist,
+        fetchFn,
+        timeoutMs,
+        issues,
+      );
+      if (retry.url) {
+        return { ...retry, providerIssues: issues.length ? issues : undefined };
+      }
+    }
+  }
+
+  return {
+    url: null,
+    source: null,
+    providerIssues: issues.length ? issues : undefined,
+  };
 }

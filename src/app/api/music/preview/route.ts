@@ -1,8 +1,16 @@
 import { NextResponse } from "next/server";
 import { resolveApiUser } from "@/lib/apiAuth";
-import { resolveMusicPreviewUrl } from "@/lib/musicPreview";
+import { resolveMusicPreviewUrl, type ProviderIssue } from "@/lib/musicPreview";
 
 export const dynamic = "force-dynamic";
+
+function logProviderIssues(issues: ProviderIssue[] | undefined): void {
+  if (!issues?.length) return;
+  for (const issue of issues) {
+    // Concise throttling/error breadcrumb for Netlify function logs — no PII.
+    console.warn(`[music/preview] ${issue.provider} status=${issue.status}`);
+  }
+}
 
 /* Resolve a 30-second preview for a song via Apple's free iTunes Search API
    (no key), with a verified Deezer fallback for US-catalog gaps. Used when a
@@ -20,6 +28,7 @@ export async function GET(request: Request) {
 
   try {
     const result = await resolveMusicPreviewUrl(title, artist || null);
+    logProviderIssues(result.providerIssues);
     return NextResponse.json({ url: result.url });
   } catch {
     return NextResponse.json({ url: null });
