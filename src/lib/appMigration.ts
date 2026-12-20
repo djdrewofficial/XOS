@@ -22,14 +22,22 @@ import {
   APP_MIGRATION_SMS_TEMPLATE_NAME,
   clientDisplayName,
   decideChannelSend,
+  filterMigrationEvents,
   hasViboLink,
   isVillaEvent,
+  limitMigrationEvents,
   migrationSmsPurpose,
+  resolveMigrationSendChannels,
   smsTemplateFingerprint,
+  summarizeMigrationEvents,
   validateSendPayload,
+  type AppStatusFilter,
+  type BookingTypeFilter,
   type MigrationEventRow,
   type MigrationEventSendResult,
   type MigrationSendSummary,
+  type MigrationStatusFilter,
+  type MigrationSummary,
   type MigrationTemplateOpt,
 } from "@/lib/appMigrationLogic";
 
@@ -330,22 +338,237 @@ async function mapPool<T, R>(items: T[], concurrency: number, fn: (item: T) => P
   return results;
 }
 
+export type MigrationEventsPayload = {
+  todayYmd: string;
+  events: MigrationEventRow[];
+  allEvents: MigrationEventRow[];
+  summary: MigrationSummary;
+  emailTemplates: MigrationTemplateOpt[];
+  smsTemplates: MigrationTemplateOpt[];
+  defaultEmailTemplateId: string | null;
+  defaultSmsTemplateId: string | null;
+};
+
+/** Shared list/status payload for GET /api/app-migration/events and MCP. */
+export async function loadMigrationEventsPayload(
+  admin: SupabaseClient,
+  opts: {
+    from?: string | null;
+    to?: string | null;
+    includePast?: boolean;
+    bookingType?: BookingTypeFilter | string | null;
+    appStatus?: AppStatusFilter | string | null;
+    migrationStatus?: MigrationStatusFilter | string | null;
+    search?: string | null;
+    emailTemplateId?: string | null;
+    smsTemplateId?: string | null;
+    limit?: number | null;
+  } = {},
+): Promise<MigrationEventsPayload> {
+  const templates = await loadMigrationTemplates(admin);
+  const emailId = opts.emailTemplateId?.trim() || templates.defaultEmailTemplateId;
+  const smsId = opts.smsTemplateId?.trim() || templates.defaultSmsTemplateId;
+
+  const { events, todayYmd } = await listMigrationEvents(admin, {
+    from: opts.from,
+    to: opts.to,
+    includePast: opts.includePast === true,
+    emailTemplateId: emailId,
+    smsTemplateId: smsId,
+  });
+
+  const bookingType = (opts.bookingType as BookingTypeFilter) || "all";
+  const appStatus = (opts.appStatus as AppStatusFilter) || "all";
+  const migrationStatus = (opts.migrationStatus as MigrationStatusFilter) || "all";
+  const search = opts.search ?? "";
+  const emailEnabled = Boolean(emailId);
+  const smsEnabled = Boolean(smsId);
+
+  const filtered =
+    bookingType === "all" && appStatus === "all" && migrationStatus === "all" && !search.trim()
+      ? events
+      : filterMigrationEvents(events, {
+          bookingType,
+          appStatus,
+          migrationStatus,
+          search,
+          emailEnabled,
+          smsEnabled,
+        });
+
+  const summary = summarizeMigrationEvents(events, { emailEnabled, smsEnabled });
+  const limited = limitMigrationEvents(filtered, opts.limit);
+
+  return {
+    todayYmd,
+    events: limited,
+    allEvents: events,
+    summary,
+    emailTemplates: templates.emailTemplates,
+    smsTemplates: templates.smsTemplates,
+    defaultEmailTemplateId: templates.defaultEmailTemplateId,
+    defaultSmsTemplateId: templates.defaultSmsTemplateId,
+  };
+}
+
+export type PreparedMigrationSend = {
+  eventIds: string[];
+  emailTemplateId: string | null;
+  smsTemplateId: string | null;
+  sendEmail: boolean;
+  sendSms: boolean;
+  skipAlreadySent: boolean;
+  defaultEmailTemplateId: string | null;
+  defaultSmsTemplateId: string | null;
+};
+
+/**
+ * Resolve + validate a migration batch the same way for the HTTP API and MCP.
+ * Does not send — callers pass the result into sendMigrationBatch / preview.
+ */
+export async function prepareMigrationSend(
+  admin: SupabaseClient,
+  input: {
+    eventIds: unknown;
+    sendEmail?: boolean;
+    sendSms?: boolean;
+    emailTemplateId?: string | null;
+    smsTemplateId?: string | null;
+    skipAlreadySent?: boolean;
+  },
+): Promise<{ ok: true; prepared: PreparedMigrationSend } | { ok: false; error: string; status: number }> {
+  const templates = await loadMigrationTemplates(admin);
+  const channels = resolveMigrationSendChannels({
+    sendEmail: input.sendEmail,
+    sendSms: input.sendSms,
+    emailTemplateId: input.emailTemplateId,
+    smsTemplateId: input.smsTemplateId,
+    defaultEmailTemplateId: templates.defaultEmailTemplateId,
+    defaultSmsTemplateId: templates.defaultSmsTemplateId,
+  });
+  if (!channels.ok) return channels;
+
+  const validated = validateSendPayload({
+    eventIds: input.eventIds,
+    emailTemplateId: channels.emailTemplateId,
+    smsTemplateId: channels.smsTemplateId,
+  });
+  if (!validated.ok) return validated;
+
+  return {
+    ok: true,
+    prepared: {
+      eventIds: validated.eventIds,
+      emailTemplateId: channels.emailTemplateId,
+      smsTemplateId: channels.smsTemplateId,
+      sendEmail: channels.sendEmail,
+      sendSms: channels.sendSms,
+      skipAlreadySent: input.skipAlreadySent !== false,
+      defaultEmailTemplateId: templates.defaultEmailTemplateId,
+      defaultSmsTemplateId: templates.defaultSmsTemplateId,
+    },
+  };
+}
+
+/** Preview payload for MCP confirm receipts — no outbox writes. */
+export async function previewMigrationBatch(
+  admin: SupabaseClient,
+  prepared: PreparedMigrationSend,
+): Promise<{
+  event_count: number;
+  event_ids: string[];
+  send_email: boolean;
+  send_sms: boolean;
+  email_template_id: string | null;
+  sms_template_id: string | null;
+  skip_already_sent: boolean;
+  events: { id: string; name: string; event_date: string | null; client_name: string | null }[];
+  effect: string;
+}> {
+  const { data, error } = await admin
+    .from("events")
+    .select("id, name, event_date, client:clients(first_name, last_name)")
+    .in("id", prepared.eventIds);
+  if (error) throw new Error(error.message);
+
+  const byId = new Map(
+    (data ?? []).map((row) => {
+      const client = first(
+        row.client as One<{ first_name?: string | null; last_name?: string | null }>,
+      );
+      return [
+        row.id as string,
+        {
+          id: row.id as string,
+          name: (row.name as string) || "Untitled event",
+          event_date: (row.event_date as string | null) ?? null,
+          client_name: clientDisplayName(client),
+        },
+      ] as const;
+    }),
+  );
+
+  const events = prepared.eventIds.map(
+    (id) => byId.get(id) ?? { id, name: id, event_date: null, client_name: null },
+  );
+
+  const channels: string[] = [];
+  if (prepared.sendEmail) channels.push("email");
+  if (prepared.sendSms) channels.push("SMS");
+
+  return {
+    event_count: prepared.eventIds.length,
+    event_ids: prepared.eventIds,
+    send_email: prepared.sendEmail,
+    send_sms: prepared.sendSms,
+    email_template_id: prepared.emailTemplateId,
+    sms_template_id: prepared.smsTemplateId,
+    skip_already_sent: prepared.skipAlreadySent,
+    events,
+    effect: `Queue App Migration ${channels.join(" + ")} for ${prepared.eventIds.length} explicit event id(s).`,
+  };
+}
+
 export async function sendMigrationBatch(
   admin: SupabaseClient,
   input: {
     eventIds: string[];
     emailTemplateId?: string | null;
     smsTemplateId?: string | null;
+    sendEmail?: boolean;
+    sendSms?: boolean;
     skipAlreadySent?: boolean;
     concurrency?: number;
+    /** When set, skips prepareMigrationSend (already validated). */
+    prepared?: PreparedMigrationSend;
   },
 ): Promise<MigrationSendSummary> {
-  const validated = validateSendPayload(input);
+  let emailTemplateId = input.emailTemplateId?.trim() || null;
+  let smsTemplateId = input.smsTemplateId?.trim() || null;
+  let eventIds = input.eventIds;
+  let skipAlreadySent = input.skipAlreadySent !== false;
+
+  if (input.prepared) {
+    emailTemplateId = input.prepared.emailTemplateId;
+    smsTemplateId = input.prepared.smsTemplateId;
+    eventIds = input.prepared.eventIds;
+    skipAlreadySent = input.prepared.skipAlreadySent;
+  } else if (input.sendEmail !== undefined || input.sendSms !== undefined) {
+    const prepared = await prepareMigrationSend(admin, input);
+    if (!prepared.ok) throw new Error(prepared.error);
+    emailTemplateId = prepared.prepared.emailTemplateId;
+    smsTemplateId = prepared.prepared.smsTemplateId;
+    eventIds = prepared.prepared.eventIds;
+    skipAlreadySent = prepared.prepared.skipAlreadySent;
+  }
+
+  const validated = validateSendPayload({
+    eventIds,
+    emailTemplateId,
+    smsTemplateId,
+  });
   if (!validated.ok) throw new Error(validated.error);
 
-  const emailTemplateId = input.emailTemplateId?.trim() || null;
-  const smsTemplateId = input.smsTemplateId?.trim() || null;
-  const skipAlreadySent = input.skipAlreadySent !== false;
   const concurrency = input.concurrency ?? 3;
 
   const { data: eventRows, error: evErr } = await admin

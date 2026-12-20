@@ -204,6 +204,56 @@ export function validateSendPayload(input: {
   return { ok: true, eventIds };
 }
 
+/**
+ * Resolve which channels/templates a migration batch will use.
+ * sendEmail/sendSms default to true; omitted template ids fall back to the
+ * migration defaults when that channel is enabled.
+ */
+export function resolveMigrationSendChannels(input: {
+  sendEmail?: boolean;
+  sendSms?: boolean;
+  emailTemplateId?: string | null;
+  smsTemplateId?: string | null;
+  defaultEmailTemplateId?: string | null;
+  defaultSmsTemplateId?: string | null;
+}):
+  | { ok: true; emailTemplateId: string | null; smsTemplateId: string | null; sendEmail: boolean; sendSms: boolean }
+  | { ok: false; error: string; status: number } {
+  const sendEmail = input.sendEmail !== false;
+  const sendSms = input.sendSms !== false;
+  if (!sendEmail && !sendSms) {
+    return { ok: false, error: "Enable email, SMS, or both.", status: 400 };
+  }
+
+  const emailTemplateId = sendEmail
+    ? (input.emailTemplateId?.trim() || input.defaultEmailTemplateId?.trim() || null)
+    : null;
+  const smsTemplateId = sendSms
+    ? (input.smsTemplateId?.trim() || input.defaultSmsTemplateId?.trim() || null)
+    : null;
+
+  if (sendEmail && !emailTemplateId) {
+    return { ok: false, error: "No migration email template is available.", status: 400 };
+  }
+  if (sendSms && !smsTemplateId) {
+    return { ok: false, error: "No migration SMS template is available.", status: 400 };
+  }
+
+  return {
+    ok: true,
+    emailTemplateId,
+    smsTemplateId,
+    sendEmail,
+    sendSms,
+  };
+}
+
+/** Cap a filtered event list for MCP/API responses (never returns more than limit). */
+export function limitMigrationEvents<T>(rows: T[], limit?: number | null): T[] {
+  if (limit == null || !Number.isFinite(limit) || limit <= 0) return rows;
+  return rows.slice(0, Math.floor(limit));
+}
+
 export function decideChannelSend(opts: {
   enabled: boolean;
   alreadySentAt: string | null;

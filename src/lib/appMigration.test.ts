@@ -16,8 +16,10 @@ import {
   filterMigrationEvents,
   hasViboLink,
   isVillaEvent,
+  limitMigrationEvents,
   migrationSmsPurpose,
   resolveDatePreset,
+  resolveMigrationSendChannels,
   smsTemplateFingerprint,
   summarizeMigrationEvents,
   validateSendPayload,
@@ -294,14 +296,83 @@ describe("wiring: app migration admin surfaces", () => {
     const perms = read("src/lib/permissions.ts");
 
     assert.match(eventsRoute, /requireApiModule\("settings", "edit"/);
+    assert.match(eventsRoute, /loadMigrationEventsPayload/);
     assert.match(sendRoute, /requireApiModule\("settings", "edit"/);
-    assert.match(sendRoute, /validateSendPayload/);
+    assert.match(sendRoute, /prepareMigrationSend/);
     assert.match(sendRoute, /sendMigrationBatch/);
     assert.match(lib, /sendTemplateEmail/);
     assert.match(lib, /ensureJoinLinks/);
     assert.match(lib, /processSmsOutbox/);
+    assert.match(lib, /loadMigrationEventsPayload/);
+    assert.match(lib, /prepareMigrationSend/);
     assert.match(page, /requireModule\("settings", "edit"/);
     assert.match(sidebar, /\/app-migration/);
     assert.match(perms, /\/app-migration/);
+  });
+
+  it("exposes list + confirm batch tools on the MCP connector", () => {
+    const office = read("src/lib/mcp/tools/office.ts");
+    const listBlock = office.slice(
+      office.indexOf('name: "comms_list_app_migration_events"'),
+      office.indexOf('name: "comms_send_app_migration_batch"'),
+    );
+    const sendBlock = office.slice(
+      office.indexOf('name: "comms_send_app_migration_batch"'),
+      office.indexOf('name: "comms_send_email_template"'),
+    );
+    assert.match(listBlock, /write\.settings/);
+    assert.match(listBlock, /confirm:\s*false/);
+    assert.match(listBlock, /loadMigrationEventsPayload/);
+    assert.match(sendBlock, /write\.settings/);
+    assert.match(sendBlock, /confirm:\s*true/);
+    assert.match(sendBlock, /comms\.email/);
+    assert.match(sendBlock, /comms\.sms/);
+    assert.match(sendBlock, /prepareMigrationSend/);
+    assert.match(sendBlock, /sendMigrationBatch/);
+    assert.match(sendBlock, /event_ids/);
+    assert.doesNotMatch(sendBlock, /allEvents|send to all/i);
+  });
+});
+
+describe("app migration channel resolution", () => {
+  const defaults = {
+    defaultEmailTemplateId: APP_MIGRATION_EMAIL_TEMPLATE_ID,
+    defaultSmsTemplateId: APP_MIGRATION_SMS_TEMPLATE_ID,
+  };
+
+  it("defaults both channels to the migration templates", () => {
+    const resolved = resolveMigrationSendChannels(defaults);
+    assert.equal(resolved.ok, true);
+    if (!resolved.ok) return;
+    assert.equal(resolved.sendEmail, true);
+    assert.equal(resolved.sendSms, true);
+    assert.equal(resolved.emailTemplateId, APP_MIGRATION_EMAIL_TEMPLATE_ID);
+    assert.equal(resolved.smsTemplateId, APP_MIGRATION_SMS_TEMPLATE_ID);
+  });
+
+  it("disables a channel when sendEmail/sendSms is false", () => {
+    const emailOnly = resolveMigrationSendChannels({ ...defaults, sendSms: false });
+    assert.equal(emailOnly.ok, true);
+    if (!emailOnly.ok) return;
+    assert.equal(emailOnly.smsTemplateId, null);
+    assert.equal(emailOnly.emailTemplateId, APP_MIGRATION_EMAIL_TEMPLATE_ID);
+
+    const neither = resolveMigrationSendChannels({ ...defaults, sendEmail: false, sendSms: false });
+    assert.equal(neither.ok, false);
+  });
+
+  it("rejects when a channel is on but no template exists", () => {
+    const missing = resolveMigrationSendChannels({
+      sendEmail: true,
+      sendSms: false,
+      defaultEmailTemplateId: null,
+    });
+    assert.equal(missing.ok, false);
+  });
+
+  it("limits filtered rows", () => {
+    const rows = [1, 2, 3, 4, 5];
+    assert.deepEqual(limitMigrationEvents(rows, 2), [1, 2]);
+    assert.deepEqual(limitMigrationEvents(rows, null), rows);
   });
 });

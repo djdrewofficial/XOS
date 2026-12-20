@@ -34,6 +34,8 @@ export const ALWAYS_HUMAN_APPROVAL_TOOLS = [
   "timeclock_mark_unpaid",
   /** Couple-app broadcasts can hit every device — never auto-approve for trusted tokens. */
   "app_notifications_manual_send",
+  /** Migration batches can email/text up to 50 clients — never auto-approve. */
+  "comms_send_app_migration_batch",
 ] as const;
 
 const ALWAYS_HUMAN = new Set<string>(ALWAYS_HUMAN_APPROVAL_TOOLS);

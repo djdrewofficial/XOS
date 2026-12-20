@@ -51,7 +51,7 @@ function catalog(source: string) {
 describe("mcp tool catalog", () => {
   it("names every tool once, with a description and a closed schema", () => {
     const tools = catalog(catalogSources());
-    assert.equal(tools.length, 209);
+    assert.equal(tools.length, 211);
     const names = tools.map((tool) => tool.name);
     assert.equal(new Set(names).size, names.length);
     assert.ok(names.includes("events_get_join_links"));

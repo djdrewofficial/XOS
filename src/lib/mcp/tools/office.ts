@@ -18,6 +18,12 @@ import { assignAddonSections } from "@/lib/planning";
 import { reseedEventPlanning } from "@/lib/planning";
 import { disableEventDemoMode, enableEventDemoMode } from "@/lib/demoMode";
 import { sendAppDemo } from "@/lib/sendAppDemo";
+import {
+  loadMigrationEventsPayload,
+  prepareMigrationSend,
+  previewMigrationBatch,
+  sendMigrationBatch,
+} from "@/lib/appMigration";
 import type { LinkRole } from "@/lib/eventAccess";
 import { runAutomations } from "@/lib/automations";
 import { freezeTemplateEmail, previewSms, previewTemplateEmail, sendSms, sendTemplateEmail } from "@/lib/queueTemplateSend";
@@ -2236,6 +2242,116 @@ export const officeTools: LiveTool[] = [
     },
   },
   {
+    name: "comms_list_app_migration_events",
+    description:
+      "List upcoming booked events for the Vibo → Xpress DJs App migration sender. Returns summary counts, available migration email/SMS templates, and matching events with safe fields only (no Vibo URLs or secrets). Requires settings edit (write.settings), same as /app-migration.",
+    scopes: ["write.settings"],
+    confirm: false,
+    inputSchema: obj({
+      from: { type: "string", description: "Inclusive event_date start (YYYY-MM-DD)." },
+      to: { type: "string", description: "Inclusive event_date end (YYYY-MM-DD)." },
+      include_past: { type: "boolean" },
+      booking_type: { type: "string", enum: ["all", "villa", "direct"] },
+      app_status: { type: "string", enum: ["not_joined", "joined", "all"] },
+      migration_status: { type: "string", enum: ["not_sent", "sent", "all"] },
+      email_template_id: UUID,
+      sms_template_id: UUID,
+      limit: { type: "integer", minimum: 1, maximum: 500 },
+    }),
+    async execute(args, ctx) {
+      const payload = await loadMigrationEventsPayload(adminOf(ctx), {
+        from: s(args, "from"),
+        to: s(args, "to"),
+        includePast: args.include_past === true,
+        bookingType: s(args, "booking_type") ?? "all",
+        appStatus: s(args, "app_status") ?? "all",
+        migrationStatus: s(args, "migration_status") ?? "all",
+        emailTemplateId: s(args, "email_template_id"),
+        smsTemplateId: s(args, "sms_template_id"),
+        limit: typeof args.limit === "number" ? args.limit : null,
+      });
+      // MCP clients do not need the unfiltered allEvents mirror the admin UI uses.
+      return {
+        today_ymd: payload.todayYmd,
+        summary: payload.summary,
+        events: payload.events,
+        email_templates: payload.emailTemplates,
+        sms_templates: payload.smsTemplates,
+        default_email_template_id: payload.defaultEmailTemplateId,
+        default_sms_template_id: payload.defaultSmsTemplateId,
+        returned: payload.events.length,
+      };
+    },
+  },
+  {
+    name: "comms_send_app_migration_batch",
+    description:
+      "Send the App Migration (Switch from Vibo) email and/or SMS to an explicit list of event ids (max 50). Defaults to the migration templates. Never sends to \"all\" — event_ids is required. Same pipeline as POST /api/app-migration/send. Requires settings edit plus the comms scopes for the channels you enable. Always needs Agent Access approval.",
+    scopes: ["write.settings"],
+    confirm: true,
+    inputSchema: obj(
+      {
+        event_ids: { type: "array", items: UUID, minItems: 1, maxItems: 50 },
+        send_email: { type: "boolean", description: "Default true. Uses the migration email template when email_template_id is omitted." },
+        send_sms: { type: "boolean", description: "Default true. Uses the migration SMS template when sms_template_id is omitted." },
+        email_template_id: UUID,
+        sms_template_id: UUID,
+        skip_already_sent: { type: "boolean", description: "Default true. Skip events that already received this migration template." },
+      },
+      ["event_ids"],
+    ),
+    async authorize(args, ctx) {
+      const sendEmail = args.send_email !== false;
+      const sendSms = args.send_sms !== false;
+      if (sendEmail && !ctx.token.scopes.includes("comms.email")) {
+        throw new McpScopeError("Sending migration email needs comms.email.");
+      }
+      if (sendSms && !ctx.token.scopes.includes("comms.sms")) {
+        throw new McpScopeError("Sending migration SMS needs comms.sms.");
+      }
+    },
+    async freeze(args, ctx) {
+      const prepared = await prepareMigrationSend(adminOf(ctx), {
+        eventIds: args.event_ids,
+        sendEmail: args.send_email !== false,
+        sendSms: args.send_sms !== false,
+        emailTemplateId: s(args, "email_template_id"),
+        smsTemplateId: s(args, "sms_template_id"),
+        skipAlreadySent: args.skip_already_sent !== false,
+      });
+      if (!prepared.ok) throw new Error(prepared.error);
+      return previewMigrationBatch(adminOf(ctx), prepared.prepared);
+    },
+    async preview(args, ctx) {
+      const prepared = await prepareMigrationSend(adminOf(ctx), {
+        eventIds: args.event_ids,
+        sendEmail: args.send_email !== false,
+        sendSms: args.send_sms !== false,
+        emailTemplateId: s(args, "email_template_id"),
+        smsTemplateId: s(args, "sms_template_id"),
+        skipAlreadySent: args.skip_already_sent !== false,
+      });
+      if (!prepared.ok) throw new Error(prepared.error);
+      return previewMigrationBatch(adminOf(ctx), prepared.prepared);
+    },
+    async execute(args, ctx) {
+      const prepared = await prepareMigrationSend(adminOf(ctx), {
+        eventIds: args.event_ids,
+        sendEmail: args.send_email !== false,
+        sendSms: args.send_sms !== false,
+        emailTemplateId: s(args, "email_template_id"),
+        smsTemplateId: s(args, "sms_template_id"),
+        skipAlreadySent: args.skip_already_sent !== false,
+      });
+      if (!prepared.ok) throw new Error(prepared.error);
+      return sendMigrationBatch(adminOf(ctx), {
+        eventIds: prepared.prepared.eventIds,
+        prepared: prepared.prepared,
+        concurrency: 3,
+      });
+    },
+  },
+  {
     name: "comms_send_email_template",
     description:
       "Send one email template for an event. Database merge tags are filled first, then the outbox fills quote, payment-plan, and sign-link tags and may attach a document. E-sign / Booking Agreement attaches need comms.contract. PDF attaches of receipts (or other non-contract docs) only need comms.email.",
@@ -2538,6 +2654,7 @@ const READ_ONLY_TOOLS = new Set([
   "settings_overview",
   "billing_partners_list",
   "venue_receivables_list",
+  "comms_list_app_migration_events",
 ]);
 
 for (const tool of officeTools) {
