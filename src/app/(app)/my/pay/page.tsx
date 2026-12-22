@@ -33,7 +33,7 @@ export default async function MyPayPage() {
   const { data: payables, error } = await supabase
     .from("payroll_payables")
     .select(
-      "id, pay_period, description, amount_owed, source, created_at, payments:payroll_payments(id, amount, method, paid_at, notes)",
+      "id, pay_period, description, amount_owed, source, created_at, payments:payroll_payments(id, amount, method, paid_at, notes, voided_at)",
     )
     .eq("employee_id", me.employeeId)
     .order("pay_period", { ascending: false });
@@ -52,7 +52,14 @@ export default async function MyPayPage() {
     );
   }
 
-  type Payment = { id: string; amount: number; method: string | null; paid_at: string; notes: string | null };
+  type Payment = {
+    id: string;
+    amount: number;
+    method: string | null;
+    paid_at: string;
+    notes: string | null;
+    voided_at?: string | null;
+  };
   type Payable = {
     id: string;
     pay_period: string;
@@ -62,7 +69,10 @@ export default async function MyPayPage() {
     payments: Payment[] | null;
   };
 
-  const rows = (payables ?? []) as Payable[];
+  const rows = ((payables ?? []) as Payable[]).map((p) => ({
+    ...p,
+    payments: (p.payments ?? []).filter((pay) => !pay.voided_at),
+  }));
 
   return (
     <div className="mx-auto max-w-lg space-y-5">

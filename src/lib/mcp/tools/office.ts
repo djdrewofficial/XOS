@@ -1923,23 +1923,22 @@ export const officeTools: LiveTool[] = [
   },
   {
     name: "payroll_log_payment",
-    description: "Record that a payroll payable was paid. This is a money record, not a bank transfer. When the payable is fully covered, linked timesheets and shifts are marked paid (same as the Payroll page).",
+    description:
+      "Record that a payroll payable was paid. Caps the amount at the unpaid remainder (never records more than amount_owed). When fully covered, linked timesheets and shifts are marked paid (same as the Payroll page).",
     scopes: ["money.payroll"],
     confirm: true,
     inputSchema: obj({ payable_id: UUID, amount: { type: "number", minimum: 0.01 }, method: { type: "string" }, notes: { type: "string" } }, ["payable_id", "amount"]),
     async execute(args, ctx) {
       const admin = adminOf(ctx);
       const payableId = s(args, "payable_id")!;
-      const { error } = await admin.from("payroll_payments").insert({
-        payable_id: payableId,
+      const { markTimeClockPaid } = await import("@/lib/timeClockOps");
+      const result = await markTimeClockPaid(admin, {
+        payableId,
         amount: n(args, "amount"),
         method: s(args, "method"),
         notes: s(args, "notes"),
       });
-      if (error) throw new Error(error.message);
-      const { applyPayablePaidStamp } = await import("@/lib/timeClockOps");
-      const stamp = await applyPayablePaidStamp(admin, payableId);
-      return { ok: true, stamped_paid: stamp.stamped };
+      return { ok: true, results: result.results };
     },
   },
   {
