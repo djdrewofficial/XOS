@@ -19,12 +19,18 @@ import {
   REKORDBOX_ADAPTER,
   TRAKTOR_ADAPTER,
   countPlaysByPath,
+  filterNewPlays,
+  mergeSyncedPlayKeys,
   type PlayHistoryEvent,
 } from "../../shared/history";
+import { chunkPlays, mergeSeratoDbHwm } from "../../shared/seratoSqliteMap";
 import { TAG_READ_TIMEOUT_MS } from "./config";
 import { inspectDrive, toDriveRelativePath, type DriveInfo } from "./drive";
-import { SERATO_ADAPTER } from "./seratoHistory";
+import { readSeratoHistory } from "./seratoHistory";
 import { loadSnapshot } from "./snapshotStore";
+
+/** Max plays attached to one songUpdate (server Zod limit). */
+const PLAYS_PER_ACTION = 50;
 
 export type ScanProgress = {
   phase: "walk" | "tags" | "history" | "diff" | "done";
@@ -195,8 +201,8 @@ async function readTags(absolutePath: string): Promise<{
   }
 }
 
-async function gatherPlayEvents(drive: DriveInfo): Promise<PlayHistoryEvent[]> {
-  const adapters = [SERATO_ADAPTER, REKORDBOX_ADAPTER, ENGINE_ADAPTER, TRAKTOR_ADAPTER];
+async function gatherOtherDjPlays(drive: DriveInfo): Promise<PlayHistoryEvent[]> {
+  const adapters = [REKORDBOX_ADAPTER, ENGINE_ADAPTER, TRAKTOR_ADAPTER];
   const all: PlayHistoryEvent[] = [];
   for (const adapter of adapters) {
     try {
@@ -291,13 +297,23 @@ export async function scanFolders(
       filesTagged: scanned.length,
       message: "Reading DJ play history…",
     });
-    const playEvents = await gatherPlayEvents(drive);
-    const playCounts = countPlaysByPath(playEvents);
-    const playsByPath = new Map<string, PlayHistoryEvent[]>();
-    for (const ev of playEvents) {
-      const list = playsByPath.get(ev.relativePath) ?? [];
-      list.push(ev);
-      playsByPath.set(ev.relativePath, list);
+
+    const previous = loadSnapshot(drive.volumeIdentity);
+    const knownRelativePaths = new Set(scanned.map((s) => s.relativePath));
+    const serato = await readSeratoHistory({
+      driveRoot: drive.driveRoot,
+      isInternal: drive.isInternal,
+      seratoDbHwmByLocation: previous.seratoDbHwmByLocation,
+      knownRelativePaths,
+    });
+    const otherPlays = await gatherOtherDjPlays(drive);
+    const playEvents = [...serato.events, ...otherPlays];
+
+    // Prefer Serato's own asset.dj_play_count; fall back to counted history rows.
+    const counted = countPlaysByPath(playEvents);
+    const playCounts = new Map<string, number>(counted);
+    for (const [path, n] of serato.playCountsByPath) {
+      playCounts.set(path, Math.max(playCounts.get(path) ?? 0, n));
     }
 
     onProgress?.({
@@ -307,49 +323,86 @@ export async function scanFolders(
       message: "Diffing against last snapshot…",
     });
 
-    const previous = loadSnapshot(drive.volumeIdentity);
+    const syncedKeys = new Set(previous.syncedPlayKeys ?? []);
+    // SQLite already filtered by HWM + duration; session/CSV use syncedPlayKeys.
+    const newPlays = serato.usedSqlite
+      ? playEvents
+      : filterNewPlays(playEvents, syncedKeys);
+    const newPlaysByPath = new Map<string, PlayHistoryEvent[]>();
+    for (const ev of newPlays) {
+      const list = newPlaysByPath.get(ev.relativePath) ?? [];
+      list.push(ev);
+      newPlaysByPath.set(ev.relativePath, list);
+    }
+
+    const scannedByPath = new Map(scanned.map((s) => [s.relativePath, s]));
     const diff = diffSnapshots(previous, snapshotTracks);
     const upsertSet = new Set(diff.upserts.map((u) => u.relativePath));
-    const scannedByPath = new Map(scanned.map((s) => [s.relativePath, s]));
+    for (const path of newPlaysByPath.keys()) upsertSet.add(path);
+    // Refresh Serato play counts on scanned tracks even when there are no new plays.
+    if (serato.usedSqlite) {
+      for (const path of serato.playCountsByPath.keys()) {
+        if (scannedByPath.has(path)) upsertSet.add(path);
+      }
+    }
+
+    const historyMetaByPath = new Map<string, { title: string | null; artist: string | null }>();
+    for (const ev of newPlays) {
+      if (!historyMetaByPath.has(ev.relativePath)) {
+        historyMetaByPath.set(ev.relativePath, {
+          title: ev.title ?? null,
+          artist: ev.artist ?? null,
+        });
+      }
+    }
 
     const actions: IngestAction[] = [];
+    const uploadedPlays: PlayHistoryEvent[] = [];
 
     for (const path of upsertSet) {
       const track = scannedByPath.get(path);
-      if (!track) continue;
-      const recentPlays = (playsByPath.get(path) ?? [])
-        .slice(-50)
-        .map((p) => ({
-          sourceApp: p.sourceApp,
-          playedAt: p.playedAt,
-          durationSec: Math.max(31, p.durationSec),
-        }));
-      const action: SongUpdateAction = {
-        type: "songUpdate",
-        driveVolumeIdentity: drive.volumeIdentity,
-        driveLabel: drive.driveLabel,
-        isInternal: drive.isInternal,
-        relativePath: track.relativePath,
-        title: track.title,
-        artist: track.artist,
-        album: track.album,
-        genre: track.genre,
-        key: track.key,
-        bpm: track.bpm,
-        durationMs: track.durationMs,
-        bitrate: track.bitrate,
-        codec: track.codec,
-        sizeBytes: track.sizeBytes,
-        isrc: track.isrc,
-        contentHash: track.contentHash,
-        versionTags: track.versionTags,
-        playCountSerato: playCounts.get(path) ?? 0,
-        playCountRekordbox: 0,
-        playCountEngine: 0,
-        playCountTraktor: 0,
-        plays: recentPlays,
-      };
-      actions.push(action);
+      const hist = historyMetaByPath.get(path);
+      const pathPlays = (newPlaysByPath.get(path) ?? [])
+        .slice()
+        .sort((a, b) => a.playedAt.localeCompare(b.playedAt));
+      // Allow history-only songUpdates (metadata from Serato) so first-sync plays link.
+      if (!track && pathPlays.length === 0) continue;
+
+      const playCountSerato = playCounts.get(path) ?? serato.playCountsByPath.get(path) ?? 0;
+      const playChunks = pathPlays.length ? chunkPlays(pathPlays, PLAYS_PER_ACTION) : [[]];
+      for (const chunk of playChunks) {
+        uploadedPlays.push(...chunk);
+        const action: SongUpdateAction = {
+          type: "songUpdate",
+          driveVolumeIdentity: drive.volumeIdentity,
+          driveLabel: drive.driveLabel,
+          isInternal: drive.isInternal,
+          relativePath: path,
+          title: track?.title ?? hist?.title ?? null,
+          artist: track?.artist ?? hist?.artist ?? null,
+          album: track?.album ?? null,
+          genre: track?.genre ?? null,
+          key: track?.key ?? null,
+          bpm: track?.bpm ?? null,
+          durationMs: track?.durationMs ?? null,
+          bitrate: track?.bitrate ?? null,
+          codec: track?.codec ?? null,
+          sizeBytes: track?.sizeBytes ?? null,
+          isrc: track?.isrc ?? null,
+          contentHash: track?.contentHash ?? null,
+          versionTags: track?.versionTags ?? [],
+          playCountSerato,
+          playCountRekordbox: 0,
+          playCountEngine: 0,
+          playCountTraktor: 0,
+          plays: chunk.map((p) => ({
+            sourceApp: p.sourceApp,
+            playedAt: p.playedAt,
+            durationSec: Math.min(86_400, Math.max(31, p.durationSec)),
+          })),
+        };
+        actions.push(action);
+      }
     }
 
     for (const path of diff.removals) {
@@ -360,10 +413,20 @@ export async function scanFolders(
       });
     }
 
+    const nextKeys = serato.usedSqlite
+      ? previous.syncedPlayKeys ?? []
+      : mergeSyncedPlayKeys(previous.syncedPlayKeys, uploadedPlays);
+    const nextHwm = serato.usedSqlite
+      ? mergeSeratoDbHwm(previous.seratoDbHwmByLocation, serato.seratoDbHwmByLocation)
+      : previous.seratoDbHwmByLocation ?? {};
+
     results.push({
       drive,
       actions,
-      nextSnapshot: applyDiffToSnapshot(previous, diff, drive.volumeIdentity),
+      nextSnapshot: applyDiffToSnapshot(previous, diff, drive.volumeIdentity, {
+        syncedPlayKeys: nextKeys,
+        seratoDbHwmByLocation: nextHwm,
+      }),
       filesSeen: files.length,
       upserts: diff.upserts.length,
       removals: diff.removals.length,

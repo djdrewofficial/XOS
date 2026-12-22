@@ -28,6 +28,7 @@ import {
   addEventSection,
   addTemplateQuestion,
   addTemplateSection,
+  deleteEventSection,
   deleteTemplateQuestion,
   removeContact,
   saveHelperVisibility,
@@ -38,6 +39,10 @@ import {
   updateTemplateQuestion,
   type EditorDb,
 } from "@/lib/officeEdits";
+import {
+  attachLibraryPlannerSection,
+  updatePlannerSectionFields,
+} from "@/lib/planningMcpWrites";
 import { updateVendor } from "../vendorOps";
 import { logPackageFieldChanges } from "@/lib/packageAudit";
 import type { LiveTool } from "../protocol";
@@ -1165,11 +1170,14 @@ export const coverageTools: LiveTool[] = [
   {
     name: "planner_event_edit",
     description:
-      "Edit the planner on an event: add or update a section, or add or update a question. This is the event plan, not the template library. Music-tab playlists are sections with songs_enabled and (song_limit null/unlimited or >= 10). settings_json may still include legacy is_playlist, but that flag no longer decides Music-tab membership.",
+      "Edit the planner on an event: add/update/delete a section, add/update a question, or attach a library module section (e.g. photobooth backdrop picker) without billing. Music-tab playlists are sections with songs_enabled and (song_limit null/unlimited or >= 10). update_section accepts settings_json and/or top-level client_notes, staff_notes, time_label, and module. Section times use time_label (freeform text); there is no start_time/end_time on planning_sections. attach_library_section clones from Section Templates — pass module=photobooth or template_section_id.",
     scopes: ["write.planning"],
     confirm: false,
     inputSchema: obj({
-      action: { type: "string", enum: ["add_section", "update_section", "add_question", "update_question"] },
+      action: {
+        type: "string",
+        enum: ["add_section", "update_section", "delete_section", "add_question", "update_question", "attach_library_section"],
+      },
       event_id: UUID,
       section_id: UUID,
       question_id: UUID,
@@ -1177,6 +1185,11 @@ export const coverageTools: LiveTool[] = [
       section_type: { type: "string" },
       after_sort_order: { type: "integer" },
       settings_json: STR,
+      client_notes: STR,
+      staff_notes: STR,
+      time_label: STR,
+      module: { type: "string", enum: ["photobooth", "vendors"] },
+      template_section_id: UUID,
       prompt: STR,
       answer_type: STR,
       options_json: STR,
@@ -1184,14 +1197,39 @@ export const coverageTools: LiveTool[] = [
     }, ["action", "event_id"]),
     async execute(args, ctx) {
       const db = adminOf(ctx) as unknown as EditorDb;
+      const admin = adminOf(ctx);
       const action = s(args, "action");
+      const eventId = s(args, "event_id")!;
       if (action === "add_section") {
-        return addEventSection(db, s(args, "event_id")!, { title: s(args, "title"), section_type: s(args, "section_type"), after_sort_order: n(args, "after_sort_order") });
+        return addEventSection(db, eventId, { title: s(args, "title"), section_type: s(args, "section_type"), after_sort_order: n(args, "after_sort_order") });
       }
-      if (action === "update_section") return updateEventSection(db, s(args, "event_id")!, s(args, "section_id")!, json(args, "settings_json", {}));
+      if (action === "delete_section") {
+        return deleteEventSection(db, eventId, s(args, "section_id")!);
+      }
+      if (action === "attach_library_section") {
+        return attachLibraryPlannerSection(admin, eventId, {
+          template_section_id: s(args, "template_section_id"),
+          module: s(args, "module"),
+          after_sort_order: n(args, "after_sort_order"),
+        });
+      }
+      if (action === "update_section") {
+        const fromJson = json<Record<string, unknown>>(args, "settings_json", {});
+        const patch: Record<string, unknown> = { ...fromJson };
+        if ("client_notes" in args) patch.client_notes = s(args, "client_notes");
+        if ("staff_notes" in args) patch.staff_notes = s(args, "staff_notes");
+        if ("time_label" in args) patch.time_label = s(args, "time_label");
+        if ("module" in args) patch.module = s(args, "module");
+        if ("title" in args && s(args, "title")) patch.title = s(args, "title");
+        // staff_notes lives in planning_section_staff_notes — handle via migration helper.
+        if ("staff_notes" in patch || "client_notes" in patch || "time_label" in patch || "module" in patch) {
+          return updatePlannerSectionFields(admin, eventId, s(args, "section_id")!, patch);
+        }
+        return updateEventSection(db, eventId, s(args, "section_id")!, patch);
+      }
       const input = { prompt: s(args, "prompt"), answer_type: s(args, "answer_type") ?? undefined, options: s(args, "options_json") ? json(args, "options_json", []) : undefined, required: args.required === true };
-      if (action === "add_question") return addEventQuestion(db, s(args, "event_id")!, s(args, "section_id")!, input);
-      return updateEventQuestion(db, s(args, "event_id")!, s(args, "question_id")!, input);
+      if (action === "add_question") return addEventQuestion(db, eventId, s(args, "section_id")!, input);
+      return updateEventQuestion(db, eventId, s(args, "question_id")!, input);
     },
   },
   {

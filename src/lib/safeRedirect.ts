@@ -1,7 +1,7 @@
 import { safeHref } from "@/lib/mergeHref";
 
 /** Absolute http(s) URL safe for window.location / Location headers after
-    sign / offer / Vibo. Relative paths and javascript:/data: are rejected. */
+    sign / offer / planning. Relative paths and javascript:/data: are rejected. */
 export function safeAbsoluteHttpUrl(raw: string | null | undefined): string | null {
   const escaped = safeHref(String(raw ?? ""));
   if (!escaped) return null;

@@ -16,8 +16,21 @@ import { AccessError, peekJoinLinks } from "@/lib/eventAccessServer";
 import { loadEventPlanning } from "@/lib/planning";
 import { assignAddonSections } from "@/lib/planning";
 import { reseedEventPlanning } from "@/lib/planning";
+import {
+  addPlannerSongs,
+  deletePlannerSongs,
+  rematchPlannerSongs,
+  savePlannerAnswers,
+  updatePlannerSong,
+} from "@/lib/planningMcpWrites";
 import { disableEventDemoMode, enableEventDemoMode } from "@/lib/demoMode";
 import { sendAppDemo } from "@/lib/sendAppDemo";
+import {
+  loadMigrationEventsPayload,
+  prepareMigrationSend,
+  previewMigrationBatch,
+  sendMigrationBatch,
+} from "@/lib/appMigration";
 import type { LinkRole } from "@/lib/eventAccess";
 import { runAutomations } from "@/lib/automations";
 import { freezeTemplateEmail, previewSms, previewTemplateEmail, sendSms, sendTemplateEmail } from "@/lib/queueTemplateSend";
@@ -37,6 +50,7 @@ import { McpScopeError, type ToolContext } from "../types";
 import type { LiveTool } from "../protocol";
 import type { JsonSchema } from "../validate";
 import { payerTools } from "./payerTools";
+import { eventFilterSchemaProperties, searchEvents, summarizeEvents } from "../eventQuery";
 
 const UUID: JsonSchema = { type: "string", format: "uuid" };
 
@@ -298,26 +312,64 @@ export const officeTools: LiveTool[] = [
   },
   {
     name: "events_list",
-    description: "List events. Pass archived true to include archived events. Filter by status_id, client_id, or a date (YYYY-MM-DD).",
+    description:
+      "List events with paging and filters. Prefer events_search for rich filters (date range, multiple statuses, event type, venue, client name). Rows include type/status/venue/client/package names. Pass include_balance true only with the money scope (never returns profit).",
+    scopes: ["read.events"],
+    confirm: false,
+    inputSchema: obj(eventFilterSchemaProperties({ includePaging: true, includeBalance: true, includeSort: true })),
+    async execute(args, ctx) {
+      const money = ctx.token.scopes.includes("money");
+      const page = await searchEvents(adminOf(ctx), args, { includeBalance: money });
+      return {
+        events: page.events,
+        limit: page.limit,
+        offset: page.offset,
+        returned: page.returned,
+        total: page.total,
+        may_have_more: page.may_have_more,
+        next_offset: page.next_offset,
+        next_cursor: page.next_cursor,
+      };
+    },
+  },
+  {
+    name: "events_search",
+    description:
+      "Read-only event search for agents. Date range, multiple statuses (id or name), event type, venue, archived mode, client name, sort, and offset/cursor paging (limit up to 500). Returns names on every row; optional balance_due with money scope. Use events_summary to count without listing rows.",
+    scopes: ["read.events"],
+    confirm: false,
+    inputSchema: obj(eventFilterSchemaProperties({ includePaging: true, includeBalance: true, includeSort: true })),
+    async execute(args, ctx) {
+      const money = ctx.token.scopes.includes("money");
+      const page = await searchEvents(adminOf(ctx), args, { includeBalance: money });
+      return {
+        events: page.events,
+        limit: page.limit,
+        offset: page.offset,
+        returned: page.returned,
+        total: page.total,
+        may_have_more: page.may_have_more,
+        next_offset: page.next_offset,
+        next_cursor: page.next_cursor,
+      };
+    },
+  },
+  {
+    name: "events_summary",
+    description:
+      "Read-only counts for events matching the same filters as events_search, grouped by status, event type, month, and/or venue. Use this to answer “how many 2027 weddings?” in one call instead of paging every day.",
     scopes: ["read.events"],
     confirm: false,
     inputSchema: obj({
-      limit: limitProp,
-      archived: { type: "boolean" },
-      status_id: UUID,
-      client_id: UUID,
-      event_date: { type: "string" },
+      ...eventFilterSchemaProperties({ includePaging: false, includeBalance: false, includeSort: false }),
+      group_by: {
+        type: "array",
+        items: { type: "string", enum: ["status", "event_type", "month", "venue"] },
+        description: "Defaults to all four groupings when omitted.",
+      },
     }),
     async execute(args, ctx) {
-      const admin = adminOf(ctx);
-      let q = admin.from("events").select("id, name, event_date, event_number, status_id, client_id, venue_id, archived_at").order("event_date", { ascending: false }).limit(n(args, "limit") || 50);
-      if (args.archived !== true) q = q.is("archived_at", null);
-      if (s(args, "status_id")) q = q.eq("status_id", s(args, "status_id"));
-      if (s(args, "client_id")) q = q.eq("client_id", s(args, "client_id"));
-      if (s(args, "event_date")) q = q.eq("event_date", s(args, "event_date"));
-      const limit = n(args, "limit") || 50;
-      const page = pageMeta(await query(q), limit);
-      return { events: page.items, limit: page.limit, returned: page.returned, may_have_more: page.may_have_more };
+      return summarizeEvents(adminOf(ctx), args);
     },
   },
   {
@@ -879,9 +931,10 @@ export const officeTools: LiveTool[] = [
       return { ok: true };
     },
   },
+  // XOS approval bypassed for Vibo→Xpress App migration (see MIGRATION_SKIP_XOS_APPROVAL_TOOLS).
   {
     name: "events_set_planning_template",
-    description: "Switch the planner template. This re-seeds the planner and clears the event's current planner answers.",
+    description: "Switch the planner template. This re-seeds the planner and clears the event's current planner answers. Runs immediately without an Agent Access receipt (temporary Vibo→Xpress App migration bypass).",
     scopes: ["write.planning"],
     confirm: true,
     inputSchema: obj({ event_id: UUID, template_id: UUID }, ["event_id"]),
@@ -904,6 +957,163 @@ export const officeTools: LiveTool[] = [
     async execute(args, ctx) {
       const plan = await loadEventPlanning(adminOf(ctx), s(args, "event_id")!, "00000000-0000-0000-0000-000000000000", "staff");
       return stripSecrets(plan);
+    },
+  },
+  // XOS approval bypassed for Vibo→Xpress App migration (see MIGRATION_SKIP_XOS_APPROVAL_TOOLS).
+  {
+    name: "planning_save_answers",
+    description:
+      "Batch-save questionnaire answers on an event planner (planning_question_answers). Answer text must match XOS storage: free text for short/long/contact-style prompts; select/image_select = chosen label; multiselect = pipe-separated labels (a|b); yesno = Yes/No; scale = 1–10. Arrays are joined with | and booleans become Yes/No. Default overwrite=false skips questions that already have a non-empty answer (safe for re-runs / couples who started in the app). Runs immediately without an Agent Access receipt (temporary Vibo→Xpress App migration bypass).",
+    scopes: ["write.planning"],
+    confirm: true,
+    inputSchema: obj({
+      event_id: UUID,
+      answers: {
+        type: "array",
+        minItems: 1,
+        maxItems: 200,
+        items: obj({
+          question_id: UUID,
+          answer: {
+            oneOf: [
+              { type: "string" },
+              { type: "number" },
+              { type: "boolean" },
+              { type: "array", items: { type: "string" } },
+            ],
+          },
+        }, ["question_id", "answer"]),
+      },
+      overwrite: { type: "boolean" },
+    }, ["event_id", "answers"]),
+    async execute(args, ctx) {
+      const answers = Array.isArray(args.answers) ? (args.answers as { question_id: string; answer: unknown }[]) : [];
+      return savePlannerAnswers(adminOf(ctx), s(args, "event_id")!, answers, {
+        overwrite: args.overwrite === true,
+      });
+    },
+  },
+  // XOS approval bypassed for Vibo→Xpress App migration (see MIGRATION_SKIP_XOS_APPROVAL_TOOLS).
+  {
+    name: "planning_add_songs",
+    description:
+      "Batch-add songs to one planner section (planning_songs), preserving input order via sort_order. Idempotent on re-runs: skips exact title+artist duplicates already in that section. Songs without Spotify ids store as provider=manual and still render (title/artist/artwork_url/preview_url). Optional match_spotify=true runs the strict Spotify matcher (multi-candidate, karaoke/explicit rejection, title+artist verification); unmatched tracks stay provider=manual with the couple's exact title/artist/artwork. Supports must_play / do_not_play flags. Runs immediately without an Agent Access receipt (temporary Vibo→Xpress App migration bypass).",
+    scopes: ["write.planning"],
+    confirm: true,
+    inputSchema: obj({
+      event_id: UUID,
+      section_id: UUID,
+      songs: {
+        type: "array",
+        minItems: 1,
+        maxItems: 200,
+        items: obj({
+          title: { type: "string", minLength: 1 },
+          artist: { type: "string" },
+          cover_art_url: { type: "string" },
+          artwork_url: { type: "string" },
+          notes: { type: "string" },
+          comment: { type: "string" },
+          note: { type: "string" },
+          spotify_id: { type: "string" },
+          spotify_uri: { type: "string" },
+          provider: { type: "string", enum: ["spotify", "apple", "youtube", "manual"] },
+          provider_id: { type: "string" },
+          preview_url: { type: "string" },
+          external_url: { type: "string" },
+          album: { type: "string" },
+          duration_ms: { type: "integer" },
+          isrc: { type: "string" },
+          is_must_play: { type: "boolean" },
+          is_do_not_play: { type: "boolean" },
+          must_play: { type: "boolean" },
+          do_not_play: { type: "boolean" },
+        }, ["title"]),
+      },
+      match_spotify: { type: "boolean" },
+    }, ["event_id", "section_id", "songs"]),
+    async execute(args, ctx) {
+      const songs = Array.isArray(args.songs) ? (args.songs as Record<string, unknown>[]) : [];
+      return addPlannerSongs(
+        adminOf(ctx),
+        s(args, "event_id")!,
+        s(args, "section_id")!,
+        songs as Parameters<typeof addPlannerSongs>[3],
+        { match_spotify: args.match_spotify === true },
+      );
+    },
+  },
+  // XOS approval bypassed for Vibo→Xpress App migration (see MIGRATION_SKIP_XOS_APPROVAL_TOOLS).
+  {
+    name: "planning_update_song",
+    description:
+      "Update one planning_songs row on an event. Supports title/artist/notes/flags/sort_order/artwork and Spotify metadata. clear_spotify=true reverts to provider=manual and clears Spotify fields while keeping title/artist/artwork. rematch_spotify=true re-runs the strict Spotify matcher on the song's title+artist. Keeps the couple's original title/artist when matching. Runs immediately without an Agent Access receipt (temporary Vibo→Xpress App migration bypass).",
+    scopes: ["write.planning"],
+    confirm: true,
+    inputSchema: obj({
+      event_id: UUID,
+      song_id: UUID,
+      title: { type: "string", minLength: 1 },
+      artist: { type: "string" },
+      notes: { type: "string" },
+      note: { type: "string" },
+      comment: { type: "string" },
+      is_must_play: { type: "boolean" },
+      is_do_not_play: { type: "boolean" },
+      must_play: { type: "boolean" },
+      do_not_play: { type: "boolean" },
+      sort_order: { type: "integer" },
+      artwork_url: { type: "string" },
+      cover_art_url: { type: "string" },
+      preview_url: { type: "string" },
+      external_url: { type: "string" },
+      album: { type: "string" },
+      duration_ms: { type: "integer" },
+      isrc: { type: "string" },
+      spotify_id: { type: "string" },
+      spotify_uri: { type: "string" },
+      provider: { type: "string", enum: ["spotify", "apple", "youtube", "manual"] },
+      provider_id: { type: "string" },
+      clear_spotify: { type: "boolean" },
+      rematch_spotify: { type: "boolean" },
+    }, ["event_id", "song_id"]),
+    async execute(args, ctx) {
+      return updatePlannerSong(adminOf(ctx), s(args, "event_id")!, s(args, "song_id")!, args as Parameters<typeof updatePlannerSong>[3]);
+    },
+  },
+  // XOS approval bypassed for Vibo→Xpress App migration (see MIGRATION_SKIP_XOS_APPROVAL_TOOLS).
+  {
+    name: "planning_delete_songs",
+    description:
+      "Delete planning_songs by song_ids, scoped to event_id. Verifies every song belongs to that event before deleting. Runs immediately without an Agent Access receipt (temporary Vibo→Xpress App migration bypass).",
+    scopes: ["write.planning"],
+    confirm: true,
+    inputSchema: obj({
+      event_id: UUID,
+      song_ids: { type: "array", minItems: 1, maxItems: 200, items: UUID },
+    }, ["event_id", "song_ids"]),
+    async execute(args, ctx) {
+      const ids = Array.isArray(args.song_ids) ? (args.song_ids as string[]) : [];
+      return deletePlannerSongs(adminOf(ctx), s(args, "event_id")!, ids);
+    },
+  },
+  // XOS approval bypassed for Vibo→Xpress App migration (see MIGRATION_SKIP_XOS_APPROVAL_TOOLS).
+  {
+    name: "planning_rematch_songs",
+    description:
+      "Batch re-verify planning_songs on an event with the strict Spotify matcher (optional section_id). Updates verified Spotify links; if no verified match and the song currently has a Spotify link, clears Spotify fields and reverts to provider=manual while preserving title/artist/notes/flags/sort_order/artwork. dry_run=true reports counts/changes without writing. Runs immediately without an Agent Access receipt (temporary Vibo→Xpress App migration bypass).",
+    scopes: ["write.planning"],
+    confirm: true,
+    inputSchema: obj({
+      event_id: UUID,
+      section_id: UUID,
+      dry_run: { type: "boolean" },
+    }, ["event_id"]),
+    async execute(args, ctx) {
+      return rematchPlannerSongs(adminOf(ctx), s(args, "event_id")!, {
+        section_id: s(args, "section_id"),
+        dry_run: args.dry_run === true,
+      });
     },
   },
   {
@@ -2196,6 +2406,117 @@ export const officeTools: LiveTool[] = [
     },
   },
   {
+    name: "comms_list_app_migration_events",
+    description:
+      "List upcoming booked events for the Vibo → Xpress DJs App migration sender. Returns summary counts, available migration email/SMS templates, and matching events with safe fields only (no Vibo URLs or secrets). Requires settings edit (write.settings), same as /app-migration.",
+    scopes: ["write.settings"],
+    confirm: false,
+    inputSchema: obj({
+      from: { type: "string", description: "Inclusive event_date start (YYYY-MM-DD)." },
+      to: { type: "string", description: "Inclusive event_date end (YYYY-MM-DD)." },
+      include_past: { type: "boolean" },
+      booking_type: { type: "string", enum: ["all", "villa", "direct"] },
+      app_status: { type: "string", enum: ["not_joined", "joined", "all"] },
+      migration_status: { type: "string", enum: ["not_sent", "sent", "all"] },
+      email_template_id: UUID,
+      sms_template_id: UUID,
+      limit: { type: "integer", minimum: 1, maximum: 500 },
+    }),
+    async execute(args, ctx) {
+      const payload = await loadMigrationEventsPayload(adminOf(ctx), {
+        from: s(args, "from"),
+        to: s(args, "to"),
+        includePast: args.include_past === true,
+        bookingType: s(args, "booking_type") ?? "all",
+        appStatus: s(args, "app_status") ?? "all",
+        migrationStatus: s(args, "migration_status") ?? "all",
+        emailTemplateId: s(args, "email_template_id"),
+        smsTemplateId: s(args, "sms_template_id"),
+        limit: typeof args.limit === "number" ? args.limit : null,
+      });
+      // MCP clients do not need the unfiltered allEvents mirror the admin UI uses.
+      return {
+        today_ymd: payload.todayYmd,
+        summary: payload.summary,
+        events: payload.events,
+        email_templates: payload.emailTemplates,
+        sms_templates: payload.smsTemplates,
+        default_email_template_id: payload.defaultEmailTemplateId,
+        default_sms_template_id: payload.defaultSmsTemplateId,
+        returned: payload.events.length,
+      };
+    },
+  },
+  // XOS approval bypassed for Vibo→Xpress App migration (see MIGRATION_SKIP_XOS_APPROVAL_TOOLS).
+  {
+    name: "comms_send_app_migration_batch",
+    description:
+      "Send the App Migration (Switch from Vibo) email and/or SMS to an explicit list of event ids (max 50). Defaults to the migration templates. Never sends to \"all\" — event_ids is required. Same pipeline as POST /api/app-migration/send. Requires settings edit plus the comms scopes for the channels you enable. Runs immediately without an Agent Access receipt (temporary Vibo→Xpress App migration bypass).",
+    scopes: ["write.settings"],
+    confirm: true,
+    inputSchema: obj(
+      {
+        event_ids: { type: "array", items: UUID, minItems: 1, maxItems: 50 },
+        send_email: { type: "boolean", description: "Default true. Uses the migration email template when email_template_id is omitted." },
+        send_sms: { type: "boolean", description: "Default true. Uses the migration SMS template when sms_template_id is omitted." },
+        email_template_id: UUID,
+        sms_template_id: UUID,
+        skip_already_sent: { type: "boolean", description: "Default true. Skip events that already received this migration template." },
+      },
+      ["event_ids"],
+    ),
+    async authorize(args, ctx) {
+      const sendEmail = args.send_email !== false;
+      const sendSms = args.send_sms !== false;
+      if (sendEmail && !ctx.token.scopes.includes("comms.email")) {
+        throw new McpScopeError("Sending migration email needs comms.email.");
+      }
+      if (sendSms && !ctx.token.scopes.includes("comms.sms")) {
+        throw new McpScopeError("Sending migration SMS needs comms.sms.");
+      }
+    },
+    async freeze(args, ctx) {
+      const prepared = await prepareMigrationSend(adminOf(ctx), {
+        eventIds: args.event_ids,
+        sendEmail: args.send_email !== false,
+        sendSms: args.send_sms !== false,
+        emailTemplateId: s(args, "email_template_id"),
+        smsTemplateId: s(args, "sms_template_id"),
+        skipAlreadySent: args.skip_already_sent !== false,
+      });
+      if (!prepared.ok) throw new Error(prepared.error);
+      return previewMigrationBatch(adminOf(ctx), prepared.prepared);
+    },
+    async preview(args, ctx) {
+      const prepared = await prepareMigrationSend(adminOf(ctx), {
+        eventIds: args.event_ids,
+        sendEmail: args.send_email !== false,
+        sendSms: args.send_sms !== false,
+        emailTemplateId: s(args, "email_template_id"),
+        smsTemplateId: s(args, "sms_template_id"),
+        skipAlreadySent: args.skip_already_sent !== false,
+      });
+      if (!prepared.ok) throw new Error(prepared.error);
+      return previewMigrationBatch(adminOf(ctx), prepared.prepared);
+    },
+    async execute(args, ctx) {
+      const prepared = await prepareMigrationSend(adminOf(ctx), {
+        eventIds: args.event_ids,
+        sendEmail: args.send_email !== false,
+        sendSms: args.send_sms !== false,
+        emailTemplateId: s(args, "email_template_id"),
+        smsTemplateId: s(args, "sms_template_id"),
+        skipAlreadySent: args.skip_already_sent !== false,
+      });
+      if (!prepared.ok) throw new Error(prepared.error);
+      return sendMigrationBatch(adminOf(ctx), {
+        eventIds: prepared.prepared.eventIds,
+        prepared: prepared.prepared,
+        concurrency: 3,
+      });
+    },
+  },
+  {
     name: "comms_send_email_template",
     description:
       "Send one email template for an event. Database merge tags are filled first, then the outbox fills quote, payment-plan, and sign-link tags and may attach a document. E-sign / Booking Agreement attaches need comms.contract. PDF attaches of receipts (or other non-contract docs) only need comms.email.",
@@ -2465,6 +2786,8 @@ export const officeTools: LiveTool[] = [
 const READ_ONLY_TOOLS = new Set([
   "search",
   "events_list",
+  "events_search",
+  "events_summary",
   "events_get",
   "events_get_join_links",
   "events_form_options",
@@ -2496,6 +2819,7 @@ const READ_ONLY_TOOLS = new Set([
   "settings_overview",
   "billing_partners_list",
   "venue_receivables_list",
+  "comms_list_app_migration_events",
 ]);
 
 for (const tool of officeTools) {

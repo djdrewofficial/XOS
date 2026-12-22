@@ -21,7 +21,7 @@ export const metadata: Metadata = { robots: { index: false, follow: false } };
 
 function Shell({ children }: { children: React.ReactNode }) {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-zinc-100 p-4 dark:bg-zinc-950">
+    <main className="public-page flex min-h-screen items-center justify-center bg-zinc-100 p-4 dark:bg-zinc-950">
       <div className="w-full max-w-lg rounded-2xl border border-zinc-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-zinc-900 sm:p-8">
         <div className="mb-5 flex justify-center">
           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -31,7 +31,7 @@ function Shell({ children }: { children: React.ReactNode }) {
         </div>
         {children}
       </div>
-    </div>
+    </main>
   );
 }
 
@@ -67,9 +67,9 @@ export default async function ProposalPage({
   if (!event) {
     return (
       <Shell>
-        <p className="text-center text-sm text-zinc-600 dark:text-zinc-400">
+        <h1 className="text-center text-sm font-normal text-zinc-600 dark:text-zinc-400">
           This link isn&apos;t valid. Please reach out to us for an updated one.
-        </p>
+        </h1>
       </Shell>
     );
   }
@@ -86,7 +86,7 @@ export default async function ProposalPage({
     .not("signed_at", "is", null)
     .limit(1)
     .maybeSingle();
-  if (signedDoc) redirect(journeyType.step_payment ? `/welcome/${token}` : `/vibo/${token}`);
+  if (signedDoc) redirect(journeyType.step_payment ? `/welcome/${token}` : `/start/${token}`);
 
   const [bundle, party, venueRes, pkgRes, typeRes, jsRes] = await Promise.all([
     loadEventBundle(supabase, event.id),
@@ -173,7 +173,11 @@ export default async function ProposalPage({
   return (
     <Shell>
       {errorMessage && (
-        <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+        <div
+          role="alert"
+          aria-live="polite"
+          className="mb-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200"
+        >
           {errorMessage}
         </div>
       )}

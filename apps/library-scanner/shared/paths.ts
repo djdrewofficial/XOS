@@ -15,9 +15,24 @@ export type PathValidationResult =
   | { ok: true; path: string }
   | { ok: false; reason: string };
 
-/** Normalize separators and trim a candidate relative path (no validation). */
+/**
+ * Unicode NFC for drive-relative paths. macOS/exFAT readdir is often NFD;
+ * Serato portable_ids are often NFC (or the reverse) — always store/match NFC.
+ */
+export function normalizePathUnicode(input: string): string {
+  return input.normalize("NFC");
+}
+
+/** Normalize separators, trim, and NFC a candidate relative path (no validation). */
 export function normalizeRelativePath(input: string): string {
-  return input.replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\/+/, "").replace(/\/+$/, "").trim();
+  return normalizePathUnicode(
+    input.replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\/+/, "").replace(/\/+$/, "").trim(),
+  );
+}
+
+/** Escape `\`, `%`, and `_` for SQLite LIKE … ESCAPE '\'. */
+export function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, (c) => `\\${c}`);
 }
 
 export function isAbsolutePath(input: string): boolean {

@@ -13,6 +13,8 @@ export type PlaylistSongInput = {
   artist: string | null;
   note?: string | null;
   externalUrl?: string | null;
+  artworkUrl?: string | null;
+  previewUrl?: string | null;
   requestedBy?: string | null;
   mustPlay?: boolean;
   doNotPlay?: boolean;
@@ -38,6 +40,8 @@ export type MobilePlaylistSong = {
   artist: string | null;
   note: string | null;
   externalUrl: string | null;
+  artworkUrl?: string | null;
+  previewUrl?: string | null;
   requestedBy: string | null;
   mustPlay: boolean;
   doNotPlay: boolean;
@@ -140,6 +144,8 @@ export function buildPlaylists(opts: {
             artist: song.artist,
             note: song.note ?? null,
             externalUrl: song.externalUrl ?? null,
+            artworkUrl: song.artworkUrl ?? null,
+            previewUrl: song.previewUrl ?? null,
             requestedBy: song.requestedBy ?? null,
             mustPlay: Boolean(song.mustPlay),
             doNotPlay: Boolean(song.doNotPlay),

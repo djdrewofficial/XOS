@@ -8,14 +8,23 @@ export type JsonSchema = {
   items?: JsonSchema;
   minimum?: number;
   maximum?: number;
+  minItems?: number;
+  maxItems?: number;
   minLength?: number;
   maxLength?: number;
   description?: string;
+  /** Hosts may advertise unions; runtime validation accepts any matching branch. */
+  oneOf?: JsonSchema[];
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export function validateArgs(schema: JsonSchema, value: unknown, path = ""): string | null {
+  if (schema.oneOf?.length) {
+    const errors = schema.oneOf.map((branch) => validateArgs(branch, value, path));
+    if (errors.some((err) => err == null)) return null;
+    return errors.find((err) => err != null) ?? `${path.slice(0, -1) || "value"} is invalid`;
+  }
   if (schema.type === "object" || schema.properties) {
     if (!value || typeof value !== "object" || Array.isArray(value)) return `${path || "arguments"} must be an object`;
     const obj = value as Record<string, unknown>;
@@ -56,6 +65,12 @@ export function validateArgs(schema: JsonSchema, value: unknown, path = ""): str
   }
   if (schema.type === "array") {
     if (!Array.isArray(value)) return `${path.slice(0, -1) || "value"} must be an array`;
+    if (schema.minItems != null && value.length < schema.minItems) {
+      return `${path.slice(0, -1) || "value"} must have at least ${schema.minItems} item(s)`;
+    }
+    if (schema.maxItems != null && value.length > schema.maxItems) {
+      return `${path.slice(0, -1) || "value"} must have at most ${schema.maxItems} item(s)`;
+    }
     if (schema.items) {
       for (let i = 0; i < value.length; i++) {
         const err = validateArgs(schema.items, value[i], `${path.slice(0, -1)}[${i}].`);

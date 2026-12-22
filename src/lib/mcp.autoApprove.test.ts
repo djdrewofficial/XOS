@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   ALWAYS_HUMAN_APPROVAL_TOOLS,
+  MIGRATION_SKIP_XOS_APPROVAL_TOOLS,
   skipsXosApproval,
   toolAlwaysNeedsHumanApproval,
   type ServiceTokenRow,
@@ -121,6 +122,12 @@ describe("trusted agent auto_approve", () => {
     for (const name of ALWAYS_HUMAN_APPROVAL_TOOLS) {
       assert.equal(toolAlwaysNeedsHumanApproval({ name }), true, name);
       assert.equal(skipsXosApproval({ name, confirm: true }, { auto_approve: true }), false, name);
+    }
+    // Migration tools are not in ALWAYS_HUMAN and skip receipts for untrusted tokens too.
+    assert.equal((ALWAYS_HUMAN_APPROVAL_TOOLS as readonly string[]).includes("comms_send_app_migration_batch"), false);
+    for (const name of MIGRATION_SKIP_XOS_APPROVAL_TOOLS) {
+      assert.equal(skipsXosApproval({ name, confirm: true }, { auto_approve: false }), true, name);
+      assert.equal(skipsXosApproval({ name, confirm: true }, {}), true, name);
     }
   });
 

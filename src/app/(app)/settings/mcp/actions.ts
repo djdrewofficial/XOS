@@ -235,6 +235,60 @@ export async function setHelpersSkipXosApproval(formData: FormData) {
   revalidatePath("/settings/mcp");
 }
 
+/** Master admin only. Edit MCP rate limits (reads are looser than writes). Changes
+    are written to mcp_audit_log so Agent Access shows who changed them. */
+export async function saveMcpRateLimits(formData: FormData) {
+  await requireMaster();
+  const me = await getMe();
+  const admin = createAdminClient();
+  const { clampMcpLimitInput } = await import("@/lib/mcp/limits");
+  const next = clampMcpLimitInput({
+    read: formData.get("mcp_read_per_minute"),
+    write: formData.get("mcp_write_per_minute"),
+    execute: formData.get("mcp_execute_per_minute"),
+    authfail: formData.get("mcp_authfail_per_ip"),
+  });
+
+  const { data: before } = await admin
+    .from("company_settings")
+    .select("mcp_read_per_minute, mcp_write_per_minute, mcp_execute_per_minute, mcp_authfail_per_ip")
+    .eq("id", true)
+    .maybeSingle();
+
+  const { error } = await admin
+    .from("company_settings")
+    .update({
+      ...next,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", true);
+  if (error) {
+    if (/mcp_read_per_minute|mcp_write_per_minute|schema cache|column/i.test(error.message)) {
+      throw new Error("Apply migration 00272_mcp_rate_limit_settings.sql before editing rate limits.");
+    }
+    throw new Error(error.message);
+  }
+
+  await admin.from("mcp_audit_log").insert({
+    token_id: null,
+    token_name: me?.userId ? `admin:${me.userId}` : "admin",
+    tool_name: "settings.mcp_rate_limits",
+    args_redacted: {
+      before: before ?? null,
+      after: next,
+      actor_user_id: me?.userId ?? null,
+    },
+    status: "ok",
+    error_code: null,
+    duration_ms: null,
+    confirmation_id: null,
+    idempotency_key: null,
+    request_id: null,
+  });
+
+  revalidatePath("/settings/mcp");
+}
+
 /** Master admin only. Marks the token as a Trusted agent so most confirm tools
     run immediately (still audited). Irreversible tools stay gated. Off by default;
     never flipped by an agent. */

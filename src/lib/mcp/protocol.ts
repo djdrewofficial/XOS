@@ -1,6 +1,6 @@
 import { canonicalJson, sha256 } from "./crypto";
 import { auditView, hideClientLinks, redact } from "./redact";
-import { skipsXosApproval, tokenDecision, type ServiceTokenRow } from "./auth";
+import { skipsXosApproval, tokenDecision, toolSkipsXosApprovalForMigration, type ServiceTokenRow } from "./auth";
 import { idempotencyKeyError } from "./idempotency";
 import { missingScopes, scopesAllow } from "./scopes";
 import type { McpStore } from "./store";
@@ -34,6 +34,9 @@ export function isInvalidMcpProtocolVersionHeader(version: string): boolean {
 
 export const DEFAULT_LIMITS = {
   windowMs: 60_000,
+  /** Authenticated non-write calls (tools/list, ping, read tools). */
+  perTokenRead: 600,
+  /** Authenticated write / confirm preview calls (also counted for execute). */
   perToken: 120,
   perExecute: 20,
   authFailsPerIp: 30,
@@ -159,10 +162,6 @@ export async function handleMcp(store: McpStore, tools: readonly LiveTool[], cal
   tokenName = token.name;
   await store.touchToken(token.id, now);
 
-  if (await limited(store, "mcp:token", token.id, limits.perToken, limits.windowMs, now)) {
-    return finish(429, rpcError(null, -32029, "Rate limit exceeded"), { status: "rate_limited", errorCode: "rate_limited" });
-  }
-
   if (!call.body || typeof call.body !== "object" || Array.isArray(call.body)) {
     return finish(400, rpcError(null, -32600, "Invalid request"), { status: "error", errorCode: "invalid_request" });
   }
@@ -187,6 +186,13 @@ export async function handleMcp(store: McpStore, tools: readonly LiveTool[], cal
     },
     admin: (call.admin ?? null) as SupabaseClient,
   };
+
+  // Rate-limit discovery / list / ping on the read bucket (looser than writes).
+  if (rpc.method === "initialize" || rpc.method === "ping" || rpc.method === "tools/list") {
+    if (await limited(store, "mcp:token-read", token.id, limits.perTokenRead, limits.windowMs, now)) {
+      return finish(429, rpcError(rpc.id ?? null, -32029, "Rate limit exceeded"), { status: "rate_limited", errorCode: "rate_limited" });
+    }
+  }
 
   if (rpc.method === "initialize") {
     const requested = (rpc.params as { protocolVersion?: string } | undefined)?.protocolVersion;
@@ -224,6 +230,16 @@ export async function handleMcp(store: McpStore, tools: readonly LiveTool[], cal
     const code = tool ? "forbidden" : "unknown_tool";
     const message = tool ? `Missing scope: ${missingScopes(token.scopes, tool.scopes).join(", ")}` : `Unknown tool: ${params.name}`;
     return finish(200, rpcError(rpc.id, tool ? -32003 : -32602, message), { status: tool ? "forbidden" : "error", errorCode: code });
+  }
+
+  // Per-tool rate limit: reads use the looser bucket; writes use the write bucket.
+  const writeEarly = harmfulWrite(tool);
+  if (writeEarly) {
+    if (await limited(store, "mcp:token", token.id, limits.perToken, limits.windowMs, now)) {
+      return finish(429, rpcError(rpc.id, -32029, "Rate limit exceeded"), { status: "rate_limited", errorCode: "rate_limited" });
+    }
+  } else if (await limited(store, "mcp:token-read", token.id, limits.perTokenRead, limits.windowMs, now)) {
+    return finish(429, rpcError(rpc.id, -32029, "Rate limit exceeded"), { status: "rate_limited", errorCode: "rate_limited" });
   }
 
   const rawArgs = params.arguments == null ? {} : params.arguments;
@@ -555,7 +571,7 @@ function storedHash(preview: unknown): string | undefined {
   return typeof hash === "string" ? hash : undefined;
 }
 
-function harmfulWrite(tool: LiveTool) {
+export function harmfulWrite(tool: LiveTool) {
   return tool.confirm || tool.writes === true;
 }
 
@@ -602,16 +618,25 @@ async function beginAudit(
 
 function publicTool(tool: LiveTool, skipXosReceipt = false) {
   const needsReceipt = tool.confirm && !skipXosReceipt;
+  const write = harmfulWrite(tool);
   const human = needsReceipt
     ? " A person must approve the exact receipt in XOS before this runs. xos_confirm does not approve it and does not run it."
     : skipXosReceipt
       ? tool.name === "helpers_run"
         ? " This token may run helpers_run without an Agent Access receipt. Chat approval is still expected before calling it."
-        : " This token is trusted, so this tool runs immediately without an Agent Access receipt. The run is still written to the audit log."
+        : toolSkipsXosApprovalForMigration(tool.name)
+          ? " Runs immediately without an Agent Access receipt (temporary Vibo→Xpress App migration bypass). The run is still written to the audit log."
+          : " This token is trusted, so this tool runs immediately without an Agent Access receipt. The run is still written to the audit log."
       : "";
   const draft = tool.scopes.some((scope) => scope.startsWith("comms."))
     ? " A chat host must still show a draft card for a human to accept. This confirmation id is not that card."
     : "";
+  const annotations =
+    needsReceipt || tool.name === "helpers_run"
+      ? { destructiveHint: true, readOnlyHint: false as boolean, openWorldHint: true }
+      : write
+        ? { readOnlyHint: false as boolean, destructiveHint: false, openWorldHint: true }
+        : { readOnlyHint: true as boolean, destructiveHint: false, openWorldHint: false };
   return {
     name: tool.name,
     description: `${tool.description}${human}${draft}`,
@@ -627,7 +652,7 @@ function publicTool(tool: LiveTool, skipXosReceipt = false) {
         },
       },
     },
-    annotations: needsReceipt || tool.name === "helpers_run" ? { destructiveHint: true, readOnlyHint: false } : undefined,
+    annotations,
   };
 }
 

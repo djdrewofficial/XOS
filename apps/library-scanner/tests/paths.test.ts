@@ -12,6 +12,15 @@ describe("paths", () => {
     assert.equal(normalizeRelativePath("\\Music\\\\A\\b.mp3\\"), "Music/A/b.mp3");
   });
 
+  it("NFC-normalizes drive-relative paths (NFD disk vs NFC Serato)", () => {
+    const nfd = "Music/Cafe\u0301/track.mp3"; // e + combining acute
+    const nfc = "Music/Caf\u00e9/track.mp3";
+    assert.equal(normalizeRelativePath(nfd), nfc);
+    const ok = validateDriveRelativePath(nfd);
+    assert.equal(ok.ok, true);
+    if (ok.ok) assert.equal(ok.path, nfc);
+  });
+
   it("detects absolute / home / windows paths", () => {
     assert.equal(isAbsolutePath("/Users/drew/Music"), true);
     assert.equal(isAbsolutePath("~/Music"), true);

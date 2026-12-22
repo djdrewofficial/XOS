@@ -5,6 +5,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { sendBrandedEmail } from "@/lib/mailgun";
 import { processSmsOutbox } from "@/lib/highlevel";
+import { dispatchNotification } from "@/lib/notify";
 import { appUrl as siteOrigin } from "@/lib/signing";
 import { defaultOutboundStoreUrl } from "@/lib/clientAppStores";
 import {
@@ -12,6 +13,7 @@ import {
   canResendInvite,
   cleanRole,
   clientCellPhone,
+  clientJoinedDisplayName,
   decryptJoinCode,
   appJoinScheme,
   decryptJoinToken,
@@ -21,6 +23,7 @@ import {
   evaluateLinkRedeem,
   evaluateRedeem,
   escapeHtml,
+  formatClientJoinedBody,
   generateJoinCode,
   generateJoinToken,
   hashJoinCode,
@@ -39,8 +42,10 @@ import {
   placeAppJoinCode,
   planInviteClaim,
   resolveJoinCodeKey,
+  safeNotifyClientJoined,
   samePhone,
   scrubText,
+  shouldNotifyClientJoinedApp,
   splitPersonName,
   visibleInviteStatus,
   type InviteLang,
@@ -203,6 +208,35 @@ async function eventName(admin: Admin, eventId: string): Promise<string> {
   return scrubText(data.name as string | null, 120) || "your event";
 }
 
+/** Best-effort admin bell/push when a host/partner joins. Never throws. */
+async function notifyClientJoinedApp(
+  admin: Admin,
+  args: {
+    eventId: string;
+    clientName: string;
+    roleLabel?: string | null;
+  },
+) {
+  await safeNotifyClientJoined(async () => {
+    let name = "an event";
+    try {
+      name = await eventName(admin, args.eventId);
+    } catch {
+      /* still notify with a generic event label */
+    }
+    const body = formatClientJoinedBody({
+      clientName: args.clientName,
+      eventName: name,
+      roleLabel: args.roleLabel,
+    });
+    await dispatchNotification(admin, "client_joined_app", {
+      eventId: args.eventId,
+      titleOverride: "Client joined the app",
+      bodyOverride: body,
+    });
+  });
+}
+
 async function personName(admin: Admin, userId: string): Promise<string> {
   const { data: acct } = await admin
     .from("accounts")
@@ -228,6 +262,43 @@ async function personName(admin: Admin, userId: string): Promise<string> {
     if (name) return name;
   }
   return "Someone";
+}
+
+/** Prefer signup display / invite name; else CRM client name (accounts or
+    explicit client_id); else email; else "A client". Never surfaces "Someone". */
+async function resolveJoinedClientName(
+  admin: Admin,
+  args: {
+    displayName?: string | null;
+    inviteName?: string | null;
+    email?: string | null;
+    userId?: string | null;
+    clientId?: string | null;
+  },
+): Promise<string> {
+  const direct = String(args.displayName ?? args.inviteName ?? "").trim();
+  let fallback: string | null = null;
+  if (!direct) {
+    if (args.userId) {
+      const fromAccount = await personName(admin, args.userId);
+      if (fromAccount && fromAccount !== "Someone") fallback = fromAccount;
+    }
+    if (!fallback && args.clientId) {
+      const { data: client } = await admin
+        .from("clients")
+        .select("first_name, last_name")
+        .eq("id", args.clientId)
+        .maybeSingle();
+      const name = `${client?.first_name ?? ""} ${client?.last_name ?? ""}`.trim();
+      if (name) fallback = name;
+    }
+  }
+  return clientJoinedDisplayName({
+    displayName: args.displayName,
+    inviteName: args.inviteName,
+    email: args.email,
+    fallbackName: fallback,
+  });
 }
 
 async function logEvent(admin: Admin, eventId: string, actor: string, action: string) {
@@ -827,6 +898,24 @@ export async function redeemJoinCode(args: {
     success: true,
   });
 
+  if (
+    shouldNotifyClientJoinedApp({
+      kind: "join_code",
+      alreadyMember: decision.alreadyMember,
+    })
+  ) {
+    await notifyClientJoinedApp(admin, {
+      eventId: decision.eventId,
+      clientName: await resolveJoinedClientName(admin, {
+        displayName: args.displayName,
+        email: args.email,
+        userId: args.userId,
+        clientId: args.clientId,
+      }),
+      roleLabel: "Partner",
+    });
+  }
+
   return { ok: true as const, eventId: decision.eventId, role: "Partner", alreadyMember: decision.alreadyMember };
 }
 
@@ -936,7 +1025,10 @@ export async function claimInvitesForUser(args: {
     now,
   });
 
-  const accepted: string[] = [];
+  type AcceptedJoin = { eventId: string; role: string; name: string | null; email: string | null };
+  const accepted: AcceptedJoin[] = [];
+  const claimedEventIds: string[] = [];
+  const seenEvents = new Set<string>();
   let accountReady = args.accountType === "client" && Boolean(args.clientId);
   for (const action of plan.actions) {
     if (action.createAccount && !accountReady) {
@@ -958,6 +1050,7 @@ export async function claimInvitesForUser(args: {
       }
       accountReady = true;
     }
+    let alreadyOnEvent = false;
     if (action.dropPlaceholderClientId) {
       await admin.from("event_clients").insert({
         event_id: action.eventId,
@@ -977,6 +1070,7 @@ export async function claimInvitesForUser(args: {
         is_contract_holder: false,
       });
       if (error && error.code !== "23505") continue;
+      alreadyOnEvent = error?.code === "23505";
     }
     const { data } = await admin
       .from("event_app_invites")
@@ -988,12 +1082,76 @@ export async function claimInvitesForUser(args: {
       })
       .eq("id", action.inviteId)
       .eq("status", "pending")
-      .select("event_id")
+      .select("event_id, role, name, email")
       .maybeSingle();
-    if (data?.event_id) accepted.push(data.event_id as string);
+    if (!data?.event_id) continue;
+    const eventId = data.event_id as string;
+    claimedEventIds.push(eventId);
+    seenEvents.add(eventId);
+    // Still mark the invite accepted when they were already linked, but do not
+    // fan out another client_joined_app for a re-join.
+    if (!alreadyOnEvent) {
+      accepted.push({
+        eventId,
+        role: cleanRole((data.role as string | null) ?? action.role),
+        name: (data.name as string | null) ?? null,
+        email: (data.email as string | null) ?? email,
+      });
+    }
   }
 
-  return { ok: true as const, eventIds: [...new Set(accepted)], reason: plan.reason };
+  // Cover xos_claim_event_app_invites (auth.sessions / auth.users triggers in
+  // 00212): it may accept invites in SQL before this API runs, leaving no
+  // pending rows above. Pick up recently-accepted invites by this login.
+  const recentCutoff = new Date(now - 10 * 60 * 1000).toISOString();
+  const { data: recentRows } = await admin
+    .from("event_app_invites")
+    .select("event_id, role, name, email")
+    .eq("accepted_by", args.userId)
+    .eq("status", "accepted")
+    .gte("accepted_at", recentCutoff);
+  for (const row of (recentRows ?? []) as { event_id: string; role: string | null; name: string | null; email: string | null }[]) {
+    if (seenEvents.has(row.event_id)) continue;
+    // Skip if we already rang the admin bell for this event in the window
+    // (avoids double-notify when /invites/claim is called twice after SQL claim).
+    const href = `/events/${row.event_id}`;
+    const { data: prior } = await admin
+      .from("notifications")
+      .select("id")
+      .eq("type", "client_joined_app")
+      .eq("href", href)
+      .gte("created_at", recentCutoff)
+      .limit(1);
+    if (prior && prior.length > 0) {
+      seenEvents.add(row.event_id);
+      claimedEventIds.push(row.event_id);
+      continue;
+    }
+    seenEvents.add(row.event_id);
+    claimedEventIds.push(row.event_id);
+    accepted.push({
+      eventId: row.event_id,
+      role: cleanRole(row.role),
+      name: row.name,
+      email: row.email ?? email,
+    });
+  }
+
+  for (const row of accepted) {
+    if (!shouldNotifyClientJoinedApp({ kind: "invite_claim", alreadyMember: false })) continue;
+    await notifyClientJoinedApp(admin, {
+      eventId: row.eventId,
+      clientName: await resolveJoinedClientName(admin, {
+        inviteName: row.name,
+        email: row.email ?? email,
+        userId: args.userId,
+        clientId: args.clientId,
+      }),
+      roleLabel: row.role || "Partner",
+    });
+  }
+
+  return { ok: true as const, eventIds: [...new Set(claimedEventIds)], reason: plan.reason };
 }
 
 async function deletePlaceholder(admin: Admin, clientId: string) {
@@ -1535,6 +1693,25 @@ export async function redeemJoinLink(args: {
     success: true,
     attempt_kind: "link",
   });
+
+  if (
+    shouldNotifyClientJoinedApp({
+      kind: "join_link",
+      alreadyMember: decision.alreadyMember,
+      role: decision.role,
+    })
+  ) {
+    await notifyClientJoinedApp(admin, {
+      eventId: decision.eventId,
+      clientName: await resolveJoinedClientName(admin, {
+        displayName: args.displayName,
+        email: args.email,
+        userId: args.userId,
+        clientId: args.clientId,
+      }),
+      roleLabel: "Host",
+    });
+  }
 
   return { ok: true as const, eventId: decision.eventId, role: decision.role, alreadyMember: decision.alreadyMember };
 }

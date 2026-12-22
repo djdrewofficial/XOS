@@ -441,36 +441,40 @@ export async function createEventCore(supabase: SupabaseClient, input: EventCrea
 
   // 5) insert the event
   const packageId = input.package_id;
-  const { data: event, error: evErr } = await supabase
-    .from("events")
-    .insert({
-      name,
-      event_type_id: eventTypeId,
-      status_id: input.status_id,
-      inquiry_source_id: inquirySourceId,
-      client_id: primary?.client_id ?? null,
-      event_date: input.event_date,
-      setup_time: input.setup_time,
-      start_time: input.start_time,
-      end_time: input.end_time,
-      guest_count: input.guest_count,
-      venue_id: venueId,
-      venue_room_id: venueRoomId,
-      use_client_address: useClientAddress,
-      package_id: packageId,
-      package_price_override: input.package_price_override,
-      deposit_value: input.deposit_value ?? 0,
-      travel_fee: input.travel_fee,
-      discount1_label: input.discount1_label ?? (discounts[0]?.label ?? null),
-      discount1_amount: discounts[0]?.amount ?? 0,
-      discount2_label: discounts[1]?.label ?? null,
-      discount2_amount: discounts[1]?.amount ?? 0,
-      internal_notes: input.internal_notes,
-    })
-    .select("id")
-    .single();
+  // New events plan in the Xpress DJs App / in-house planner, not Vibo.
+  const eventRow: Record<string, unknown> = {
+    name,
+    event_type_id: eventTypeId,
+    status_id: input.status_id,
+    inquiry_source_id: inquirySourceId,
+    client_id: primary?.client_id ?? null,
+    event_date: input.event_date,
+    setup_time: input.setup_time,
+    start_time: input.start_time,
+    end_time: input.end_time,
+    guest_count: input.guest_count,
+    venue_id: venueId,
+    venue_room_id: venueRoomId,
+    use_client_address: useClientAddress,
+    package_id: packageId,
+    package_price_override: input.package_price_override,
+    deposit_value: input.deposit_value ?? 0,
+    travel_fee: input.travel_fee,
+    discount1_label: input.discount1_label ?? (discounts[0]?.label ?? null),
+    discount1_amount: discounts[0]?.amount ?? 0,
+    discount2_label: discounts[1]?.label ?? null,
+    discount2_amount: discounts[1]?.amount ?? 0,
+    internal_notes: input.internal_notes,
+    planning_source: "xos",
+  };
+  let { data: event, error: evErr } = await supabase.from("events").insert(eventRow).select("id").single();
+  // Column missing until migration 00265 — retry without it so create still works.
+  if (evErr && /planning_source|PGRST204|42703/i.test(evErr.message)) {
+    delete eventRow.planning_source;
+    ({ data: event, error: evErr } = await supabase.from("events").insert(eventRow).select("id").single());
+  }
   if (evErr) throw new Error(evErr.message);
-  const eventId = event.id as string;
+  const eventId = event!.id as string;
   const check = async (label: string, result: { error: { message: string } | null }) => {
     if (!options.cleanupOnError || !result.error) return;
     await supabase.from("events").delete().eq("id", eventId);

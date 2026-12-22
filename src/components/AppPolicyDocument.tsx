@@ -119,7 +119,7 @@ export function AppPolicyDocument({ id, lang }: { id: PolicyDocId; lang: PolicyL
   const doc = APP_POLICIES[lang][id];
   const other = lang === "es" ? "en" : "es";
   return (
-    <main lang={lang} className="mx-auto max-w-3xl px-5 py-12 text-neutral-800 dark:text-neutral-200">
+    <main lang={lang} className="public-page mx-auto max-w-3xl px-5 py-12 text-neutral-800 dark:text-neutral-200">
       <nav aria-label={lang === "es" ? "Idioma" : "Language"} className="flex gap-3 text-sm">
         <a
           href={policyHref(id, "en")}
@@ -160,13 +160,13 @@ export function AppPolicyDocument({ id, lang }: { id: PolicyDocId; lang: PolicyL
 
       <h1 className="mt-8 text-3xl font-extrabold tracking-tight text-neutral-900 dark:text-white">{doc.title}</h1>
       {doc.preamble?.length ? (
-        <div className="mt-2 space-y-1 text-sm text-neutral-500 dark:text-neutral-400">
+        <div className="mt-2 space-y-1 text-sm text-neutral-600 dark:text-neutral-400">
           {doc.preamble.map((line) => (
             <p key={line}>{line}</p>
           ))}
         </div>
       ) : (
-        <p className="mt-2 text-sm text-neutral-500 dark:text-neutral-400">
+        <p className="mt-2 text-sm text-neutral-600 dark:text-neutral-400">
           {APP_POLICY_ENTITY}
           <span aria-hidden="true"> · </span>
           {APP_POLICY_ADDRESS}

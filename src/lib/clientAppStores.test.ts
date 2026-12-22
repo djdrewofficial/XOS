@@ -4,7 +4,6 @@ import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-  ANDROID_APP_COMING_SOON,
   XPRESS_ANDROID_PLAY_STORE_URL,
   XPRESS_IOS_APP_STORE_URL,
   defaultOutboundStoreUrl,
@@ -46,11 +45,25 @@ const VIBO_PLAY = "https://play.google.com/store/apps/details?id=com.vibodj&hl=e
 const SAMPLE_PLAY = expectedPlayStoreUrl();
 
 describe("clientAppStores config", () => {
-  it("points iOS at the Xpress App Store listing and keeps Play unset", () => {
+  it("points iOS and Android at the live Xpress store listings", () => {
     assert.equal(XPRESS_IOS_APP_STORE_URL, "https://apps.apple.com/us/app/xpress-entertainment/id6788780432");
-    assert.equal(XPRESS_ANDROID_PLAY_STORE_URL, null);
+    assert.equal(XPRESS_ANDROID_PLAY_STORE_URL, SAMPLE_PLAY);
+    assert.equal(
+      XPRESS_ANDROID_PLAY_STORE_URL,
+      "https://play.google.com/store/apps/details?id=com.xpressentertainment.client",
+    );
     assert.match(SAMPLE_PLAY, /com\.xpressentertainment\.client/);
     assert.doesNotMatch(XPRESS_IOS_APP_STORE_URL, /vibo/i);
+    assert.doesNotMatch(XPRESS_ANDROID_PLAY_STORE_URL, /vibo/i);
+  });
+
+  it("never returns coming soon (Play URL is a plain string)", () => {
+    const src = readFileSync(join(root, "src/lib/clientAppStores.ts"), "utf8");
+    assert.doesNotMatch(src, /ANDROID_APP_COMING_SOON/);
+    assert.equal(typeof XPRESS_ANDROID_PLAY_STORE_URL, "string");
+    for (const device of ["ios", "android", "desktop"] as const) {
+      assert.equal(storeCtaForDevice(device).kind, "link");
+    }
   });
 });
 
@@ -69,22 +82,24 @@ describe("device detection edge cases", () => {
     for (const ua of [IPAD_UA, INSTAGRAM_IOS_UA, FACEBOOK_IOS_UA]) {
       assert.equal(detectClientStoreDevice(ua), "ios", ua);
       const cta = storeCtaForUserAgent(ua);
-      assert.equal(cta.kind === "link" && cta.url, XPRESS_IOS_APP_STORE_URL);
+      assert.equal(cta.kind, "link");
+      assert.equal(cta.url, XPRESS_IOS_APP_STORE_URL);
     }
   });
 
   it("gives iPadOS desktop mode (Mac UA) the App Store link", () => {
     assert.equal(detectClientStoreDevice(IPADOS_DESKTOP_UA), "desktop");
     const cta = storeCtaForUserAgent(IPADOS_DESKTOP_UA);
-    assert.equal(cta.kind === "link" && cta.url, XPRESS_IOS_APP_STORE_URL);
+    assert.equal(cta.kind, "link");
+    assert.equal(cta.url, XPRESS_IOS_APP_STORE_URL);
   });
 
   it("treats Android tablets and Android in-app browsers as Android", () => {
     for (const ua of [ANDROID_TABLET_UA, INSTAGRAM_ANDROID_UA, FACEBOOK_ANDROID_UA]) {
       assert.equal(detectClientStoreDevice(ua), "android", ua);
-      assert.equal(storeCtaForUserAgent(ua).kind, "coming_soon", ua);
-      const withPlay = storeCtaForUserAgent(ua, SAMPLE_PLAY);
-      assert.equal(withPlay.kind === "link" && withPlay.url, SAMPLE_PLAY, ua);
+      const cta = storeCtaForUserAgent(ua);
+      assert.equal(cta.kind, "link");
+      assert.equal(cta.url, SAMPLE_PLAY, ua);
     }
   });
 
@@ -93,12 +108,15 @@ describe("device detection edge cases", () => {
     assert.equal(detectClientStoreDevice(ANDROID_DESKTOP_MODE_UA, '"Android"'), "android");
     assert.equal(detectClientStoreDevice(DESKTOP_UA, '"macOS"'), "desktop");
     assert.equal(detectClientStoreDevice(null, '"Android"'), "android");
-    assert.equal(storeCtaForUserAgent(ANDROID_DESKTOP_MODE_UA, null, '"Android"').kind, "coming_soon");
+    const cta = storeCtaForUserAgent(ANDROID_DESKTOP_MODE_UA, undefined, '"Android"');
+    assert.equal(cta.kind, "link");
+    assert.equal(cta.url, SAMPLE_PLAY);
   });
 
   it("falls back to the App Store link when the UA is missing", () => {
     const cta = storeCtaForUserAgent(undefined);
-    assert.equal(cta.kind === "link" && cta.url, XPRESS_IOS_APP_STORE_URL);
+    assert.equal(cta.kind, "link");
+    assert.equal(cta.url, XPRESS_IOS_APP_STORE_URL);
   });
 
   it("reads UA and platform hint from request headers", () => {
@@ -117,45 +135,33 @@ describe("storeCtaForUserAgent", () => {
   it("links iOS visitors to the Xpress App Store", () => {
     const cta = storeCtaForUserAgent(IOS_UA);
     assert.equal(cta.kind, "link");
-    if (cta.kind === "link") {
-      assert.equal(cta.url, XPRESS_IOS_APP_STORE_URL);
-      assert.equal(cta.label, "Get the app");
-      assert.doesNotMatch(cta.url, /vibo/i);
-    }
+    assert.equal(cta.url, XPRESS_IOS_APP_STORE_URL);
+    assert.equal(cta.label, "Get the app");
+    assert.doesNotMatch(cta.url, /vibo/i);
   });
 
-  it("shows Android coming soon with no Play URL and no Vibo link", () => {
+  it("links Android visitors to the live Play listing with no Vibo link", () => {
     const cta = storeCtaForUserAgent(ANDROID_UA);
-    assert.equal(cta.kind, "coming_soon");
-    if (cta.kind === "coming_soon") {
-      assert.equal(cta.message, ANDROID_APP_COMING_SOON);
-      assert.equal(cta.message.includes("Vibo"), false);
-    }
-    assert.equal(XPRESS_ANDROID_PLAY_STORE_URL, null);
+    assert.equal(cta.kind, "link");
+    assert.equal(cta.url, SAMPLE_PLAY);
+    assert.equal(cta.label, "Get the app");
+    assert.match(cta.url, /com\.xpressentertainment\.client/);
+    assert.doesNotMatch(cta.url, /vibodj|vibo-2-0|vibo/i);
   });
 
   it("links desktop visitors to the Xpress App Store", () => {
     const cta = storeCtaForUserAgent(DESKTOP_UA);
     assert.equal(cta.kind, "link");
-    if (cta.kind === "link") {
-      assert.equal(cta.url, XPRESS_IOS_APP_STORE_URL);
-      assert.doesNotMatch(cta.url, /vibo/i);
-    }
+    assert.equal(cta.url, XPRESS_IOS_APP_STORE_URL);
+    assert.doesNotMatch(cta.url, /vibo/i);
   });
 
-  it("links Android visitors to Play when a Play URL is configured", () => {
+  it("links Android visitors to an injected Play URL", () => {
     const cta = storeCtaForDevice("android", SAMPLE_PLAY);
     assert.equal(cta.kind, "link");
-    if (cta.kind === "link") {
-      assert.equal(cta.url, SAMPLE_PLAY);
-      assert.match(cta.url, /com\.xpressentertainment\.client/);
-      assert.doesNotMatch(cta.url, /vibodj|vibo-2-0/i);
-    }
-  });
-
-  it("treats blank Play URL as unset", () => {
-    assert.equal(storeCtaForDevice("android", "   ").kind, "coming_soon");
-    assert.equal(storeCtaForDevice("android", "").kind, "coming_soon");
+    assert.equal(cta.url, SAMPLE_PLAY);
+    assert.match(cta.url, /com\.xpressentertainment\.client/);
+    assert.doesNotMatch(cta.url, /vibodj|vibo-2-0/i);
   });
 });
 
@@ -171,19 +177,35 @@ describe("defaultOutboundStoreUrl", () => {
 });
 
 describe("join page store CTAs", () => {
-  it("renders from clientAppStores and contains no Vibo app store URL", () => {
+  it("always shows Get the app + Plan on the web with no coming soon", () => {
     const page = readFileSync(join(root, "src/app/j/[token]/page.tsx"), "utf8");
     assert.match(page, /detectClientStoreDeviceFromHeaders\(hdrs\)/);
     assert.match(page, /storeCtaForDevice/);
     assert.match(page, /force-dynamic/);
     assert.doesNotMatch(page, /use client/);
+    assert.match(page, /GetTheAppButton/);
     assert.match(page, /storeCta\.label/);
-    assert.match(page, /storeCta\.message/);
-    assert.match(page, /Android app coming soon|You can keep using this page/);
+    assert.match(page, /storeCta\.url/);
+    assert.doesNotMatch(page, /coming soon|coming_soon|storeCta\.message/i);
+    assert.match(page, /href="\/portal"/);
+    assert.match(page, /Plan on the web/);
+    assert.match(page, /CopyLinkButton/);
+    assert.match(page, /link\.code/);
     assert.doesNotMatch(page, /vibo-2-0|id1523045467|com\.vibodj|vibo_ios_url|vibo_android_url/);
     assert.equal(page.includes(VIBO_APPLE), false);
     assert.equal(page.includes(VIBO_PLAY), false);
     assert.equal(page.includes("\u2014"), false);
+  });
+
+  it("Get the app copies the full join URL before opening the store", () => {
+    const getApp = readFileSync(join(root, "src/app/j/[token]/GetTheAppButton.tsx"), "utf8");
+    const page = readFileSync(join(root, "src/app/j/[token]/page.tsx"), "utf8");
+    assert.match(page, /joinUrl=\{link\.pageUrl\}/);
+    assert.match(page, /storeUrl=\{storeCta\.url\}/);
+    assert.match(getApp, /copyTextToClipboardSync\(joinUrl\)/);
+    assert.match(getApp, /navigator\.clipboard\.writeText\(joinUrl\)/);
+    assert.match(getApp, /Link copied\. After installing, open the app and tap Paste to join your event\./);
+    assert.match(getApp, /location\.assign\(storeUrl\)/);
   });
 
   it("stops reading Vibo store URLs for outbound appUrl helpers", () => {
@@ -197,19 +219,26 @@ describe("other client-facing store links", () => {
   const banned = /vibo-2-0|id1523045467|com\.vibodj|vibo_ios_url|vibo_android_url|vibo_web_url/;
 
   it("planning page download CTAs come from clientAppStores", () => {
-    const page = readFileSync(join(root, "src/app/vibo/[token]/page.tsx"), "utf8");
-    const cta = readFileSync(join(root, "src/components/ViboDownload.tsx"), "utf8");
-    assert.match(page, /detectClientStoreDeviceFromHeaders\(hdrs\)/);
+    const page = readFileSync(join(root, "src/app/start/[token]/page.tsx"), "utf8");
+    const cta = readFileSync(join(root, "src/components/StoreDownload.tsx"), "utf8");
+    const loader = readFileSync(join(root, "src/lib/startPlanning.ts"), "utf8");
+    assert.match(page, /loadStartPlanning/);
+    assert.match(page, /detectClientStoreDeviceFromHeaders/);
+    assert.match(page, /StoreDownload device=\{device\}/);
+    assert.match(loader, /detectDevice/);
     assert.doesNotMatch(page, banned);
     assert.match(cta, /storeCtaForDevice/);
     assert.doesNotMatch(cta, /use client/);
     assert.doesNotMatch(cta, banned);
+    assert.match(cta, /XPRESS_ANDROID_PLAY_STORE_URL/);
+    assert.match(cta, /XPRESS_IOS_APP_STORE_URL/);
   });
 
   it("client account invites use the Xpress store config", () => {
     const accounts = readFileSync(join(root, "src/lib/accounts.ts"), "utf8");
     assert.match(accounts, /XPRESS_IOS_APP_STORE_URL/);
     assert.match(accounts, /XPRESS_ANDROID_PLAY_STORE_URL/);
+    assert.match(accounts, /Xpress DJs App/);
     assert.doesNotMatch(accounts, banned);
   });
 

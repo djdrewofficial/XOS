@@ -80,7 +80,16 @@ export async function ingestActions(
       snapshotWatermark: opts?.snapshotWatermark,
     });
   } catch (err) {
-    if (err instanceof IngestHttpError) throw new ApiError(err.message, err.status, err.body);
+    if (err instanceof IngestHttpError) {
+      const body = err.body as { issues?: unknown } | undefined;
+      const issues = Array.isArray(body?.issues)
+        ? body.issues.filter((i): i is string => typeof i === "string")
+        : [];
+      if (issues.length) console.error("[ingest] sync validation issues:", issues);
+      const message =
+        issues[0] && !err.message.includes(issues[0]) ? `${err.message}: ${issues[0]}` : err.message;
+      throw new ApiError(message, err.status, err.body);
+    }
     throw err;
   }
 }

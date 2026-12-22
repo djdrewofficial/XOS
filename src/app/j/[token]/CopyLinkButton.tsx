@@ -65,6 +65,9 @@ export default function CopyLinkButton({ url }: { url: string }) {
           {copied ? "Copied" : "Copy link"}
         </button>
       </div>
+      <p aria-live="polite" role="status" className="sr-only">
+        {copied ? "Copied" : ""}
+      </p>
       <p style={{ margin: "8px 0 0", fontSize: 12, lineHeight: "18px", color: "#5a4f6e" }}>
         After you install the app, it can read this link from your clipboard.
       </p>

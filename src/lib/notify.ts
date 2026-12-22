@@ -21,13 +21,24 @@ export type NotifyContext = {
   employeeIds?: string[];
   /** Insert email and SMS as held and return bell/push plans instead of delivering them. */
   hold?: boolean;
+  /** Skip staff_title_tpl merge rendering and use this title instead. */
+  titleOverride?: string | null;
+  /** Skip staff_body_tpl merge rendering and use this body instead. */
+  bodyOverride?: string | null;
 };
 
 export type HeldNotice = {
   emailIds: string[];
   smsIds: string[];
   bells: { employeeId: string; title: string; body: string | null; href: string | null; typeKey: string }[];
-  pushes: { employeeIds: string[]; tiers: string[]; title: string; body: string | null; href: string | null }[];
+  pushes: {
+    employeeIds: string[];
+    tiers: string[];
+    title: string;
+    body: string | null;
+    href: string | null;
+    eventId?: string | null;
+  }[];
 };
 
 type TypeRow = {
@@ -50,11 +61,20 @@ type SettingRow = {
   sms: boolean;
 };
 
-type EmployeeLite = { id: string; email: string | null; phone: string | null; permission_tier: string | null };
+type EmployeeLite = {
+  id: string;
+  email: string | null;
+  phone: string | null;
+  permission_tier: string | null;
+  auth_user_id: string | null;
+};
 
 type Channels = { in_app: boolean; push: boolean; email: boolean; sms: boolean };
 
 const STATIC_ROLES = new Set(["master_admin", "admin", "salesperson", "employee", "marketing"]);
+
+/** Admins also get staff alerts on the Xpress DJs App (`app_device_tokens`). */
+const APP_PUSH_ADMIN_TIERS = new Set(["master_admin", "admin"]);
 
 /** Public entry point. Never throws — logs and swallows so callers stay simple. */
 export async function dispatchNotification(
@@ -99,7 +119,7 @@ async function dispatchInner(supabase: SupabaseClient, typeKey: string, ctx: Not
     const tiers = staticRoles.map((r) => r.audience);
     const { data: emps } = await supabase
       .from("employees")
-      .select("id, email, phone, permission_tier")
+      .select("id, email, phone, permission_tier, auth_user_id")
       .in("permission_tier", tiers)
       .eq("is_active", true);
     for (const emp of (emps ?? []) as EmployeeLite[]) {
@@ -120,7 +140,7 @@ async function dispatchInner(supabase: SupabaseClient, typeKey: string, ctx: Not
     if (asRow) {
       const { data: staff } = await supabase
         .from("event_staff")
-        .select("employee:employees!event_staff_employee_id_fkey(id, email, phone, permission_tier)")
+        .select("employee:employees!event_staff_employee_id_fkey(id, email, phone, permission_tier, auth_user_id)")
         .eq("event_id", ctx.eventId);
       for (const s of (staff ?? []) as unknown as { employee: EmployeeLite | null }[]) {
         if (s.employee) mergeRecipient(perEmployee, s.employee, asRow);
@@ -144,8 +164,19 @@ async function dispatchInner(supabase: SupabaseClient, typeKey: string, ctx: Not
   if (perEmployee.size === 0) return empty;
 
   // Render staff copy once (merge tags need an event). Falls back to raw text.
-  const title = await render(supabase, ctx.eventId, t.staff_title_tpl) ?? typeKey;
-  const body = await render(supabase, ctx.eventId, t.staff_body_tpl);
+  // Callers may override title/body when the catalog merge tags can't name the
+  // actor (e.g. a partner who just joined — not the event's primary client).
+  const title =
+    (typeof ctx.titleOverride === "string" && ctx.titleOverride.trim()
+      ? ctx.titleOverride.trim()
+      : null) ??
+    (await render(supabase, ctx.eventId, t.staff_title_tpl)) ??
+    typeKey;
+  const body =
+    (typeof ctx.bodyOverride === "string" && ctx.bodyOverride.trim()
+      ? ctx.bodyOverride.trim()
+      : null) ??
+    (await render(supabase, ctx.eventId, t.staff_body_tpl));
   const href = t.href_tpl ? substituteHref(t.href_tpl, ctx.eventId) : null;
 
   const recipients = [...perEmployee.values()];
@@ -187,9 +218,23 @@ async function dispatchInner(supabase: SupabaseClient, typeKey: string, ctx: Not
   const pushEmpIds = recipients.filter((r) => r.ch.push).map((r) => r.emp.id);
   const pushTiers = rows.filter((r) => STATIC_ROLES.has(r.audience) && r.push).map((r) => r.audience);
   if (ctx.hold) {
-    if (pushEmpIds.length || pushTiers.length) held.pushes.push({ employeeIds: pushEmpIds, tiers: pushTiers, title, body: body ?? null, href });
+    if (pushEmpIds.length || pushTiers.length) {
+      held.pushes.push({
+        employeeIds: pushEmpIds,
+        tiers: pushTiers,
+        title,
+        body: body ?? null,
+        href,
+        eventId: ctx.eventId ?? null,
+      });
+    }
   } else if (pushEmpIds.length || pushTiers.length) {
-    await sendPush(supabase, pushEmpIds, pushTiers, { title, body: body ?? undefined, href });
+    await sendPush(supabase, pushEmpIds, pushTiers, {
+      title,
+      body: body ?? undefined,
+      href,
+      eventId: ctx.eventId ?? null,
+    });
   }
 
   // ---- Email (staff alert) ----
@@ -251,7 +296,7 @@ function mergeRecipient(
 async function fetchEmployee(supabase: SupabaseClient, id: string): Promise<EmployeeLite | null> {
   const { data } = await supabase
     .from("employees")
-    .select("id, email, phone, permission_tier")
+    .select("id, email, phone, permission_tier, auth_user_id")
     .eq("id", id)
     .eq("is_active", true)
     .maybeSingle();
@@ -282,45 +327,125 @@ function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+/** Prefer the service-role client so RLS never blocks push token reads when
+    dispatch runs from a couple-app / non-admin request context. Falls back to
+    `fallback` when the service key is unset (unit tests / local without env). */
+function resolvePushClient(fallback: SupabaseClient, override?: SupabaseClient): SupabaseClient {
+  if (override) return override;
+  try {
+    return createAdminClient();
+  } catch {
+    return fallback;
+  }
+}
+
+/** Build Expo `data` for staff pushes. Preserves XOS Mobile `href` when set;
+    when an event id is known (explicit or parsed from `/events/<id>`), also
+    include `eventId` + client-app deep link so xpress-client can open that event. */
+export function buildExpoPushData(msg: {
+  href?: string | null;
+  eventId?: string | null;
+}): Record<string, string> {
+  const data: Record<string, string> = {};
+  if (msg.href) data.href = msg.href;
+
+  const trimmed = typeof msg.eventId === "string" ? msg.eventId.trim() : "";
+  let eventId = trimmed || null;
+  if (!eventId && msg.href) {
+    const m = msg.href.match(/^\/events\/([^/?#]+)$/);
+    if (m?.[1]) eventId = m[1];
+  }
+  if (eventId) {
+    data.eventId = eventId;
+    data.deepLink = "xpressclient://tab/home";
+  }
+  return data;
+}
+
 /** Look up active Expo push tokens for the given employees OR owner/unlinked
-    devices matching one of the role tiers, then send. */
-async function sendPush(
+    devices matching one of the role tiers, then send.
+
+    Admin recipients (`master_admin` / `admin`) also receive the same alert on
+    the Xpress DJs App via `app_device_tokens` (matched by `auth_user_id`).
+    Non-admin staff tiers and couple-app clients are never fanned out there.
+
+    Exported so held-push flush paths (and unit tests) share one resolver. */
+export async function sendPush(
   supabase: SupabaseClient,
   employeeIds: string[],
   ownerTiers: string[],
-  msg: { title: string; body?: string; href?: string | null }
+  msg: { title: string; body?: string; href?: string | null; eventId?: string | null },
+  opts?: { admin?: SupabaseClient }
 ): Promise<void> {
+  const admin = resolvePushClient(supabase, opts?.admin);
   const tokens = new Set<string>();
+  const appAuthUserIds = new Set<string>();
 
   if (employeeIds.length) {
-    const { data } = await supabase
+    const { data } = await admin
       .from("device_tokens")
       .select("expo_push_token")
       .in("employee_id", employeeIds)
       .eq("is_active", true);
     for (const t of (data ?? []) as { expo_push_token: string }[]) if (t.expo_push_token) tokens.add(t.expo_push_token);
+
+    // Resolve admin auth users among the employee recipients for couple-app fan-out.
+    const { data: emps } = await admin
+      .from("employees")
+      .select("auth_user_id, permission_tier")
+      .in("id", employeeIds)
+      .eq("is_active", true);
+    for (const e of (emps ?? []) as { auth_user_id: string | null; permission_tier: string | null }[]) {
+      if (e.auth_user_id && e.permission_tier && APP_PUSH_ADMIN_TIERS.has(e.permission_tier)) {
+        appAuthUserIds.add(e.auth_user_id);
+      }
+    }
   }
 
   // Owner/unlinked-staff devices (no employee_id) matched by effective tier.
   if (ownerTiers.length) {
-    const { data } = await supabase
+    const { data } = await admin
       .from("device_tokens")
-      .select("expo_push_token")
+      .select("expo_push_token, auth_user_id, effective_tier")
       .is("employee_id", null)
       .in("effective_tier", ownerTiers)
+      .eq("is_active", true);
+    for (const t of (data ?? []) as {
+      expo_push_token: string;
+      auth_user_id: string | null;
+      effective_tier: string | null;
+    }[]) {
+      if (t.expo_push_token) tokens.add(t.expo_push_token);
+      if (
+        t.auth_user_id &&
+        t.effective_tier &&
+        APP_PUSH_ADMIN_TIERS.has(t.effective_tier) &&
+        ownerTiers.includes(t.effective_tier)
+      ) {
+        appAuthUserIds.add(t.auth_user_id);
+      }
+    }
+  }
+
+  if (appAuthUserIds.size) {
+    const { data } = await admin
+      .from("app_device_tokens")
+      .select("expo_push_token")
+      .in("auth_user_id", [...appAuthUserIds])
       .eq("is_active", true);
     for (const t of (data ?? []) as { expo_push_token: string }[]) if (t.expo_push_token) tokens.add(t.expo_push_token);
   }
 
   const list = [...tokens];
   if (list.length === 0) return;
+  const data = buildExpoPushData(msg);
   await sendExpoPush(
     list.map((to) => ({
       to,
       title: msg.title,
       body: msg.body ?? "",
       sound: "default",
-      data: msg.href ? { href: msg.href } : {},
+      data,
     }))
   );
 }

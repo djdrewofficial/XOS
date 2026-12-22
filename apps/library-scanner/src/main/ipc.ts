@@ -154,12 +154,22 @@ export function registerIpcHandlers(): void {
       });
       return summary;
     } catch (err) {
-      const message =
+      let message =
         err instanceof ApiError
           ? err.message
           : err instanceof Error
             ? err.message
             : "scan_failed";
+      if (err instanceof ApiError) {
+        const body = err.body as { issues?: unknown } | undefined;
+        const issues = Array.isArray(body?.issues)
+          ? body.issues.filter((i): i is string => typeof i === "string")
+          : [];
+        if (issues.length) {
+          console.error("[sync] server validation issues:", issues);
+          if (!message.includes(issues[0]!)) message = `${message}: ${issues[0]}`;
+        }
+      }
       const summary: LastSyncSummary = {
         at: new Date().toISOString(),
         upserts: 0,

@@ -1,4 +1,7 @@
-/** Audio extensions the scanner indexes. Lowercase, no leading dot. */
+/**
+ * Audio / video extensions the scanner indexes. Lowercase, no leading dot.
+ * Includes Serato-playable video (mp4/m4v/mov); tag reads use the existing timeout.
+ */
 export const AUDIO_EXTENSIONS = [
   "flac",
   "ogg",
@@ -6,6 +9,9 @@ export const AUDIO_EXTENSIONS = [
   "mp2",
   "mp3",
   "m4a",
+  "mp4",
+  "m4v",
+  "mov",
   "opus",
   "aiff",
   "aif",

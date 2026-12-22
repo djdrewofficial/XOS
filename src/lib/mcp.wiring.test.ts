@@ -51,7 +51,7 @@ function catalog(source: string) {
 describe("mcp tool catalog", () => {
   it("names every tool once, with a description and a closed schema", () => {
     const tools = catalog(catalogSources());
-    assert.equal(tools.length, 207);
+    assert.equal(tools.length, 216);
     const names = tools.map((tool) => tool.name);
     assert.equal(new Set(names).size, names.length);
     assert.ok(names.includes("events_get_join_links"));
@@ -71,6 +71,8 @@ describe("mcp tool catalog", () => {
     assert.equal(byName.get("helpers_run")?.confirm, true);
     assert.equal(byName.get("payments_add")?.confirm, true);
     assert.equal(byName.get("events_list")?.confirm, false);
+    assert.equal(byName.get("events_search")?.confirm, false);
+    assert.equal(byName.get("events_summary")?.confirm, false);
     assert.equal(byName.get("venues_update")?.confirm, true);
     assert.equal(byName.get("catalog_items")?.confirm, true);
   });

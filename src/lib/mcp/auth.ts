@@ -36,7 +36,27 @@ export const ALWAYS_HUMAN_APPROVAL_TOOLS = [
   "app_notifications_manual_send",
 ] as const;
 
+/**
+ * Vibo → Xpress App migration: these tools skip Agent Access / master-admin
+ * receipts for every MCP auth mode (trusted API tokens and OAuth sessions).
+ * Temporary for Group A (app invites / template switch) and Group B (planner
+ * answers + songs). Re-enable approval by removing a name from this list after
+ * the migration. Scopes and audit logging stay intact.
+ * Note: planner_event_edit stays confirm:false (no receipt) so it is not listed.
+ */
+export const MIGRATION_SKIP_XOS_APPROVAL_TOOLS = [
+  "events_set_planning_template",
+  "comms_send_app_migration_batch",
+  // Group B planner writes (answers + songs):
+  "planning_save_answers",
+  "planning_add_songs",
+  "planning_update_song",
+  "planning_delete_songs",
+  "planning_rematch_songs",
+] as const;
+
 const ALWAYS_HUMAN = new Set<string>(ALWAYS_HUMAN_APPROVAL_TOOLS);
+const MIGRATION_SKIP = new Set<string>(MIGRATION_SKIP_XOS_APPROVAL_TOOLS);
 
 /** helpers_run alone may skip the XOS receipt when the token record allows it. */
 export function helpersRunSkipsXosApproval(
@@ -56,9 +76,15 @@ export function toolAlwaysNeedsHumanApproval(tool: {
   return false;
 }
 
+/** True for the temporary Vibo→Xpress App migration tools that always skip receipts. */
+export function toolSkipsXosApprovalForMigration(toolName: string): boolean {
+  return MIGRATION_SKIP.has(toolName);
+}
+
 /**
  * Whether a confirm tool may execute without creating an mcp_confirmations receipt.
- * Read only from mcp_service_tokens (helpers_skip_xos_approval and/or auto_approve).
+ * Read only from mcp_service_tokens (helpers_skip_xos_approval and/or auto_approve),
+ * except the temporary MIGRATION_SKIP_XOS_APPROVAL_TOOLS bypass.
  * Never from client-supplied arguments.
  */
 export function skipsXosApproval(
@@ -67,6 +93,8 @@ export function skipsXosApproval(
 ): boolean {
   if (!tool.confirm) return false;
   if (toolAlwaysNeedsHumanApproval(tool)) return false;
+  // Temporary: Vibo→Xpress App migration tools run immediately for all auth modes.
+  if (toolSkipsXosApprovalForMigration(tool.name)) return true;
   if (helpersRunSkipsXosApproval(tool.name, token)) return true;
   return token.auto_approve === true;
 }

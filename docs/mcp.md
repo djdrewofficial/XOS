@@ -25,7 +25,7 @@ The server is stateless streamable HTTP. Each POST is one JSON-RPC message and t
 5. `xos_confirm` only reports that status. Calling it is not approval and does not run the action. A signed-in master admin opens Settings → Agent Access and approves that receipt. If a template or helper changed after the preview, approval stops and nothing runs. A chat host must still show its own draft card. The confirmation id is not that card.
 6. Every call is audited: token name, tool, redacted arguments, status, timing, confirmation id. Direct helper runs also record helper id, event id, recipients (from the preview), and the result.
 7. A write can send `Idempotency-Key` (header or `idempotency_key` argument). The same key and the same arguments return the first result and do not run again. A different call with the same key is rejected.
-8. A token is limited to 120 requests a minute and 20 actual writes a minute. Failed logins are limited per IP.
+8. Rate limits (editable under Settings → Agent Access after migration `00272`): **600 read calls** per token per minute (list/search/summary, tools/list, ping), **120 write calls** per token per minute, and **20 actual write executions** (and confirm previews) per minute. Failed logins are limited per IP. Read tools are annotated `readOnlyHint: true`.
 
 `xos_whoami` lists the token's scopes and the tools those scopes allow.
 
@@ -69,7 +69,9 @@ Built in, any valid token:
 | Tool | Scopes | Confirm |
 | --- | --- | --- |
 | search | any token; results follow read scopes | |
-| events_list | read.events | |
+| events_list | read.events | Date range, multi-status, type/venue/client filters, offset/cursor paging (limit ≤ 500), named fields on each row; optional `include_balance` with `money` |
+| events_search | read.events | Same filters as `events_list` (preferred name for agent search) |
+| events_summary | read.events | Counts for a filter set grouped by status / event type / month / venue |
 | events_get | read.events | |
 | events_get_join_links | read.events | |
 | events_form_options | read.events | |
@@ -92,9 +94,14 @@ Built in, any valid token:
 | events_update_financials | write.events, money | yes |
 | events_assign_staff | write.events, write.staff | |
 | events_remove_staff | write.events | yes |
-| events_set_planning_template | write.planning | yes |
+| events_set_planning_template | write.planning | no (migration bypass) |
 | planning_get | read.planning | Sections include `songs_enabled` / `song_limit` (Music-tab playlists = songs on + null/unlimited or limit ≥ 10), legacy `is_playlist`, and nested `songs` |
-| planner_event_edit | write.planning | `settings_json` may set section fields including legacy `is_playlist` (Music-tab membership uses null or song_limit ≥ 10) |
+| planning_save_answers | write.planning | no (migration bypass). Batch upsert `planning_question_answers`; `overwrite` default false skips non-empty answers |
+| planning_add_songs | write.planning | no (migration bypass). Batch insert `planning_songs` in order; skips title+artist dupes; optional strict `match_spotify` |
+| planning_update_song | write.planning | no (migration bypass). Update one song; `clear_spotify` / `rematch_spotify` |
+| planning_delete_songs | write.planning | no (migration bypass). Delete `song_ids[]` scoped to `event_id` |
+| planning_rematch_songs | write.planning | no (migration bypass). Batch re-verify Spotify links; optional `section_id` / `dry_run` |
+| planner_event_edit | write.planning | add/update/delete section, questions, attach_library_section (`module=photobooth`); notes via `client_notes`/`staff_notes`, times via `time_label` |
 | clients_list | read.clients | |
 | clients_get | read.clients | |
 | clients_create | write.clients | |
@@ -163,6 +170,8 @@ Built in, any valid token:
 | app_notifications_manual_preview | read.settings | |
 | app_notifications_manual_send | write.settings | yes (always human) |
 | app_notifications_send_test | write.settings | yes |
+| comms_list_app_migration_events | write.settings | |
+| comms_send_app_migration_batch | write.settings, plus comms.email and/or comms.sms for the channels enabled | no (migration bypass) |
 | comms_send_email_template | comms.email, and comms.contract when the template attaches a document | yes |
 | comms_send_sms | comms.sms | yes |
 | comms_drain_outbox | comms.email, comms.sms | yes |
@@ -180,6 +189,10 @@ Built in, any valid token:
 - Token flag on: same as the event-page helper button — `executeBookingHelper` (`run_booking_helper` + `drainEventOutbox`) with no hold GUC and no receipt. No new tool parameters; call `helpers_run` the same way.
 
 `comms_send_email_template` queues the row the way a helper's send-email action does, then runs the same outbox.
+
+`comms_list_app_migration_events` and `comms_send_app_migration_batch` mirror `/app-migration` and `/api/app-migration/*` (settings edit). The batch tool always needs an explicit `event_ids` list (max 50) and defaults to the Switch-from-Vibo templates. For the Vibo→Xpress App migration, `comms_send_app_migration_batch`, `events_set_planning_template`, `planning_save_answers`, `planning_add_songs`, `planning_update_song`, `planning_delete_songs`, and `planning_rematch_songs` skip Agent Access receipts for all MCP auth modes (trusted API tokens and OAuth); scope checks and audit logging still apply. Re-enable approval by removing them from `MIGRATION_SKIP_XOS_APPROVAL_TOOLS` in `src/lib/mcp/auth.ts`.
+
+Group B planner migration notes: answers live in `planning_question_answers.answer` (text; multiselect is `a|b`). Songs live in `planning_songs` and render without Spotify ids (`provider=manual` + title/artist/artwork). Section times are `planning_sections.time_label` (not start/end columns). Photo-booth is `planner_event_edit` action `attach_library_section` with `module=photobooth` (clones the library section; does not add a billing add-on).
 
 ## Not exposed
 

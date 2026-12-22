@@ -1,7 +1,7 @@
 /** Network-facing helpers for the scanner that must stay testable without Electron. */
 
 import { createHash } from "node:crypto";
-import type { IngestAction, IngestRequest } from "./ingest";
+import { MAX_INGEST_BODY_BYTES, type IngestAction, type IngestRequest } from "./ingest";
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 
@@ -73,6 +73,37 @@ export type IngestBatchesOptions = {
   maxAttempts?: number;
 };
 
+/**
+ * Split actions so each POST stays under the server body cap and action limit.
+ * Play-heavy Serato backfills can otherwise exceed MAX_INGEST_BODY_BYTES.
+ */
+export function splitIngestBatches(
+  actions: IngestAction[],
+  batchSize: number,
+  maxBodyBytes = MAX_INGEST_BODY_BYTES,
+): IngestAction[][] {
+  const out: IngestAction[][] = [];
+  let cur: IngestAction[] = [];
+  let curBytes = 2; // []
+  const overhead = 256; // idempotencyKey / appVersion / watermark envelope
+  const limit = Math.max(32_768, maxBodyBytes - overhead);
+
+  for (const action of actions) {
+    const size = Buffer.byteLength(JSON.stringify(action), "utf8") + 1;
+    const wouldExceed =
+      cur.length > 0 && (cur.length >= batchSize || curBytes + size > limit);
+    if (wouldExceed) {
+      out.push(cur);
+      cur = [];
+      curBytes = 2;
+    }
+    cur.push(action);
+    curBytes += size;
+  }
+  if (cur.length) out.push(cur);
+  return out;
+}
+
 export async function ingestBatches(
   opts: IngestBatchesOptions,
 ): Promise<{ batches: number; accepted: number; raw: unknown[] }> {
@@ -84,8 +115,9 @@ export async function ingestBatches(
   let accepted = 0;
   let batches = 0;
 
-  for (let i = 0, index = 0; i < opts.actions.length; i += opts.batchSize, index++) {
-    const slice = opts.actions.slice(i, i + opts.batchSize);
+  const slices = splitIngestBatches(opts.actions, opts.batchSize);
+  for (let index = 0; index < slices.length; index++) {
+    const slice = slices[index]!;
     const body = JSON.stringify({
       idempotencyKey: batchIdempotencyKey(opts.scanId, index, slice),
       appVersion: opts.appVersion,
@@ -121,8 +153,15 @@ export async function ingestBatches(
           : status === 0
             ? "network_error"
             : "ingest_failed";
+      const issues = Array.isArray((parsed as { issues?: unknown }).issues)
+        ? ((parsed as { issues: unknown[] }).issues.filter((i) => typeof i === "string") as string[])
+        : [];
       if (!isRetryable(status) || attempt >= maxAttempts) {
-        throw new IngestHttpError(error, status, parsed);
+        if (issues.length) {
+          console.error("[ingest] validation issues:", issues);
+        }
+        const message = issues[0] ? `${error}: ${issues[0]}` : error;
+        throw new IngestHttpError(message, status, parsed);
       }
       await sleep(Math.min(30_000, 1_000 * 2 ** (attempt - 1)));
     }

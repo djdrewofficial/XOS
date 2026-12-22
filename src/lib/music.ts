@@ -29,6 +29,8 @@ export interface MusicTrack {
   durationMs?: number | null;
   previewUrl?: string | null;
   externalUrl?: string | null;
+  /** Spotify only — used by the strict planner song matcher. */
+  explicit?: boolean | null;
 }
 
 export type ProviderStatus = "ok" | "unconfigured" | "error";
@@ -148,6 +150,7 @@ async function searchSpotify(q: string, limit: number): Promise<MusicTrack[]> {
     durationMs: t.duration_ms ?? null,
     previewUrl: t.preview_url ?? null, // often null for new apps; fallback elsewhere
     externalUrl: t.external_urls?.spotify ?? null,
+    explicit: typeof t.explicit === "boolean" ? t.explicit : null,
   }));
 }
 
@@ -163,6 +166,7 @@ interface SpotifyTrackObj {
   name?: string;
   duration_ms?: number;
   preview_url?: string | null;
+  explicit?: boolean;
   external_ids?: { isrc?: string };
   external_urls?: { spotify?: string };
   artists?: { name: string }[];
@@ -181,6 +185,7 @@ function spotifyTrackToMusic(t: SpotifyTrackObj): MusicTrack {
     durationMs: t.duration_ms ?? null,
     previewUrl: t.preview_url ?? null,
     externalUrl: t.external_urls?.spotify ?? null,
+    explicit: typeof t.explicit === "boolean" ? t.explicit : null,
   };
 }
 
@@ -420,10 +425,79 @@ export async function getAppleMusicPlaylistTracks(
 // stay safe and cheap). Lazily requires a JWT signer only when creds exist.
 let appleToken: { value: string; expiresAt: number } | null = null;
 
+/** Trim outer whitespace and strip one matching pair of surrounding quotes. */
+function trimUnquoteEnv(raw: string): string {
+  let s = raw.trim();
+  if (s.length >= 2) {
+    const q = s[0];
+    if ((q === '"' || q === "'") && s[s.length - 1] === q) {
+      s = s.slice(1, -1).trim();
+    }
+  }
+  return s;
+}
+
+function wrapPemBody(label: string, bodyNoWs: string): string {
+  const lines: string[] = [];
+  for (let i = 0; i < bodyNoWs.length; i += 64) {
+    lines.push(bodyNoWs.slice(i, i + 64));
+  }
+  return `-----BEGIN ${label}-----\n${lines.join("\n")}\n-----END ${label}-----\n`;
+}
+
+const APPLE_PEM_RE =
+  /-----BEGIN ((?:EC )?PRIVATE KEY)-----([\s\S]*?)-----END \1-----/;
+
+/**
+ * Normalize an Apple Music `.p8` private key from env-var paste variants.
+ * Netlify's single-line UI can flatten newlines to spaces, wrap in quotes, or
+ * leave literal `\n` / `\r\n` escapes — OpenSSL rejects those with
+ * `error:1E08010C:DECODER routines::unsupported`.
+ */
+export function normalizeApplePrivateKey(raw: string): string {
+  let s = trimUnquoteEnv(raw);
+  s = s
+    .replace(/\\r\\n/g, "\n")
+    .replace(/\\n/g, "\n")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n");
+
+  const pemMatch = s.match(APPLE_PEM_RE);
+  if (pemMatch) {
+    const label = pemMatch[1];
+    const body = pemMatch[2].replace(/\s+/g, "");
+    return wrapPemBody(label, body);
+  }
+
+  // No PEM header — maybe the whole .p8 was base64-encoded into the env var.
+  const stripped = s.replace(/\s+/g, "");
+  if (stripped) {
+    try {
+      const decoded = Buffer.from(stripped, "base64").toString("utf8");
+      if (decoded.includes("-----BEGIN")) {
+        return normalizeApplePrivateKey(decoded);
+      }
+    } catch {
+      /* not valid base64 UTF-8 PEM */
+    }
+    // Raw base64 PKCS#8 DER body (no headers).
+    if (/^[A-Za-z0-9+/]+=*$/.test(stripped) && stripped.length >= 80) {
+      return wrapPemBody("PRIVATE KEY", stripped);
+    }
+  }
+
+  return s.endsWith("\n") ? s : `${s}\n`;
+}
+
 function appleDeveloperToken(): string | null {
-  const teamId = process.env.APPLE_MUSIC_TEAM_ID;
-  const keyId = process.env.APPLE_MUSIC_KEY_ID;
-  const privateKey = process.env.APPLE_MUSIC_PRIVATE_KEY?.replace(/\\n/g, "\n");
+  const teamIdRaw = process.env.APPLE_MUSIC_TEAM_ID;
+  const keyIdRaw = process.env.APPLE_MUSIC_KEY_ID;
+  const privateKeyRaw = process.env.APPLE_MUSIC_PRIVATE_KEY;
+  if (!teamIdRaw || !keyIdRaw || !privateKeyRaw) return null;
+
+  const teamId = trimUnquoteEnv(teamIdRaw);
+  const keyId = trimUnquoteEnv(keyIdRaw);
+  const privateKey = normalizeApplePrivateKey(privateKeyRaw);
   if (!teamId || !keyId || !privateKey) return null;
 
   if (appleToken && appleToken.expiresAt > Date.now() + 60_000) return appleToken.value;
@@ -459,6 +533,7 @@ interface SpotifySearch {
       name: string;
       duration_ms?: number;
       preview_url?: string | null;
+      explicit?: boolean;
       external_ids?: { isrc?: string };
       external_urls?: { spotify?: string };
       artists?: { name: string }[];
