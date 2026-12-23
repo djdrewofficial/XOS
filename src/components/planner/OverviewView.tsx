@@ -23,7 +23,7 @@ import {
   mustPlayCount,
   nextIncompleteSection,
   overallProgress,
-  sectionProgressBadge,
+  chapterProgressBadge,
   totalSongCount,
   doNotPlaySongCount,
   type PlannerView,
@@ -66,8 +66,7 @@ export default function OverviewView({
   const musts = mustPlayCount(sections);
   const dnps = doNotPlaySongCount(sections);
   const pickup = nextIncompleteSection(sections);
-  const chapters = groupByChapter(sections, isOnTimeline);
-  const chapterRows = chapters.flatMap((g) => g.sections).slice(0, 8);
+  const chapters = groupByChapter(sections, isOnTimeline).slice(0, 8);
   const booth = findPhotoboothSection(sections);
 
   const inputRef = useRef<HTMLInputElement>(null);
@@ -95,7 +94,7 @@ export default function OverviewView({
           <img src={coverPhotoUrl} alt="" className="xpl-hero-bg" />
         )}
         <div className="xpl-hero-inner">
-          <div className="min-w-0 flex-1">
+          <div className="xpl-hero-copy">
             <p className="xpl-hero-hello">{hello}</p>
             <h1 className="xpl-hero-title">{headline}</h1>
             <div className="xpl-hero-progress">
@@ -200,20 +199,25 @@ export default function OverviewView({
               Open full timeline →
             </button>
           </div>
-          {chapterRows.length === 0 ? (
+          {chapters.length === 0 ? (
             <p className="text-sm text-[var(--xpl-ink-3)]">Your timeline moments will show up here.</p>
           ) : (
             <div className="xpl-chapter-grid">
-              {chapterRows.map((s) => {
-                const badge = sectionProgressBadge(s);
+              {chapters.map((g) => {
+                const badge = chapterProgressBadge(g.sections);
+                const jumpId = g.sections[0]?.id;
+                const time = g.sections.find((s) => s.time_label)?.time_label ?? null;
                 return (
-                  <button key={s.id} type="button" className="xpl-chapter-row" onClick={() => onNavigate("timeline", s.id)}>
-                    <div className="min-w-0">
-                      <div className="xpl-chapter-name">
-                        {s.icon ? `${s.icon} ` : ""}
-                        {s.title}
-                      </div>
-                      {s.time_label && <div className="xpl-chapter-time">{s.time_label}</div>}
+                  <button
+                    key={g.key}
+                    type="button"
+                    className="xpl-chapter-row"
+                    onClick={() => jumpId && onNavigate("timeline", jumpId)}
+                  >
+                    <span className="xpl-chapter-num">{String(g.index).padStart(2, "0")}</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="xpl-chapter-name">{g.title}</div>
+                      {time && <div className="xpl-chapter-time">{time}</div>}
                     </div>
                     {badge.kind === "done" && <span className="xpl-pill-done">✓ Done</span>}
                     {badge.kind === "left" && <span className="xpl-pill-red">{badge.label}</span>}

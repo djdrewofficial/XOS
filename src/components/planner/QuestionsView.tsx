@@ -78,6 +78,20 @@ export default function QuestionsView({
     selectedChapter?.sections[0] ??
     null;
 
+  const guidedFocus = guidedItems[resolvedGuidedIndex] ?? null;
+  const headerMoment =
+    mode === "guided" && guidedFocus
+      ? guidedFocus.section
+      : selectedSection;
+  const headerEyebrow = headerMoment
+    ? [
+        headerMoment.title,
+        headerMoment.time_label,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : selectedChapter?.title || "Planning";
+
   const filteredChapters = chapters
     .map((c) => {
       const stats = c.sections.reduce(
@@ -99,13 +113,7 @@ export default function QuestionsView({
     <div>
       <div className="xpl-topbar">
         <div>
-          <p className="xpl-eyebrow">
-            {selectedSection?.time_label
-              ? `Moment · ${selectedSection.time_label}`
-              : selectedChapter
-                ? selectedChapter.title
-                : "Planning"}
-          </p>
+          <p className="xpl-eyebrow">{headerEyebrow}</p>
           <h1 className="xpl-page-title">Planning Questions</h1>
         </div>
         <div className="xpl-mode-toggle">

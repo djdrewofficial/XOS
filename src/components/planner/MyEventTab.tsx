@@ -262,9 +262,12 @@ export default function MyEventTab({
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm font-bold text-[var(--xpl-ink)]">{p.name}</p>
                     <p className="text-xs text-[var(--xpl-ink-3)]">
-                      {p.kind === "host" ? "Host" : "Guest"}
-                      {p.role ? ` · ${p.role}` : ""}
-                      {p.hasAccount ? " · Full access" : ""}
+                      {[
+                        p.role?.trim() || (p.kind === "host" ? "Host" : "Guest"),
+                        p.hasAccount ? "Full access" : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
                     </p>
                   </div>
                 </li>

@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  chapterProgressBadge,
   daysUntil,
   isMusicPlaylistSection,
   isOnTimeline,
@@ -84,5 +85,24 @@ describe("plannerModel", () => {
       isMusicPlaylistSection(base({ id: "2", title: "First Dance", songs_enabled: true, song_limit: 1 })),
       false,
     );
+  });
+
+  it("chapterProgressBadge aggregates question progress", () => {
+    const done = chapterProgressBadge([
+      base({
+        id: "1",
+        title: "A",
+        questions: [{ id: "q1", prompt: "Q", answer: "yes" } as never],
+      }),
+    ]);
+    assert.equal(done.kind, "done");
+    const left = chapterProgressBadge([
+      base({
+        id: "2",
+        title: "B",
+        questions: [{ id: "q2", prompt: "Q", answer: "" } as never],
+      }),
+    ]);
+    assert.equal(left.kind, "left");
   });
 });

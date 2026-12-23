@@ -174,6 +174,33 @@ export function sectionProgressBadge(s: PlanningSection): { kind: "done" | "left
   return { kind: "none", label: "" };
 }
 
+/** Aggregate progress for an Overview chapter row. */
+export function chapterProgressBadge(
+  sections: PlanningSection[],
+): { kind: "done" | "left" | "progress" | "none"; label: string } {
+  let total = 0;
+  let answered = 0;
+  for (const s of sections) {
+    const qs = sectionQuestionStats(s);
+    total += qs.total;
+    answered += qs.answered;
+  }
+  if (total > 0) {
+    const left = total - answered;
+    if (left === 0) return { kind: "done", label: "Done" };
+    if (answered === 0) return { kind: "left", label: `${left} left` };
+    return { kind: "progress", label: `${answered}/${total}` };
+  }
+  const songMoments = sections.filter((s) => s.songs_enabled && s.song_limit != null && s.song_limit > 0 && s.song_limit < 10);
+  if (songMoments.length > 0) {
+    const filled = songMoments.filter((s) => s.songs.length >= (s.song_limit ?? 0)).length;
+    if (filled === songMoments.length) return { kind: "done", label: "Done" };
+    return { kind: "progress", label: `${filled}/${songMoments.length}` };
+  }
+  if (sections.every(sectionComplete)) return { kind: "done", label: "Done" };
+  return { kind: "none", label: "" };
+}
+
 export type FlatQuestion = {
   question: PlanningQuestion;
   section: PlanningSection;

@@ -52,12 +52,19 @@ export default function MusicSearch({
   eventId,
   sectionId,
   onAdd,
+  variant = "button",
+  triggerClassName,
+  triggerLabel = "Add songs",
 }: {
   eventId: string;
   sectionId: string;
   onAdd: AddSong;
+  /** "inline" keeps the search field open (Music workspace). */
+  variant?: "button" | "inline";
+  triggerClassName?: string;
+  triggerLabel?: string;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(variant === "inline");
   const [q, setQ] = useState("");
   const [providers, setProviders] = useState<Provider[]>(["spotify", "apple"]);
   const [results, setResults] = useState<Track[]>([]);
@@ -66,20 +73,17 @@ export default function MusicSearch({
   const [pending, start] = useTransition();
   const reqId = useRef(0);
 
+  const searchTerm = open && q.trim().length >= 2 ? q.trim() : "";
+  const shownResults = searchTerm ? results : [];
+
   useEffect(() => {
-    if (!open) return;
-    const term = q.trim();
-    if (term.length < 2) {
-      setResults([]);
-      setStatus({});
-      return;
-    }
+    if (!searchTerm) return;
     const id = ++reqId.current;
-    setLoading(true);
     const t = setTimeout(async () => {
+      setLoading(true);
       try {
         const res = await fetch(
-          `/api/music/search?q=${encodeURIComponent(term)}&providers=${providers.join(",")}`,
+          `/api/music/search?q=${encodeURIComponent(searchTerm)}&providers=${providers.join(",")}`,
         );
         const json = await res.json();
         if (id !== reqId.current) return; // a newer query superseded this one
@@ -92,7 +96,7 @@ export default function MusicSearch({
       }
     }, 300);
     return () => clearTimeout(t);
-  }, [q, providers, open]);
+  }, [searchTerm, providers]);
 
   function toggleProvider(p: Provider) {
     setProviders((prev) => (prev.includes(p) ? prev.filter((x) => x !== p) : [...prev, p]));
@@ -127,8 +131,8 @@ export default function MusicSearch({
 
   if (!open) {
     return (
-      <button onClick={() => setOpen(true)} className="btn-primary">
-        <FontAwesomeIcon icon={faPlus} className="mr-2" /> Add songs
+      <button type="button" onClick={() => setOpen(true)} className={triggerClassName || "btn-primary"}>
+        <FontAwesomeIcon icon={faPlus} className="mr-2" /> {triggerLabel}
       </button>
     );
   }
@@ -137,7 +141,13 @@ export default function MusicSearch({
   const unconfigured = (Object.keys(status) as Provider[]).filter((p) => status[p] === "unconfigured");
 
   return (
-    <div className="w-full rounded-xl border border-zinc-200 bg-white p-4 dark:border-white/[0.08] dark:bg-white/[0.02]">
+    <div
+      className={
+        variant === "inline"
+          ? "xpl-music-search w-full"
+          : "w-full rounded-xl border border-zinc-200 bg-white p-4 dark:border-white/[0.08] dark:bg-white/[0.02]"
+      }
+    >
       <div className="mb-3 flex items-center gap-2">
         <div className="relative flex-1">
           <FontAwesomeIcon
@@ -145,19 +155,21 @@ export default function MusicSearch({
             className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400"
           />
           <input
-            autoFocus
+            autoFocus={variant !== "inline"}
             className="input w-full pl-9"
-            placeholder="Search songs — or paste a YouTube link…"
+            placeholder="Search songs by title, artist, or paste a Spotify / Apple Music link…"
             value={q}
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && results.length === 0) addManual();
+              if (e.key === "Enter" && shownResults.length === 0) addManual();
             }}
           />
         </div>
-        <button onClick={() => setOpen(false)} className="text-zinc-400 hover:text-zinc-600" title="Close">
-          <FontAwesomeIcon icon={faXmark} />
-        </button>
+        {variant !== "inline" && (
+          <button type="button" onClick={() => setOpen(false)} className="text-zinc-400 hover:text-zinc-600" title="Close">
+            <FontAwesomeIcon icon={faXmark} />
+          </button>
+        )}
       </div>
 
       {/* Provider toggles */}
@@ -192,7 +204,7 @@ export default function MusicSearch({
       {loading && <p className="py-2 text-sm text-zinc-400">Searching…</p>}
 
       <ul className="max-h-80 space-y-1 overflow-y-auto">
-        {results.map((t) => (
+        {shownResults.map((t) => (
           <li
             key={`${t.provider}-${t.providerId}`}
             className="flex items-center gap-3 rounded-lg p-2 hover:bg-zinc-50 dark:hover:bg-white/5"
@@ -232,7 +244,7 @@ export default function MusicSearch({
         ))}
       </ul>
 
-      {!loading && q.trim().length >= 2 && results.length === 0 && (
+      {!loading && searchTerm && shownResults.length === 0 && (
         <div className="py-3 text-center text-sm text-zinc-500">
           {anyConfigured ? "No results." : "No music services connected yet."}
           <button onClick={addManual} className="ml-2 font-semibold text-brand underline dark:text-brand-lighter">

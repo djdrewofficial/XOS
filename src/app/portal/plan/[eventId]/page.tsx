@@ -73,9 +73,17 @@ export default async function PlannerPage({
   }
   if (!event) notFound();
 
-  // Venue city/name for the sidebar meta line (existing data only).
+  // Venue label for the sidebar. Guests only read venue_name from the guest
+  // card (already allowed). Hosts/staff use the normal venue join.
   let venueLabel: string | null = null;
-  {
+  if (role === "guest") {
+    const { data: guestVenue } = await supabase
+      .from("event_guest_card")
+      .select("venue_name")
+      .eq("id", eventId)
+      .maybeSingle();
+    venueLabel = (guestVenue?.venue_name as string | null | undefined)?.trim() || null;
+  } else {
     const { data: venueRow } = await createAdminClient()
       .from("events")
       .select("venue:venues(name, city)")
@@ -85,7 +93,8 @@ export default async function PlannerPage({
     venueLabel = venue?.city?.trim() || venue?.name?.trim() || null;
   }
 
-  // Lead DJ / DJ for the concierge card (client-facing stage name).
+  // Lead DJ / DJ for the concierge card (client-facing stage name). Guests do
+  // not get staff roster lookups.
   let leadDjName: string | null = null;
   if (role !== "guest") {
     const { data: staffRows } = await createAdminClient()

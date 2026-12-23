@@ -256,7 +256,26 @@ export default function Planner({
         : null,
   };
 
-  function renderSectionDetail(section: PlanningSection) {
+  function renderSectionDetail(section: PlanningSection, withTimelineNav = false) {
+    const moments = timelineSections.filter((s) => s.section_type !== "headline");
+    const idx = moments.findIndex((s) => s.id === section.id);
+    let chapterLabel: string | null = null;
+    let momentIndex: number | null = null;
+    let momentN = 0;
+    for (const s of timelineSections) {
+      if (s.section_type === "headline") {
+        chapterLabel = s.title;
+        continue;
+      }
+      momentN += 1;
+      if (s.id === section.id) {
+        momentIndex = momentN;
+        break;
+      }
+    }
+    const prev = idx > 0 ? moments[idx - 1] : null;
+    const next = idx >= 0 && idx < moments.length - 1 ? moments[idx + 1] : null;
+
     return (
       <SectionDetail
         eventId={eventId}
@@ -265,6 +284,13 @@ export default function Planner({
         vendors={vendors}
         staffCanEdit={staffCanEdit}
         doNotPlayNotes={planning.doNotPlayNotes}
+        chapterLabel={withTimelineNav ? chapterLabel : null}
+        momentIndex={withTimelineNav ? momentIndex : null}
+        onSettings={isStaff ? () => setSettingsId(section.id) : null}
+        onPrev={withTimelineNav && prev ? () => selectSection(prev.id) : null}
+        onNext={withTimelineNav && next ? () => selectSection(next.id) : null}
+        prevLabel={withTimelineNav && prev ? prev.title : null}
+        nextLabel={withTimelineNav && next ? next.title : null}
       />
     );
   }
@@ -484,7 +510,7 @@ export default function Planner({
                 <HostDeletedSections eventId={eventId} sections={planning.hostDeletedSections} />
               )}
             </aside>
-            <main>{selected && renderSectionDetail(selected)}</main>
+            <main>{selected && renderSectionDetail(selected, true)}</main>
           </div>
         )}
       </div>
@@ -1033,7 +1059,35 @@ function SectionTimeEditor({ eventId, sectionId, value, canEdit }: { eventId: st
 
 // ───────────────────────────── Section detail ─────────────────────────────
 
-function SectionDetail({ eventId, section, role, vendors, staffCanEdit = true, doNotPlayNotes = null }: { eventId: string; section: PlanningSection; role: PlannerRole; vendors: EventVendor[]; staffCanEdit?: boolean; doNotPlayNotes?: string | null }) {
+function SectionDetail({
+  eventId,
+  section,
+  role,
+  vendors,
+  staffCanEdit = true,
+  doNotPlayNotes = null,
+  chapterLabel = null,
+  momentIndex = null,
+  onPrev = null,
+  onNext = null,
+  prevLabel = null,
+  nextLabel = null,
+  onSettings = null,
+}: {
+  eventId: string;
+  section: PlanningSection;
+  role: PlannerRole;
+  vendors: EventVendor[];
+  staffCanEdit?: boolean;
+  doNotPlayNotes?: string | null;
+  chapterLabel?: string | null;
+  momentIndex?: number | null;
+  onPrev?: (() => void) | null;
+  onNext?: (() => void) | null;
+  prevLabel?: string | null;
+  nextLabel?: string | null;
+  onSettings?: (() => void) | null;
+}) {
   const isStaff = role === "staff";
   const isGuest = role === "guest";
   // Live answer map drives conditional question visibility (re-inits per section
@@ -1048,7 +1102,7 @@ function SectionDetail({ eventId, section, role, vendors, staffCanEdit = true, d
     section.songs_enabled &&
     (isStaff || (!section.locked && role === "host" && section.client_editable));
   const canAddSongs = canEditSongs || (isGuest && section.songs_enabled && !section.locked);
-  // Photo Booth is a special module — its own layout replaces songs + questions.
+  // Photo Booth is a special module - its own layout replaces songs + questions.
   const showSongs = !isPhotoBooth && section.songs_enabled && section.section_type !== "headline";
   const showQuestions = !isPhotoBooth && section.questions_enabled && section.questions.length >= 0;
   const atLimit = section.song_limit != null && section.songs.length >= section.song_limit;
@@ -1058,6 +1112,8 @@ function SectionDetail({ eventId, section, role, vendors, staffCanEdit = true, d
   // they don't bury the questions. songsOpen = show the full (scroll-capped) list.
   const [songsOpen, setSongsOpen] = useState(false);
   const SONG_PREVIEW = 4;
+  const visibleQs = section.questions.filter((q) => qVisible(q, answers));
+  const answeredQs = visibleQs.filter((q) => (answers[q.id] ?? q.answer ?? "").trim()).length;
 
   if (section.section_type === "headline") {
     return (
@@ -1071,22 +1127,38 @@ function SectionDetail({ eventId, section, role, vendors, staffCanEdit = true, d
   }
 
   return (
-    <div className="overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-sm dark:border-white/[0.08] dark:bg-white/[0.02]">
+    <div className="xpl-inspector">
       {section.section_cover_url && (
         // eslint-disable-next-line @next/next/no-img-element
         <img src={section.section_cover_url} alt="" className="h-32 w-full object-cover md:h-40" />
       )}
-      <div className="p-6 md:p-7">
-        {section.time_enabled && (
-          <SectionTimeEditor
-            eventId={eventId}
-            sectionId={section.id}
-            value={section.time_label}
-            canEdit={!isGuest && allows(section.permissions, "change_time", role)}
-          />
-        )}
+      <div className="xpl-inspector-body">
+        <div className="xpl-inspector-top">
+          <div className="min-w-0">
+            {(momentIndex != null || chapterLabel) && (
+              <p className="xpl-inspector-kicker">
+                {momentIndex != null ? `Moment ${String(momentIndex).padStart(2, "0")}` : "Moment"}
+                {chapterLabel ? ` · ${chapterLabel}` : ""}
+              </p>
+            )}
+            {section.time_enabled && (
+              <SectionTimeEditor
+                eventId={eventId}
+                sectionId={section.id}
+                value={section.time_label}
+                canEdit={!isGuest && allows(section.permissions, "change_time", role)}
+              />
+            )}
+          </div>
+          {onSettings && isStaff && (
+            <button type="button" className="xpl-btn-soft" onClick={onSettings}>
+              <FontAwesomeIcon icon={faGear} /> Settings
+            </button>
+          )}
+        </div>
+
         <div className="mb-1 flex flex-wrap items-center gap-2">
-          <h2 className="text-2xl font-bold text-zinc-900 dark:text-zinc-50">
+          <h2 className="xpl-inspector-title">
             {section.icon && <span className="mr-2">{section.icon}</span>}
             {section.title}
           </h2>
@@ -1096,7 +1168,7 @@ function SectionDetail({ eventId, section, role, vendors, staffCanEdit = true, d
             </span>
           )}
         </div>
-        {section.intro && <p className="mb-5 text-sm text-zinc-500 dark:text-zinc-400">{section.intro}</p>}
+        {section.intro && <p className="xpl-inspector-intro">{section.intro}</p>}
 
         <SectionMomentNotes
           eventId={eventId}
@@ -1109,7 +1181,7 @@ function SectionDetail({ eventId, section, role, vendors, staffCanEdit = true, d
         />
 
         {isStaff && (
-          <label className="mb-5 flex w-fit cursor-pointer items-center gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-xs font-medium text-zinc-600 dark:border-white/10 dark:text-zinc-300">
+          <label className="mb-5 flex w-fit cursor-pointer items-center gap-2 rounded-lg border border-[var(--xpl-line)] px-3 py-2 text-xs font-medium text-[var(--xpl-ink-2)]">
             <GuestToggle eventId={eventId} sectionId={section.id} enabled={section.guest_enabled} />
             <FontAwesomeIcon icon={faUserGroup} className="text-amber-500" /> Let guests see and fill out this moment
           </label>
@@ -1121,26 +1193,24 @@ function SectionDetail({ eventId, section, role, vendors, staffCanEdit = true, d
 
         {isPhotoBooth && <PhotoBoothModule eventId={eventId} canEdit={isStaff || role === "host"} isStaff={isStaff} />}
 
-        {/* Questions first — they never get buried under a long playlist. */}
         {showQuestions && section.questions.length > 0 && (
-          <section className="mb-6">
-            {showSongs && (
-              <h3 className="mb-3 text-xs font-bold uppercase tracking-wider text-brand dark:text-brand-lighter">
-                Questions <span className="text-zinc-400">{section.answered_count}/{section.questions.length}</span>
-              </h3>
-            )}
+          <section className="xpl-inspector-section">
+            <div className="xpl-inspector-section-head">
+              <h3>Questions</h3>
+              <span>
+                {answeredQs}/{visibleQs.length}
+              </span>
+            </div>
             <div className="space-y-5">
-              {section.questions
-                .filter((q) => qVisible(q, answers))
-                .map((q) => (
-                  <QuestionField
-                    key={q.id}
-                    eventId={eventId}
-                    question={q}
-                    value={answers[q.id] ?? ""}
-                    onChange={(v) => setAnswers((a) => ({ ...a, [q.id]: v }))}
-                  />
-                ))}
+              {visibleQs.map((q) => (
+                <QuestionField
+                  key={q.id}
+                  eventId={eventId}
+                  question={q}
+                  value={answers[q.id] ?? ""}
+                  onChange={(v) => setAnswers((a) => ({ ...a, [q.id]: v }))}
+                />
+              ))}
             </div>
           </section>
         )}
@@ -1155,23 +1225,28 @@ function SectionDetail({ eventId, section, role, vendors, staffCanEdit = true, d
           />
         )}
 
-        {/* Songs — preview a few; prominent expander reveals the rest (scroll-capped). */}
         {!isGuest && isDoNotPlaySectionTitle(section.title) && (
           <div className="mb-4">
             <DoNotPlayText eventId={eventId} text={doNotPlayNotes} canEdit={isStaff ? staffCanEdit : true} />
           </div>
         )}
         {showSongs && (
-          <section>
-            <h3 className="mb-3 text-xs font-bold uppercase tracking-wider text-brand dark:text-brand-lighter">
-              Songs <span className="text-zinc-400">{section.songs.length}{section.song_limit != null ? `/${section.song_limit}` : ""}</span>
-              {section.must_play_limit != null && (
-                <span className="ml-2 text-zinc-400">· {section.must_play_count}/{section.must_play_limit} must-play</span>
-              )}
-            </h3>
+          <section className="xpl-inspector-section">
+            <div className="xpl-inspector-section-head">
+              <h3>Songs</h3>
+              <span>
+                {section.songs.length}
+                {section.song_limit != null ? `/${section.song_limit}` : ""}
+                {section.must_play_limit != null
+                  ? ` · ${section.must_play_count}/${section.must_play_limit} must-play`
+                  : ""}
+              </span>
+            </div>
 
             {section.songs.length === 0 && (
-              <p className="mb-3 rounded-xl border border-dashed border-zinc-300 p-5 text-center text-sm text-zinc-400 dark:border-white/10">No songs yet.</p>
+              <p className="mb-3 rounded-xl border border-dashed border-[var(--xpl-line)] p-5 text-center text-sm text-[var(--xpl-ink-3)]">
+                No songs yet.
+              </p>
             )}
 
             <ul className={`space-y-2 ${songsOpen ? "max-h-[28rem] overflow-y-auto pr-1 [scrollbar-width:thin]" : ""}`}>
@@ -1194,27 +1269,51 @@ function SectionDetail({ eventId, section, role, vendors, staffCanEdit = true, d
 
             {section.songs.length > SONG_PREVIEW && (
               <button
+                type="button"
                 onClick={() => setSongsOpen((o) => !o)}
-                className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border-2 border-brand/40 bg-brand/[0.04] py-2.5 text-sm font-bold text-brand transition hover:bg-brand/10 dark:border-brand-light/40 dark:text-brand-lighter"
+                className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--xpl-purple)]/30 bg-[var(--xpl-surface-2)] py-2.5 text-sm font-bold text-[var(--xpl-purple)]"
               >
                 {songsOpen ? (
-                  <>Show fewer <FontAwesomeIcon icon={faChevronUp} /></>
+                  <>
+                    Show fewer <FontAwesomeIcon icon={faChevronUp} />
+                  </>
                 ) : (
-                  <>Show all {section.songs.length} songs <FontAwesomeIcon icon={faChevronDown} /></>
+                  <>
+                    Show all {section.songs.length} songs <FontAwesomeIcon icon={faChevronDown} />
+                  </>
                 )}
               </button>
             )}
 
             {canAddSongs && !atLimit && (
               <div className="mt-4 flex flex-wrap items-start gap-2">
-                <MusicSearch eventId={eventId} sectionId={section.id} onAdd={addSong} />
+                <MusicSearch eventId={eventId} sectionId={section.id} onAdd={addSong} triggerClassName="xpl-btn-red" />
                 {canEditSongs && <SpotifyImport eventId={eventId} sectionId={section.id} />}
               </div>
             )}
             {atLimit && (
-              <p className="mt-3 text-xs text-zinc-400">Limited to {section.song_limit} song{section.song_limit === 1 ? "" : "s"}.</p>
+              <p className="mt-3 text-xs text-[var(--xpl-ink-3)]">
+                Limited to {section.song_limit} song{section.song_limit === 1 ? "" : "s"}.
+              </p>
             )}
           </section>
+        )}
+
+        {(onPrev || onNext) && (
+          <div className="xpl-inspector-nav">
+            {onPrev ? (
+              <button type="button" className="xpl-link-red" onClick={onPrev}>
+                ← Previous{prevLabel ? `: ${prevLabel}` : ""}
+              </button>
+            ) : (
+              <span />
+            )}
+            {onNext && (
+              <button type="button" className="xpl-btn-red" onClick={onNext}>
+                Next{nextLabel ? `: ${nextLabel}` : ""} →
+              </button>
+            )}
+          </div>
         )}
       </div>
     </div>

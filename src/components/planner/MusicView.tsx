@@ -97,13 +97,19 @@ export default function MusicView({
             </p>
           )}
         </div>
-        <div className="xpl-vinyl xpl-music-hero-vinyl" aria-hidden />
+        <div className="xpl-music-hero-vinyl-wrap" aria-hidden>
+          <div className="xpl-vinyl xpl-music-hero-vinyl" />
+        </div>
         <div className="xpl-music-hero-actions">
           {selected && canAdd && !atLimit && (
             <>
-              <div className="hidden md:block">
-                <MusicSearch eventId={eventId} sectionId={selected.id} onAdd={addSong} />
-              </div>
+              <MusicSearch
+                eventId={eventId}
+                sectionId={selected.id}
+                onAdd={addSong}
+                triggerClassName="xpl-btn-red"
+                triggerLabel="Add music"
+              />
               {canEdit && <SpotifyImport eventId={eventId} sectionId={selected.id} />}
             </>
           )}
@@ -138,9 +144,9 @@ export default function MusicView({
                 </button>
               );
             })}
-            {doNotPlayNotes && (
-              <div className="mt-3 rounded-2xl border border-dashed border-[var(--xpl-line)] p-3 text-xs text-[var(--xpl-ink-2)]">
-                <p className="mb-1 font-bold uppercase tracking-wide text-[var(--xpl-ink-3)]">Do Not Play notes</p>
+            {(doNotPlayNotes || isStaff || role === "host") && (
+              <div className="xpl-dnp-card">
+                <p className="xpl-dnp-card-title">Do Not Play notes</p>
                 <DoNotPlayText
                   eventId={eventId}
                   text={doNotPlayNotes}
@@ -162,6 +168,7 @@ export default function MusicView({
                       {selected.must_play_limit != null
                         ? ` · ${selected.must_play_count}/${selected.must_play_limit} must-play`
                         : ""}
+                      {selected.guest_enabled && !isGuest ? " · Guests can suggest songs" : ""}
                     </p>
                   </div>
                 </div>
@@ -187,9 +194,8 @@ export default function MusicView({
                 )}
 
                 {canAdd && !atLimit && (
-                  <div className="mb-4 flex flex-wrap items-start gap-2 md:hidden">
-                    <MusicSearch eventId={eventId} sectionId={selected.id} onAdd={addSong} />
-                    {canEdit && <SpotifyImport eventId={eventId} sectionId={selected.id} />}
+                  <div className="mb-4">
+                    <MusicSearch eventId={eventId} sectionId={selected.id} onAdd={addSong} variant="inline" />
                   </div>
                 )}
 
@@ -198,7 +204,7 @@ export default function MusicView({
                     No songs yet. Search above to add your first track.
                   </p>
                 ) : (
-                  <ul>
+                  <ul className="xpl-track-list">
                     {selected.songs.map((song, i) => (
                       <TrackRow
                         key={song.id}
@@ -315,8 +321,8 @@ function TrackRow({
   return (
     <li className="xpl-track">
       {canEdit && (
-        <div className="flex flex-col text-[var(--xpl-ink-3)]">
-          <button type="button" onClick={() => move(-1)} disabled={index === 0 || pending} className="disabled:opacity-30">
+        <div className="xpl-track-move">
+          <button type="button" onClick={() => move(-1)} disabled={index === 0 || pending} className="disabled:opacity-30" aria-label="Move up">
             ▲
           </button>
           <button
@@ -324,25 +330,26 @@ function TrackRow({
             onClick={() => move(1)}
             disabled={index === orderedIds.length - 1 || pending}
             className="disabled:opacity-30"
+            aria-label="Move down"
           >
             ▼
           </button>
         </div>
       )}
-      <div className="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[var(--xpl-surface-2)] text-xs font-bold text-[var(--xpl-purple)]">
+      <div className="xpl-track-art">
         {song.artwork_url ? (
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={song.artwork_url} alt="" className="h-full w-full object-cover" />
+          <img src={song.artwork_url} alt="" />
         ) : (
-          initials
+          <span>{initials}</span>
         )}
-        <div className="absolute inset-0 flex items-center justify-center bg-black/25 opacity-0 transition hover:opacity-100">
+        <div className="xpl-track-play">
           <PreviewButton id={`music-${song.id}`} title={song.title} artist={song.artist} previewUrl={song.preview_url} size="sm" />
         </div>
       </div>
-      <div className="min-w-0 flex-1">
-        <p className="truncate font-semibold text-[var(--xpl-ink)]">{song.title}</p>
-        <p className="truncate text-xs text-[var(--xpl-ink-3)]">
+      <div className="xpl-track-meta">
+        <p className="xpl-track-title">{song.title}</p>
+        <p className="xpl-track-sub">
           {[song.artist, song.provider === "spotify" ? "Spotify" : song.provider === "apple" ? "Apple Music" : null]
             .filter(Boolean)
             .join(" · ")}
@@ -362,47 +369,50 @@ function TrackRow({
         )}
         {!canEdit && song.note && <p className="mt-1 text-xs italic text-[var(--xpl-ink-3)]">&ldquo;{song.note}&rdquo;</p>}
       </div>
-      {canMustPlay && (
-        <button
-          type="button"
-          className={song.must_play ? "xpl-pill-gold" : "xpl-btn-soft"}
-          disabled={pending || (mustPlayFull && !song.must_play)}
-          onClick={() => {
-            setErr(null);
-            start(async () => {
-              const res = await toggleMustPlay(eventId, song.id, !song.must_play);
-              if (res && !res.ok) setErr(res.error ?? "Could not update");
-            });
-          }}
-        >
-          <FontAwesomeIcon icon={song.must_play ? faStarSolid : faStarOutline} /> {song.must_play ? "Must Play" : "Must"}
-        </button>
-      )}
-      <button
-        type="button"
-        className="xpl-btn-soft"
-        disabled={pending}
-        onClick={() => start(() => toggleLike(eventId, song.id, !song.liked_by_me))}
-      >
-        <FontAwesomeIcon icon={song.liked_by_me ? faHeartSolid : faHeartOutline} className={song.liked_by_me ? "text-[var(--xpl-red)]" : ""} />
-        {song.like_count > 0 ? ` ${song.like_count}` : ""}
-      </button>
-      {canEdit && (
-        <>
-          <button type="button" className="text-[var(--xpl-ink-3)]" onClick={() => setNoteOpen((o) => !o)} title="Note">
-            <FontAwesomeIcon icon={faNoteSticky} />
-          </button>
+      <div className="xpl-track-actions">
+        {canMustPlay && (
           <button
             type="button"
-            className="text-[var(--xpl-ink-3)] hover:text-[var(--xpl-red)]"
-            disabled={pending}
-            onClick={() => start(() => removeSong(eventId, song.id))}
-            title="Remove"
+            className={song.must_play ? "xpl-track-must is-on" : "xpl-track-must"}
+            disabled={pending || (mustPlayFull && !song.must_play)}
+            onClick={() => {
+              setErr(null);
+              start(async () => {
+                const res = await toggleMustPlay(eventId, song.id, !song.must_play);
+                if (res && !res.ok) setErr(res.error ?? "Could not update");
+              });
+            }}
           >
-            <FontAwesomeIcon icon={faTrash} />
+            <FontAwesomeIcon icon={song.must_play ? faStarSolid : faStarOutline} />
+            {song.must_play ? "Must Play" : "Must"}
           </button>
-        </>
-      )}
+        )}
+        <button
+          type="button"
+          className={song.liked_by_me ? "xpl-track-love is-on" : "xpl-track-love"}
+          disabled={pending}
+          onClick={() => start(() => toggleLike(eventId, song.id, !song.liked_by_me))}
+        >
+          <FontAwesomeIcon icon={song.liked_by_me ? faHeartSolid : faHeartOutline} />
+          {song.like_count > 0 ? song.like_count : "Love"}
+        </button>
+        {canEdit && (
+          <>
+            <button type="button" className="xpl-track-icon" onClick={() => setNoteOpen((o) => !o)} title="Note">
+              <FontAwesomeIcon icon={faNoteSticky} />
+            </button>
+            <button
+              type="button"
+              className="xpl-track-icon is-danger"
+              disabled={pending}
+              onClick={() => start(() => removeSong(eventId, song.id))}
+              title="Remove"
+            >
+              <FontAwesomeIcon icon={faTrash} />
+            </button>
+          </>
+        )}
+      </div>
     </li>
   );
 }

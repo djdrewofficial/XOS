@@ -1,16 +1,19 @@
+import { notFound } from "next/navigation";
 import Planner from "@/components/planner/Planner";
 import { DEMO_PLANNER_PROPS } from "@/components/planner/demoFixture";
 import { isPlannerView, type PlannerView } from "@/components/planner/plannerModel";
 
 export const dynamic = "force-dynamic";
 
-/* Visual QA fixture for the planner redesign. Fictional demo couple only.
-   Public so screenshots can run without a login session. */
+/* Development-only visual QA fixture. Fictional demo couple. Not available in
+   production builds. */
 export default async function PlannerDemoUiPage({
   searchParams,
 }: {
   searchParams: Promise<{ tab?: string }>;
 }) {
+  if (process.env.NODE_ENV === "production") notFound();
+
   const sp = await searchParams;
   const tab = sp.tab;
   const initialView: PlannerView | null = isPlannerView(tab) ? tab : "overview";

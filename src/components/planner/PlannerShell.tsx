@@ -20,6 +20,7 @@ import type { PlannerView } from "@/components/planner/plannerModel";
 import { daysUntil, formatEventShort, overallProgress, pct } from "@/components/planner/plannerModel";
 import type { EventPlanning } from "@/lib/planning";
 import SignOutButton from "@/components/SignOutButton";
+import ThemeToggleIcon from "@/components/planner/ThemeToggleIcon";
 
 type Badge = { text: string; red?: boolean } | null;
 
@@ -46,6 +47,18 @@ type NavProps = {
   mobile?: boolean;
   onClose?: () => void;
 };
+
+function RoleBadge({ role }: { role: "staff" | "host" | "guest" }) {
+  const map = {
+    staff: { label: "Staff preview", cls: "bg-[var(--xpl-surface-2)] text-[var(--xpl-purple)]" },
+    host: { label: "Host", cls: "bg-[var(--xpl-surface-2)] text-[var(--xpl-purple)]" },
+    guest: { label: "Guest", cls: "bg-amber-100 text-amber-800" },
+  } as const;
+  const m = map[role];
+  return (
+    <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-bold ${m.cls}`}>{m.label}</span>
+  );
+}
 
 function SidebarNav({
   eventName,
@@ -200,7 +213,7 @@ function SidebarNav({
               <span className="xpl-util-icon">
                 <FontAwesomeIcon icon={faArrowLeft} />
               </span>
-              Event
+              Back to event
             </Link>
           ) : (
             <span className="xpl-util-link">
@@ -283,7 +296,26 @@ export default function PlannerShell({
         <aside className="xpl-sidebar xpl-sidebar-desktop">
           <SidebarNav {...navProps} />
         </aside>
-        <div className="xpl-main">{children}</div>
+        <div className="xpl-main">
+          <div className="xpl-chrome-bar">
+            {role === "staff" ? (
+              <Link href={`/events/${eventId}`} className="xpl-chrome-back">
+                <FontAwesomeIcon icon={faArrowLeft} />
+                Back to event
+              </Link>
+            ) : (
+              <span />
+            )}
+            <div className="xpl-chrome-actions">
+              <RoleBadge role={role} />
+              <ThemeToggleIcon />
+              {role !== "staff" && (
+                <SignOutButton className="xpl-btn-soft !py-1.5 !text-[11px]" />
+              )}
+            </div>
+          </div>
+          {children}
+        </div>
       </div>
     </div>
   );
