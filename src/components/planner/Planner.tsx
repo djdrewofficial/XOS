@@ -2,15 +2,12 @@
 
 import { Fragment, useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import confetti from "canvas-confetti";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import {
   faHeart as faHeartSolid,
   faTrash,
   faCheckCircle,
   faNoteSticky,
-  faListCheck,
-  faUsers,
   faUserGroup,
   faLock,
   faGear,
@@ -18,17 +15,11 @@ import {
   faArrowsUpDown,
   faRotateLeft,
   faClockRotateLeft,
-  faArrowRight,
-  faArrowLeft,
-  faWandMagicSparkles,
-  faTableCells,
-  faRoute,
   faChevronDown,
   faChevronUp,
   faClock,
-  faWallet,
 } from "@fortawesome/free-solid-svg-icons";
-import { faHeart as faHeartOutline, faCircle, faStar as faStarOutline } from "@fortawesome/free-regular-svg-icons";
+import { faHeart as faHeartOutline, faStar as faStarOutline } from "@fortawesome/free-regular-svg-icons";
 import { faSpotify } from "@fortawesome/free-brands-svg-icons";
 import {
   DndContext,
@@ -61,7 +52,6 @@ import type {
   EventVendor,
 } from "@/lib/planning";
 import MusicSearch from "@/components/planner/MusicSearch";
-import CoverPhoto from "@/components/planner/CoverPhoto";
 import PeoplePanel from "@/components/planner/PeoplePanel";
 import SectionSettings from "@/components/planner/SectionSettings";
 import MyEventTab from "@/components/planner/MyEventTab";
@@ -70,6 +60,19 @@ import VendorTeamModule from "@/components/planner/VendorTeamModule";
 import PhotoBoothModule from "@/components/planner/PhotoBoothModule";
 import SpotifyImport from "@/components/planner/SpotifyImport";
 import { PreviewButton } from "@/components/planner/previewPlayer";
+import PlannerShell from "@/components/planner/PlannerShell";
+import OverviewView from "@/components/planner/OverviewView";
+import MusicView from "@/components/planner/MusicView";
+import QuestionsView from "@/components/planner/QuestionsView";
+import {
+  findPhotoboothSection,
+  findVendorsSection,
+  isMusicPlaylistSection,
+  isOnTimeline,
+  isPlannerView,
+  totalSongCount,
+  type PlannerView,
+} from "@/components/planner/plannerModel";
 import {
   saveAnswer,
   addSong,
@@ -121,6 +124,8 @@ export default function Planner({
   eventName,
   eventDate,
   coverPhotoUrl,
+  venueLabel = null,
+  leadDjName = null,
   planning,
   people,
   vendors,
@@ -130,11 +135,14 @@ export default function Planner({
   paypalClientId,
   staffCanEdit = true,
   demoMode = false,
+  initialView = null,
 }: {
   eventId: string;
   eventName: string;
   eventDate: string | null;
   coverPhotoUrl: string | null;
+  venueLabel?: string | null;
+  leadDjName?: string | null;
   planning: EventPlanning;
   people: { hosts: Person[]; guests: Person[] };
   vendors: EventVendor[];
@@ -146,34 +154,47 @@ export default function Planner({
   staffCanEdit?: boolean;
   /** Staff-only: event is in Demo Mode with sample planning data. */
   demoMode?: boolean;
+  /** Optional starting view (e.g. demo-ui screenshots). */
+  initialView?: PlannerView | null;
 }) {
   const isGuest = role === "guest";
   const isStaff = role === "staff";
   const canEditCover = isStaff || role === "host";
 
-  const [tab, setTab] = useState<"plan" | "people" | "activity" | "account">("plan");
-  // The couple gets the guided journey by default; staff preview opens flat.
-  const [mode, setMode] = useState<"guided" | "all">("all");
-  // Default to the first real section, not a headline divider (which has no page).
-  const [selectedId, setSelectedId] = useState<string | null>(planning.sections.find((s) => s.section_type !== "headline")?.id ?? null);
+  const [view, setView] = useState<PlannerView>(() => {
+    if (initialView && isPlannerView(initialView)) {
+      return isGuest && initialView === "account" ? "questions" : initialView;
+    }
+    if (typeof window !== "undefined") {
+      const tab = new URLSearchParams(window.location.search).get("tab");
+      if (isPlannerView(tab)) return isGuest && tab === "account" ? "questions" : tab;
+    }
+    return isGuest ? "questions" : "overview";
+  });
+  const [mode, setMode] = useState<"guided" | "all">("guided");
+  const [selectedId, setSelectedId] = useState<string | null>(() => {
+    if (typeof window !== "undefined") {
+      const s = new URLSearchParams(window.location.search).get("s");
+      if (s && planning.sections.some((x) => x.id === s)) return s;
+    }
+    return planning.sections.find((s) => s.section_type !== "headline")?.id ?? null;
+  });
   const [settingsId, setSettingsId] = useState<string | null>(null);
+  const [reorderMode, setReorderMode] = useState(false);
 
-  // Local order for optimistic drag reorder; resync when server data changes.
-  const [order, setOrder] = useState<PlanningSection[]>(planning.sections);
-  useEffect(() => setOrder(planning.sections), [planning.sections]);
+  const serverOrderSig = planning.sections.map((s) => `${s.id}:${s.sort_order}`).join(",");
+  const [orderState, setOrderState] = useState({ sig: serverOrderSig, sections: planning.sections });
+  if (orderState.sig !== serverOrderSig) {
+    setOrderState({ sig: serverOrderSig, sections: planning.sections });
+  }
+  const order = orderState.sections;
+  const setOrder = (next: PlanningSection[]) => setOrderState({ sig: serverOrderSig, sections: next });
 
-  // Section Templates library for the staff "Add Section" picker (loaded once).
   const [libraryOptions, setLibraryOptions] = useState<LibrarySectionOption[]>([]);
   useEffect(() => {
     if (isStaff) listLibrarySections(eventId).then(setLibraryOptions).catch(() => {});
   }, [isStaff, eventId]);
 
-  // Remember the open section across refreshes via ?s=<id> (post-mount to avoid
-  // a hydration mismatch). selectSection keeps the URL in sync as you navigate.
-  useEffect(() => {
-    const s = new URLSearchParams(window.location.search).get("s");
-    if (s && planning.sections.some((x) => x.id === s)) setSelectedId(s);
-  }, [planning.sections]);
   function selectSection(id: string) {
     setSelectedId(id);
     const url = new URL(window.location.href);
@@ -181,9 +202,16 @@ export default function Planner({
     window.history.replaceState(null, "", url.toString());
   }
 
-  // Re-pull on tab focus (throttled) so live-synced songs and other changes show
-  // up without a manual reload. router.refresh re-runs the server page, which
-  // also triggers the throttled sync-on-open.
+  function navigate(next: PlannerView, sectionId?: string) {
+    setView(next);
+    if (sectionId) selectSection(sectionId);
+    const url = new URL(window.location.href);
+    url.searchParams.set("tab", next);
+    if (sectionId) url.searchParams.set("s", sectionId);
+    window.history.replaceState(null, "", url.toString());
+    scrollPlannerTop();
+  }
+
   const router = useRouter();
   useEffect(() => {
     let last = Date.now();
@@ -202,135 +230,275 @@ export default function Planner({
   }, [router]);
 
   const sections = order;
-  // Never resolve to a headline — it has no detail page (blank). Fall back to the first real section.
-  const firstContent = sections.find((s) => s.section_type !== "headline") ?? null;
+  const timelineSections = sections.filter((s) => s.section_type === "headline" || isOnTimeline(s));
+  const firstTimeline = timelineSections.find((s) => s.section_type !== "headline") ?? null;
   const picked = sections.find((s) => s.id === selectedId) ?? null;
-  const selected = picked && picked.section_type !== "headline" ? picked : firstContent;
+  const selected =
+    picked && picked.section_type !== "headline" ? picked : firstTimeline;
   const settingsSection = planning.sections.find((s) => s.id === settingsId) ?? null;
 
-  // Guided journey steps: skip headlines (used as group labels) and any section
-  // with nothing to do. Each step carries the group it belongs to.
-  let lastGroup: string | null = null;
-  const guidedSteps: (PlanningSection & { group: string | null })[] = [];
-  for (const s of sections) {
-    if (s.section_type === "headline") { lastGroup = s.title; continue; }
-    const hasContent = !!s.module || s.songs_enabled || s.questions.length > 0;
-    if (hasContent) guidedSteps.push({ ...s, group: lastGroup });
+  const qLeft = Math.max(0, planning.totalQuestions - planning.answeredQuestions);
+  const songTotal = totalSongCount(sections);
+  const playlistCount = sections.filter(isMusicPlaylistSection).length;
+  const booth = findPhotoboothSection(sections);
+  const vendorsSec = findVendorsSection(sections);
+  const timelineCount = sections.filter(isOnTimeline).length;
+
+  const badges = {
+    timeline: timelineCount > 0 ? { text: String(timelineCount) } : null,
+    music: songTotal > 0 ? { text: String(songTotal) } : playlistCount > 0 ? { text: String(playlistCount) } : null,
+    questions: qLeft > 0 ? { text: `${qLeft} left`, red: true } : planning.totalQuestions > 0 ? { text: "Done" } : null,
+    photobooth: booth ? { text: "Setup" } : null,
+    vendors: vendors.length > 0 ? { text: String(vendors.length) } : null,
+    people:
+      people.hosts.length + people.guests.length > 0
+        ? { text: String(people.hosts.length + people.guests.length) }
+        : null,
+  };
+
+  function renderSectionDetail(section: PlanningSection, withTimelineNav = false) {
+    const moments = timelineSections.filter((s) => s.section_type !== "headline");
+    const idx = moments.findIndex((s) => s.id === section.id);
+    let chapterLabel: string | null = null;
+    let momentIndex: number | null = null;
+    let momentN = 0;
+    for (const s of timelineSections) {
+      if (s.section_type === "headline") {
+        chapterLabel = s.title;
+        continue;
+      }
+      momentN += 1;
+      if (s.id === section.id) {
+        momentIndex = momentN;
+        break;
+      }
+    }
+    const prev = idx > 0 ? moments[idx - 1] : null;
+    const next = idx >= 0 && idx < moments.length - 1 ? moments[idx + 1] : null;
+
+    return (
+      <SectionDetail
+        eventId={eventId}
+        section={section}
+        role={role}
+        vendors={vendors}
+        staffCanEdit={staffCanEdit}
+        doNotPlayNotes={planning.doNotPlayNotes}
+        chapterLabel={withTimelineNav ? chapterLabel : null}
+        momentIndex={withTimelineNav ? momentIndex : null}
+        onSettings={isStaff ? () => setSettingsId(section.id) : null}
+        onPrev={withTimelineNav && prev ? () => selectSection(prev.id) : null}
+        onNext={withTimelineNav && next ? () => selectSection(next.id) : null}
+        prevLabel={withTimelineNav && prev ? prev.title : null}
+        nextLabel={withTimelineNav && next ? next.title : null}
+      />
+    );
   }
-  const onPlanArea = isGuest || tab === "plan";
 
-  const qPct = pct(planning.answeredQuestions, planning.totalQuestions);
-  const sPct = pct(planning.filledSongSlots, planning.totalSongSlots);
-
-  const dateLabel = eventDate
-    ? new Date(eventDate + "T00:00:00").toLocaleDateString(undefined, {
-        weekday: "long",
-        month: "long",
-        day: "numeric",
-        year: "numeric",
-      })
-    : null;
-
-  return (
-    <FieldHistoryProvider eventId={eventId} entries={isStaff ? planning.auditLog : []}>
-    <div className="mx-auto max-w-6xl px-4 py-6">
-      <CoverPhoto eventId={eventId} url={coverPhotoUrl} canEdit={canEditCover}>
-        {dateLabel && <p className="mb-1 text-sm font-semibold uppercase tracking-wider text-white/80">{dateLabel}</p>}
-        <h1 className="text-3xl font-bold text-white drop-shadow md:text-4xl">
-          {eventName}
-          {isStaff && demoMode && (
-            <span className="ml-3 align-middle rounded bg-amber-500 px-2 py-0.5 text-xs font-bold uppercase tracking-wide text-white">
-              Demo Mode
-            </span>
-          )}
-        </h1>
-        <div className="mt-4 flex flex-wrap gap-2">
-          <HeroChip
-            icon={faListCheck}
-            label={`${planning.answeredQuestions}/${planning.totalQuestions} questions${isStaff && demoMode ? " · sample" : ""}`}
-            pct={qPct}
-          />
-          {!isGuest && planning.totalSongSlots > 0 && (
-            <HeroChip
-              icon={faHeartSolid}
-              label={`${planning.filledSongSlots}/${planning.totalSongSlots} key songs${isStaff && demoMode ? " · sample" : ""}`}
-              pct={sPct}
-            />
-          )}
-        </div>
-      </CoverPhoto>
-
-      {!isGuest && (
-        <div className="mt-6 flex gap-1 rounded-xl bg-zinc-100 p-1 dark:bg-white/[0.04]">
-          <TabButton active={tab === "plan"} onClick={() => setTab("plan")} icon={faListCheck} label="Plan" />
-          <TabButton
-            active={tab === "people"}
-            onClick={() => setTab("people")}
-            icon={faUsers}
-            label={`People · ${people.hosts.length + people.guests.length}`}
-          />
-          <TabButton active={tab === "account"} onClick={() => setTab("account")} icon={faWallet} label="My Event" />
-          {isStaff && (
-            <TabButton active={tab === "activity"} onClick={() => setTab("activity")} icon={faClockRotateLeft} label="Activity" />
-          )}
-        </div>
-      )}
-
-      {isGuest && (
-        <div className="mt-6 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-500/20 dark:bg-amber-500/10 dark:text-amber-300">
-          <FontAwesomeIcon icon={faUserGroup} className="mr-2" />
-          You can see and fill out the parts of this event that were opened for guests.
-        </div>
-      )}
-
-      {onPlanArea && sections.length > 0 && (
-        <div className="mt-4 flex justify-end">
-          <div className="inline-flex gap-1 rounded-xl bg-zinc-100 p-1 dark:bg-white/[0.04]">
-            <ModeBtn active={mode === "guided"} onClick={() => setMode("guided")} icon={faRoute} label="Guided" />
-            <ModeBtn active={mode === "all"} onClick={() => setMode("all")} icon={faTableCells} label="All moments" />
+  let body: React.ReactNode = null;
+  if (view === "overview" && !isGuest) {
+    body = (
+      <OverviewView
+        eventId={eventId}
+        eventName={eventName}
+        eventDate={eventDate}
+        coverPhotoUrl={coverPhotoUrl}
+        canEditCover={canEditCover}
+        planning={planning}
+        account={account}
+        people={people}
+        vendors={vendors}
+        sections={sections}
+        onNavigate={navigate}
+      />
+    );
+  } else if (view === "music") {
+    body = (
+      <MusicView
+        eventId={eventId}
+        sections={sections}
+        role={role}
+        doNotPlayNotes={planning.doNotPlayNotes}
+        staffCanEdit={staffCanEdit}
+      />
+    );
+  } else if (view === "questions") {
+    body = (
+      <QuestionsView
+        eventId={eventId}
+        sections={sections}
+        role={role}
+        mode={mode}
+        onModeChange={setMode}
+        initialSectionId={selectedId}
+        renderSectionDetail={renderSectionDetail}
+      />
+    );
+  } else if (view === "account" && !isGuest) {
+    body = (
+      <MyEventTab
+        account={account}
+        messages={messages}
+        paypalClientId={paypalClientId}
+        people={people}
+        vendors={vendors}
+        photoboothLabel={booth ? booth.title : null}
+        onInvite={() => navigate("people")}
+        onPeople={() => navigate("people")}
+        onVendors={() => navigate("vendors")}
+        onPhotobooth={booth ? () => navigate("photobooth", booth.id) : undefined}
+      />
+    );
+  } else if (view === "people" && !isGuest) {
+    body = (
+      <>
+        <div className="xpl-topbar">
+          <div>
+            <p className="xpl-eyebrow">Collaboration</p>
+            <h1 className="xpl-page-title">People &amp; Guests</h1>
           </div>
         </div>
-      )}
-
-      <div className="mt-6">
-        {!isGuest && tab === "account" ? (
-          <MyEventTab account={account} messages={messages} paypalClientId={paypalClientId} />
-        ) : !isGuest && tab === "people" ? (
-          <PeoplePanel eventId={eventId} hosts={people.hosts} guests={people.guests} canManage={isStaff || role === "host"} />
-        ) : !isGuest && tab === "activity" ? (
-          <ActivityLog entries={planning.auditLog} />
-        ) : sections.length === 0 ? (
-          <div className="rounded-2xl border border-zinc-200 bg-white p-10 text-center text-sm text-zinc-500 dark:border-white/[0.08] dark:bg-white/[0.02]">
-            {isGuest ? "Nothing to fill out just yet — check back soon!" : isStaff ? "No chapters or moments yet." : "Your DJ is still setting things up — check back soon!"}
+        <PeoplePanel
+          eventId={eventId}
+          hosts={people.hosts}
+          guests={people.guests}
+          canManage={isStaff || role === "host"}
+        />
+      </>
+    );
+  } else if (view === "photobooth" && !isGuest) {
+    body = (
+      <>
+        <div className="xpl-topbar">
+          <div>
+            <p className="xpl-eyebrow">Details &amp; extras</p>
+            <h1 className="xpl-page-title">Photo Booth</h1>
           </div>
-        ) : mode === "guided" ? (
-          <GuidedFlow eventId={eventId} steps={guidedSteps} role={role} vendors={vendors} staffCanEdit={staffCanEdit} doNotPlayNotes={planning.doNotPlayNotes} onSeeAll={() => setMode("all")} />
-        ) : isGuest ? (
+        </div>
+        <div className="xpl-card xpl-card-pad">
+          <PhotoBoothModule eventId={eventId} canEdit={isStaff || role === "host"} isStaff={isStaff} />
+        </div>
+      </>
+    );
+  } else if (view === "vendors" && !isGuest) {
+    body = (
+      <>
+        <div className="xpl-topbar">
+          <div>
+            <p className="xpl-eyebrow">Details &amp; extras</p>
+            <h1 className="xpl-page-title">Vendor Team</h1>
+          </div>
+        </div>
+        <div className="xpl-card xpl-card-pad">
+          <VendorTeamModule eventId={eventId} vendors={vendors} canEdit={isStaff || role === "host"} />
+        </div>
+        {vendorsSec && isStaff && (
+          <button type="button" className="xpl-link-red mt-3" onClick={() => setSettingsId(vendorsSec.id)}>
+            Moment settings
+          </button>
+        )}
+      </>
+    );
+  } else if (view === "activity" && isStaff) {
+    body = (
+      <>
+        <div className="xpl-topbar">
+          <div>
+            <p className="xpl-eyebrow">Staff</p>
+            <h1 className="xpl-page-title">Activity</h1>
+          </div>
+        </div>
+        <ActivityLog entries={planning.auditLog} />
+      </>
+    );
+  } else if (sections.length === 0) {
+    body = (
+      <div className="xpl-card xpl-card-pad text-center text-sm text-[var(--xpl-ink-3)]">
+        {isGuest
+          ? "Nothing to fill out just yet. Check back soon!"
+          : isStaff
+            ? "No chapters or moments yet."
+            : "Your DJ is still setting things up. Check back soon!"}
+      </div>
+    );
+  } else {
+    body = (
+      <div>
+        <div className="xpl-topbar">
+          <div>
+            <p className="xpl-eyebrow">
+              {eventDate
+                ? new Date(eventDate + "T00:00:00")
+                    .toLocaleDateString(undefined, { weekday: "short", month: "long", day: "numeric", year: "numeric" })
+                    .toUpperCase()
+                : "Your day"}
+            </p>
+            <h1 className="xpl-page-title">Wedding Timeline</h1>
+            {isStaff && demoMode && (
+              <span className="mt-2 inline-block rounded bg-amber-500 px-2 py-0.5 text-xs font-bold uppercase tracking-wide text-white">
+                Demo Mode
+              </span>
+            )}
+          </div>
+          {!isGuest && (
+            <div className="xpl-topbar-actions">
+              <button type="button" className="xpl-btn-soft" onClick={() => setReorderMode((v) => !v)}>
+                <FontAwesomeIcon icon={faArrowsUpDown} /> {reorderMode ? "Done reordering" : "Reorder moments"}
+              </button>
+              {isStaff && (
+                <button
+                  type="button"
+                  className="xpl-btn-red"
+                  onClick={async () => {
+                    const after = selected?.sort_order ?? sections[sections.length - 1]?.sort_order ?? 0;
+                    const res = await addSection(eventId, after, { title: "New moment", section_type: "timeline" });
+                    if (res?.ok && res.id) {
+                      selectSection(res.id);
+                      setSettingsId(res.id);
+                    }
+                  }}
+                >
+                  + Add moment
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {isGuest ? (
           <div className="space-y-5">
-            {sections.map((s) => (
-              <SectionDetail key={s.id} eventId={eventId} section={s} role={role} vendors={vendors} staffCanEdit={staffCanEdit} doNotPlayNotes={planning.doNotPlayNotes} />
-            ))}
+            {sections
+              .filter((s) => s.section_type !== "headline" && (s.guest_enabled || s.questions.length > 0 || s.songs_enabled))
+              .map((s) => (
+                <div key={s.id}>{renderSectionDetail(s)}</div>
+              ))}
           </div>
         ) : (
-          <div className="grid gap-6 lg:grid-cols-[300px_1fr]">
-            <aside className="lg:sticky lg:top-20 lg:self-start lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto lg:pr-1 [scrollbar-width:thin]">
+          <div className="xpl-split is-timeline">
+            <aside className="max-h-[calc(100vh-8rem)] overflow-y-auto pr-1 [scrollbar-width:thin]">
               <SectionList
-                sections={sections}
+                sections={reorderMode ? sections : timelineSections}
                 selectedId={selected?.id ?? null}
                 role={role}
                 libraryOptions={libraryOptions}
-                onSelect={selectSection}
+                onSelect={(id) => {
+                  selectSection(id);
+                  setView("timeline");
+                }}
                 onSettings={(id) => setSettingsId(id)}
                 onReorder={(next) => {
                   setOrder(next);
-                  reorderSections(eventId, next.map((s) => s.id));
+                  reorderSections(
+                    eventId,
+                    next.map((s) => s.id),
+                  );
                 }}
                 onDelete={(id) => deleteSection(eventId, id)}
                 onInsert={async (afterSortOrder, input) => {
                   const res = await addSection(eventId, afterSortOrder, input);
                   if (res?.ok && isStaff && res.id) {
                     selectSection(res.id);
-                    setSettingsId(res.id); // open settings so staff can finish setup
+                    setSettingsId(res.id);
                   }
                 }}
                 onInsertTemplate={async (afterSortOrder, templateSectionId) => {
@@ -342,48 +510,44 @@ export default function Planner({
                 <HostDeletedSections eventId={eventId} sections={planning.hostDeletedSections} />
               )}
             </aside>
-            <main>{selected && <SectionDetail key={selected.id} eventId={eventId} section={selected} role={role} vendors={vendors} staffCanEdit={staffCanEdit} doNotPlayNotes={planning.doNotPlayNotes} />}</main>
+            <main>{selected && renderSectionDetail(selected, true)}</main>
           </div>
         )}
       </div>
+    );
+  }
+
+  return (
+    <FieldHistoryProvider eventId={eventId} entries={isStaff ? planning.auditLog : []}>
+      <PlannerShell
+        eventId={eventId}
+        eventName={eventName}
+        eventDate={eventDate}
+        venueLabel={venueLabel}
+        leadDjName={leadDjName}
+        planning={planning}
+        view={view}
+        onView={navigate}
+        role={role}
+        badges={badges}
+      >
+        {isGuest && (
+          <div className="mb-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
+            <FontAwesomeIcon icon={faUserGroup} className="mr-2" />
+            You can see and fill out the parts of this event that were opened for guests.
+          </div>
+        )}
+        {body}
+      </PlannerShell>
 
       {settingsSection && (
         <SectionSettings eventId={eventId} section={settingsSection} onClose={() => setSettingsId(null)} />
       )}
-    </div>
     </FieldHistoryProvider>
   );
 }
 
-function pct(value: number, total: number) {
-  return total === 0 ? 0 : Math.round((value / total) * 100);
-}
-
-function HeroChip({ icon, label, pct }: { icon: typeof faListCheck; label: string; pct: number }) {
-  return (
-    <span className="inline-flex items-center gap-2 rounded-full bg-white/20 px-3 py-1.5 text-xs font-semibold text-white backdrop-blur">
-      <FontAwesomeIcon icon={icon} />
-      {label}
-      <span className="ml-0.5 rounded-full bg-white/25 px-1.5 py-0.5 text-[10px]">{pct}%</span>
-    </span>
-  );
-}
-
-function TabButton({ active, onClick, icon, label }: { active: boolean; onClick: () => void; icon: typeof faListCheck; label: string }) {
-  return (
-    <button
-      onClick={onClick}
-      className={`flex flex-1 items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition ${
-        active ? "bg-white text-brand shadow-sm dark:bg-white/10 dark:text-brand-lighter" : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
-      }`}
-    >
-      <FontAwesomeIcon icon={icon} />
-      {label}
-    </button>
-  );
-}
-
-// ───────────────────────── Section list (drag reorder) ─────────────────────────
+// ────────────────────────── Section list (drag reorder) ─────────────────────────
 
 function SectionList({
   sections,
@@ -419,6 +583,15 @@ function SectionList({
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
 
+  const chapterNums = new Map<string, number>();
+  let chapterN = 0;
+  for (const s of sections) {
+    if (s.section_type === "headline") {
+      chapterN += 1;
+      chapterNums.set(s.id, chapterN);
+    }
+  }
+
   if (!canReorder) {
     return (
       <div className="space-y-2">
@@ -429,6 +602,7 @@ function SectionList({
             active={s.id === selectedId}
             role={role}
             canReorder={false}
+            chapterNum={chapterNums.get(s.id)}
             onClick={() => onSelect(s.id)}
             onSettings={() => onSettings(s.id)}
             onDelete={() => onDelete(s.id)}
@@ -482,6 +656,7 @@ function SectionList({
                   canReorder
                   handleProps={handleProps}
                   placeholder={dragging}
+                  chapterNum={chapterNums.get(s.id)}
                   onClick={() => onSelect(s.id)}
                   onSettings={() => onSettings(s.id)}
                   onDelete={() => onDelete(s.id)}
@@ -509,6 +684,7 @@ function SectionList({
             role={role}
             canReorder
             overlay
+            chapterNum={chapterNums.get(active.id)}
             onClick={() => {}}
             onSettings={() => {}}
             onDelete={() => {}}
@@ -650,6 +826,7 @@ function SectionCard({
   handleProps,
   placeholder,
   overlay,
+  chapterNum,
   onClick,
   onSettings,
   onDelete,
@@ -661,6 +838,7 @@ function SectionCard({
   handleProps?: Record<string, unknown>;
   placeholder?: boolean; // this slot is the drop target while its card is lifted
   overlay?: boolean; // rendered in the DragOverlay (the floating clone)
+  chapterNum?: number;
   onClick: () => void;
   onSettings: () => void;
   onDelete: () => void;
@@ -684,16 +862,18 @@ function SectionCard({
   ) : null;
 
   if (section.section_type === "headline") {
+    const num = chapterNum != null ? String(chapterNum).padStart(2, "0") : null;
     return (
       <div
-        className={`group flex items-center gap-2 rounded-lg px-2 pb-1 pt-3 ${
+        className={`group flex items-center gap-2 rounded-lg px-2 pb-1 pt-4 ${
           placeholder ? "opacity-40 outline-2 outline-dashed outline-brand/50" : ""
         } ${overlay ? "bg-white shadow-2xl ring-2 ring-brand dark:bg-zinc-900" : ""}`}
       >
         {Grip}
-        {/* Headlines are group dividers — not navigable (they have no detail page). */}
-        <span className="flex-1 text-left text-xs font-bold uppercase tracking-wider text-zinc-400">
-          {section.icon} {section.title}
+        {/* Headlines are group dividers - not navigable (they have no detail page). */}
+        <span className="flex-1 text-left text-[11px] font-bold uppercase tracking-[0.16em] text-[var(--xpl-red,#fe3a3b)]">
+          {num ? <span className="mr-1.5 opacity-80">{num}</span> : null}
+          {section.title}
         </span>
         {isStaff && (
           <button onClick={onSettings} className="text-zinc-300 opacity-0 group-hover:opacity-100 hover:text-brand" title="Chapter settings">
@@ -704,62 +884,74 @@ function SectionCard({
     );
   }
 
+  const leftQ =
+    qTotal > 0 && !complete ? (
+      <span className="xpl-badge-warn">{qTotal - qDone} left</span>
+    ) : qTotal > 0 && complete ? (
+      <span className="xpl-badge-ok">✓ Done</span>
+    ) : null;
+
   return (
     <div
-      className={`group w-full rounded-2xl border p-4 transition ${
-        active ? "border-brand bg-brand/[0.04] shadow-sm dark:border-brand-light/60 dark:bg-brand/10" : "border-zinc-200 bg-white hover:border-brand/40 hover:shadow-sm dark:border-white/[0.08] dark:bg-white/[0.02]"
+      className={`group w-full rounded-2xl border bg-white p-3.5 transition ${
+        active
+          ? "border-[var(--xpl-purple,#4b328e)] shadow-md ring-1 ring-[var(--xpl-purple,#4b328e)]/25"
+          : "border-[var(--xpl-line,#e8e0f5)] hover:border-[var(--xpl-purple,#4b328e)]/40 hover:shadow-sm"
       } ${placeholder ? "opacity-40 outline-2 outline-dashed outline-brand/60" : ""} ${
         overlay ? "rotate-1 scale-[1.03] cursor-grabbing border-brand shadow-2xl ring-2 ring-brand/30" : ""
       }`}
     >
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-3">
         {Grip}
-        <button onClick={onClick} className="flex flex-1 items-center justify-between gap-2 text-left">
-          <span className="flex items-center gap-2 font-semibold text-zinc-800 dark:text-zinc-100">
-            {section.icon && <span className="text-lg">{section.icon}</span>}
-            {section.title}
+        {section.time_label && (
+          <button onClick={onClick} className="w-16 shrink-0 text-left text-xs font-bold text-[var(--xpl-ink-3,#7a6f96)]">
+            {section.time_label}
+          </button>
+        )}
+        <button onClick={onClick} className="flex min-w-0 flex-1 items-center gap-2.5 text-left">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--xpl-surface-2,#f3edff)] text-sm">
+            {section.icon || "●"}
           </span>
-          {section.time_label && <span className="shrink-0 text-xs text-zinc-400">{section.time_label}</span>}
+          <span className="min-w-0">
+            <span className="block truncate text-sm font-bold text-[var(--xpl-ink,#1a122e)]">{section.title}</span>
+            <span className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-[var(--xpl-ink-3,#7a6f96)]">
+              {section.songs_enabled && (
+                <span>
+                  {section.songs.length}
+                  {section.song_limit != null ? `/${section.song_limit}` : ""} songs
+                </span>
+              )}
+              {qTotal > 0 && (
+                <span>
+                  {qDone}/{qTotal} questions
+                </span>
+              )}
+            </span>
+          </span>
         </button>
-        <div className="flex items-center gap-1.5 opacity-0 transition group-hover:opacity-100">
-          {isStaff && (
-            <button onClick={onSettings} className="text-zinc-300 hover:text-brand" title="Moment settings">
-              <FontAwesomeIcon icon={faGear} />
-            </button>
-          )}
-          {canDelete && (
-            <button
-              onClick={() => {
-                if (confirm(role === "staff" ? "Permanently delete this moment?" : "Remove this moment?")) start(() => onDelete());
-              }}
-              disabled={pending}
-              className="text-zinc-300 hover:text-red-500"
-              title={role === "staff" ? "Delete moment" : "Remove moment"}
-            >
-              <FontAwesomeIcon icon={faTrash} />
-            </button>
-          )}
+        <div className="flex shrink-0 items-center gap-1.5">
+          {leftQ}
+          <div className="flex items-center gap-1 opacity-0 transition group-hover:opacity-100">
+            {isStaff && (
+              <button onClick={onSettings} className="text-zinc-300 hover:text-brand" title="Moment settings">
+                <FontAwesomeIcon icon={faGear} />
+              </button>
+            )}
+            {canDelete && (
+              <button
+                onClick={() => {
+                  if (confirm(role === "staff" ? "Permanently delete this moment?" : "Remove this moment?")) start(() => onDelete());
+                }}
+                disabled={pending}
+                className="text-zinc-300 hover:text-red-500"
+                title={role === "staff" ? "Delete moment" : "Remove moment"}
+              >
+                <FontAwesomeIcon icon={faTrash} />
+              </button>
+            )}
+          </div>
         </div>
       </div>
-      <button onClick={onClick} className="mt-2 flex w-full flex-wrap items-center gap-2 text-left text-xs">
-        {section.songs_enabled && (
-          <span className="chip">
-            🎵 {section.songs.length}
-            {section.song_limit != null ? `/${section.song_limit}` : ""}
-          </span>
-        )}
-        {qTotal > 0 && (
-          <span className="chip">
-            <FontAwesomeIcon icon={complete ? faCheckCircle : faCircle} className={complete ? "text-green-500" : "text-zinc-400"} />
-            {qDone}/{qTotal}
-          </span>
-        )}
-        {(isStaff || role === "host") && section.guest_enabled && (
-          <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:bg-amber-500/15 dark:text-amber-400">
-            <FontAwesomeIcon icon={faUserGroup} /> Guests
-          </span>
-        )}
-      </button>
     </div>
   );
 }
@@ -867,7 +1059,35 @@ function SectionTimeEditor({ eventId, sectionId, value, canEdit }: { eventId: st
 
 // ───────────────────────────── Section detail ─────────────────────────────
 
-function SectionDetail({ eventId, section, role, vendors, staffCanEdit = true, doNotPlayNotes = null }: { eventId: string; section: PlanningSection; role: PlannerRole; vendors: EventVendor[]; staffCanEdit?: boolean; doNotPlayNotes?: string | null }) {
+function SectionDetail({
+  eventId,
+  section,
+  role,
+  vendors,
+  staffCanEdit = true,
+  doNotPlayNotes = null,
+  chapterLabel = null,
+  momentIndex = null,
+  onPrev = null,
+  onNext = null,
+  prevLabel = null,
+  nextLabel = null,
+  onSettings = null,
+}: {
+  eventId: string;
+  section: PlanningSection;
+  role: PlannerRole;
+  vendors: EventVendor[];
+  staffCanEdit?: boolean;
+  doNotPlayNotes?: string | null;
+  chapterLabel?: string | null;
+  momentIndex?: number | null;
+  onPrev?: (() => void) | null;
+  onNext?: (() => void) | null;
+  prevLabel?: string | null;
+  nextLabel?: string | null;
+  onSettings?: (() => void) | null;
+}) {
   const isStaff = role === "staff";
   const isGuest = role === "guest";
   // Live answer map drives conditional question visibility (re-inits per section
@@ -882,7 +1102,7 @@ function SectionDetail({ eventId, section, role, vendors, staffCanEdit = true, d
     section.songs_enabled &&
     (isStaff || (!section.locked && role === "host" && section.client_editable));
   const canAddSongs = canEditSongs || (isGuest && section.songs_enabled && !section.locked);
-  // Photo Booth is a special module — its own layout replaces songs + questions.
+  // Photo Booth is a special module - its own layout replaces songs + questions.
   const showSongs = !isPhotoBooth && section.songs_enabled && section.section_type !== "headline";
   const showQuestions = !isPhotoBooth && section.questions_enabled && section.questions.length >= 0;
   const atLimit = section.song_limit != null && section.songs.length >= section.song_limit;
@@ -892,6 +1112,8 @@ function SectionDetail({ eventId, section, role, vendors, staffCanEdit = true, d
   // they don't bury the questions. songsOpen = show the full (scroll-capped) list.
   const [songsOpen, setSongsOpen] = useState(false);
   const SONG_PREVIEW = 4;
+  const visibleQs = section.questions.filter((q) => qVisible(q, answers));
+  const answeredQs = visibleQs.filter((q) => (answers[q.id] ?? q.answer ?? "").trim()).length;
 
   if (section.section_type === "headline") {
     return (
@@ -905,22 +1127,38 @@ function SectionDetail({ eventId, section, role, vendors, staffCanEdit = true, d
   }
 
   return (
-    <div className="overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-sm dark:border-white/[0.08] dark:bg-white/[0.02]">
+    <div className="xpl-inspector">
       {section.section_cover_url && (
         // eslint-disable-next-line @next/next/no-img-element
         <img src={section.section_cover_url} alt="" className="h-32 w-full object-cover md:h-40" />
       )}
-      <div className="p-6 md:p-7">
-        {section.time_enabled && (
-          <SectionTimeEditor
-            eventId={eventId}
-            sectionId={section.id}
-            value={section.time_label}
-            canEdit={!isGuest && allows(section.permissions, "change_time", role)}
-          />
-        )}
+      <div className="xpl-inspector-body">
+        <div className="xpl-inspector-top">
+          <div className="min-w-0">
+            {(momentIndex != null || chapterLabel) && (
+              <p className="xpl-inspector-kicker">
+                {momentIndex != null ? `Moment ${String(momentIndex).padStart(2, "0")}` : "Moment"}
+                {chapterLabel ? ` · ${chapterLabel}` : ""}
+              </p>
+            )}
+            {section.time_enabled && (
+              <SectionTimeEditor
+                eventId={eventId}
+                sectionId={section.id}
+                value={section.time_label}
+                canEdit={!isGuest && allows(section.permissions, "change_time", role)}
+              />
+            )}
+          </div>
+          {onSettings && isStaff && (
+            <button type="button" className="xpl-btn-soft" onClick={onSettings}>
+              <FontAwesomeIcon icon={faGear} /> Settings
+            </button>
+          )}
+        </div>
+
         <div className="mb-1 flex flex-wrap items-center gap-2">
-          <h2 className="text-2xl font-bold text-zinc-900 dark:text-zinc-50">
+          <h2 className="xpl-inspector-title">
             {section.icon && <span className="mr-2">{section.icon}</span>}
             {section.title}
           </h2>
@@ -930,7 +1168,7 @@ function SectionDetail({ eventId, section, role, vendors, staffCanEdit = true, d
             </span>
           )}
         </div>
-        {section.intro && <p className="mb-5 text-sm text-zinc-500 dark:text-zinc-400">{section.intro}</p>}
+        {section.intro && <p className="xpl-inspector-intro">{section.intro}</p>}
 
         <SectionMomentNotes
           eventId={eventId}
@@ -943,7 +1181,7 @@ function SectionDetail({ eventId, section, role, vendors, staffCanEdit = true, d
         />
 
         {isStaff && (
-          <label className="mb-5 flex w-fit cursor-pointer items-center gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-xs font-medium text-zinc-600 dark:border-white/10 dark:text-zinc-300">
+          <label className="mb-5 flex w-fit cursor-pointer items-center gap-2 rounded-lg border border-[var(--xpl-line)] px-3 py-2 text-xs font-medium text-[var(--xpl-ink-2)]">
             <GuestToggle eventId={eventId} sectionId={section.id} enabled={section.guest_enabled} />
             <FontAwesomeIcon icon={faUserGroup} className="text-amber-500" /> Let guests see and fill out this moment
           </label>
@@ -955,26 +1193,24 @@ function SectionDetail({ eventId, section, role, vendors, staffCanEdit = true, d
 
         {isPhotoBooth && <PhotoBoothModule eventId={eventId} canEdit={isStaff || role === "host"} isStaff={isStaff} />}
 
-        {/* Questions first — they never get buried under a long playlist. */}
         {showQuestions && section.questions.length > 0 && (
-          <section className="mb-6">
-            {showSongs && (
-              <h3 className="mb-3 text-xs font-bold uppercase tracking-wider text-brand dark:text-brand-lighter">
-                Questions <span className="text-zinc-400">{section.answered_count}/{section.questions.length}</span>
-              </h3>
-            )}
+          <section className="xpl-inspector-section">
+            <div className="xpl-inspector-section-head">
+              <h3>Questions</h3>
+              <span>
+                {answeredQs}/{visibleQs.length}
+              </span>
+            </div>
             <div className="space-y-5">
-              {section.questions
-                .filter((q) => qVisible(q, answers))
-                .map((q) => (
-                  <QuestionField
-                    key={q.id}
-                    eventId={eventId}
-                    question={q}
-                    value={answers[q.id] ?? ""}
-                    onChange={(v) => setAnswers((a) => ({ ...a, [q.id]: v }))}
-                  />
-                ))}
+              {visibleQs.map((q) => (
+                <QuestionField
+                  key={q.id}
+                  eventId={eventId}
+                  question={q}
+                  value={answers[q.id] ?? ""}
+                  onChange={(v) => setAnswers((a) => ({ ...a, [q.id]: v }))}
+                />
+              ))}
             </div>
           </section>
         )}
@@ -989,23 +1225,28 @@ function SectionDetail({ eventId, section, role, vendors, staffCanEdit = true, d
           />
         )}
 
-        {/* Songs — preview a few; prominent expander reveals the rest (scroll-capped). */}
         {!isGuest && isDoNotPlaySectionTitle(section.title) && (
           <div className="mb-4">
             <DoNotPlayText eventId={eventId} text={doNotPlayNotes} canEdit={isStaff ? staffCanEdit : true} />
           </div>
         )}
         {showSongs && (
-          <section>
-            <h3 className="mb-3 text-xs font-bold uppercase tracking-wider text-brand dark:text-brand-lighter">
-              Songs <span className="text-zinc-400">{section.songs.length}{section.song_limit != null ? `/${section.song_limit}` : ""}</span>
-              {section.must_play_limit != null && (
-                <span className="ml-2 text-zinc-400">· {section.must_play_count}/{section.must_play_limit} must-play</span>
-              )}
-            </h3>
+          <section className="xpl-inspector-section">
+            <div className="xpl-inspector-section-head">
+              <h3>Songs</h3>
+              <span>
+                {section.songs.length}
+                {section.song_limit != null ? `/${section.song_limit}` : ""}
+                {section.must_play_limit != null
+                  ? ` · ${section.must_play_count}/${section.must_play_limit} must-play`
+                  : ""}
+              </span>
+            </div>
 
             {section.songs.length === 0 && (
-              <p className="mb-3 rounded-xl border border-dashed border-zinc-300 p-5 text-center text-sm text-zinc-400 dark:border-white/10">No songs yet.</p>
+              <p className="mb-3 rounded-xl border border-dashed border-[var(--xpl-line)] p-5 text-center text-sm text-[var(--xpl-ink-3)]">
+                No songs yet.
+              </p>
             )}
 
             <ul className={`space-y-2 ${songsOpen ? "max-h-[28rem] overflow-y-auto pr-1 [scrollbar-width:thin]" : ""}`}>
@@ -1028,27 +1269,51 @@ function SectionDetail({ eventId, section, role, vendors, staffCanEdit = true, d
 
             {section.songs.length > SONG_PREVIEW && (
               <button
+                type="button"
                 onClick={() => setSongsOpen((o) => !o)}
-                className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border-2 border-brand/40 bg-brand/[0.04] py-2.5 text-sm font-bold text-brand transition hover:bg-brand/10 dark:border-brand-light/40 dark:text-brand-lighter"
+                className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--xpl-purple)]/30 bg-[var(--xpl-surface-2)] py-2.5 text-sm font-bold text-[var(--xpl-purple)]"
               >
                 {songsOpen ? (
-                  <>Show fewer <FontAwesomeIcon icon={faChevronUp} /></>
+                  <>
+                    Show fewer <FontAwesomeIcon icon={faChevronUp} />
+                  </>
                 ) : (
-                  <>Show all {section.songs.length} songs <FontAwesomeIcon icon={faChevronDown} /></>
+                  <>
+                    Show all {section.songs.length} songs <FontAwesomeIcon icon={faChevronDown} />
+                  </>
                 )}
               </button>
             )}
 
             {canAddSongs && !atLimit && (
               <div className="mt-4 flex flex-wrap items-start gap-2">
-                <MusicSearch eventId={eventId} sectionId={section.id} onAdd={addSong} />
+                <MusicSearch eventId={eventId} sectionId={section.id} onAdd={addSong} triggerClassName="xpl-btn-red" />
                 {canEditSongs && <SpotifyImport eventId={eventId} sectionId={section.id} />}
               </div>
             )}
             {atLimit && (
-              <p className="mt-3 text-xs text-zinc-400">Limited to {section.song_limit} song{section.song_limit === 1 ? "" : "s"}.</p>
+              <p className="mt-3 text-xs text-[var(--xpl-ink-3)]">
+                Limited to {section.song_limit} song{section.song_limit === 1 ? "" : "s"}.
+              </p>
             )}
           </section>
+        )}
+
+        {(onPrev || onNext) && (
+          <div className="xpl-inspector-nav">
+            {onPrev ? (
+              <button type="button" className="xpl-link-red" onClick={onPrev}>
+                ← Previous{prevLabel ? `: ${prevLabel}` : ""}
+              </button>
+            ) : (
+              <span />
+            )}
+            {onNext && (
+              <button type="button" className="xpl-btn-red" onClick={onNext}>
+                Next{nextLabel ? `: ${nextLabel}` : ""} →
+              </button>
+            )}
+          </div>
         )}
       </div>
     </div>
@@ -1382,106 +1647,7 @@ function ImageSelect({ options, value, onChange }: { options: QuestionOption[]; 
   );
 }
 
-function ModeBtn({ active, onClick, icon, label }: { active: boolean; onClick: () => void; icon: typeof faRoute; label: string }) {
-  return (
-    <button
-      onClick={onClick}
-      className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-semibold transition ${
-        active ? "bg-white text-brand shadow-sm dark:bg-white/10 dark:text-brand-lighter" : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
-      }`}
-    >
-      <FontAwesomeIcon icon={icon} /> {label}
-    </button>
-  );
-}
-
 function scrollPlannerTop() {
   if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
-/** The guided one-section-at-a-time journey. Reuses SectionDetail; adds a
-    progress header, Back/Continue, and a confetti finish. */
-function GuidedFlow({
-  eventId,
-  steps,
-  role,
-  vendors,
-  staffCanEdit = true,
-  doNotPlayNotes = null,
-  onSeeAll,
-}: {
-  eventId: string;
-  steps: (PlanningSection & { group: string | null })[];
-  role: PlannerRole;
-  vendors: EventVendor[];
-  staffCanEdit?: boolean;
-  doNotPlayNotes?: string | null;
-  onSeeAll: () => void;
-}) {
-  const [i, setI] = useState(0);
-  const [done, setDone] = useState(false);
-
-  if (steps.length === 0) {
-    return (
-      <div className="rounded-2xl border border-zinc-200 bg-white p-10 text-center text-sm text-zinc-500 dark:border-white/[0.08] dark:bg-white/[0.02]">
-        Nothing to fill out just yet — check back soon!
-      </div>
-    );
-  }
-
-  const step = steps[Math.min(i, steps.length - 1)];
-  const total = steps.length;
-
-  function fire() {
-    confetti({ particleCount: 150, spread: 75, origin: { y: 0.6 }, colors: ["#4b328e", "#8b6fd6", "#b9a5ef"] });
-  }
-  function next() {
-    if (i < total - 1) { setI(i + 1); scrollPlannerTop(); } else { setDone(true); fire(); }
-  }
-  function back() { if (i > 0) { setI(i - 1); scrollPlannerTop(); } }
-
-  if (done) {
-    return (
-      <div className="rounded-3xl border border-zinc-200 bg-white p-10 text-center shadow-sm dark:border-white/[0.08] dark:bg-white/[0.02]">
-        <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-brand/10 text-3xl text-brand dark:text-brand-lighter">
-          <FontAwesomeIcon icon={faWandMagicSparkles} />
-        </div>
-        <h2 className="text-2xl font-bold text-zinc-900 dark:text-zinc-50">You&apos;re all set!</h2>
-        <p className="mx-auto mt-2 max-w-md text-sm text-zinc-500 dark:text-zinc-400">
-          Thanks for sharing the details — your DJ now has everything to make your night perfect. You can keep editing anytime.
-        </p>
-        <div className="mt-6 flex flex-wrap justify-center gap-2">
-          <button onClick={onSeeAll} className="btn-primary">Review all moments</button>
-          <button onClick={() => { setDone(false); setI(0); scrollPlannerTop(); }} className="btn-ghost">Go through again</button>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div>
-      <div className="mb-4">
-        <div className="mb-2 flex items-center justify-between text-sm">
-          <span className="font-semibold text-brand dark:text-brand-lighter">{step.group ?? "Planning"}</span>
-          <span className="text-zinc-400">Step {i + 1} of {total}</span>
-        </div>
-        <div className="h-1.5 overflow-hidden rounded-full bg-zinc-200 dark:bg-white/10">
-          <div className="h-full rounded-full bg-gradient-to-r from-brand to-brand-light transition-all duration-500" style={{ width: `${Math.round(((i + 1) / total) * 100)}%` }} />
-        </div>
-      </div>
-
-      <div key={step.id} className="planner-step">
-        <SectionDetail eventId={eventId} section={step} role={role} vendors={vendors} staffCanEdit={staffCanEdit} doNotPlayNotes={doNotPlayNotes} />
-      </div>
-
-      <div className="mt-5 flex items-center justify-between gap-3">
-        <button onClick={back} disabled={i === 0} className="btn-ghost disabled:opacity-40">
-          <FontAwesomeIcon icon={faArrowLeft} className="mr-2" /> Back
-        </button>
-        <button onClick={next} className="btn-primary px-6 py-3 text-base">
-          {i === total - 1 ? "Finish" : "Continue"} <FontAwesomeIcon icon={faArrowRight} className="ml-2" />
-        </button>
-      </div>
-    </div>
-  );
-}

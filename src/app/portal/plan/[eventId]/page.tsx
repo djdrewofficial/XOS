@@ -1,4 +1,3 @@
-import Link from "next/link";
 import { redirect, notFound } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -14,11 +13,11 @@ import {
   resolveEventRole,
 } from "@/lib/planning";
 import Planner from "@/components/planner/Planner";
-import ThemeToggleIcon from "@/components/planner/ThemeToggleIcon";
-import SignOutButton from "@/components/SignOutButton";
 import SpotifyExport from "@/components/SpotifyExport";
 import { DemoModeBanner } from "@/components/DemoModeBanner";
 import { getSpotifyConnection } from "@/lib/spotifyAuth";
+import { staffDisplayName } from "@/lib/staffDisplayName";
+import { isDjRole } from "@/lib/serviceBoxes/groupBoxes";
 
 export const dynamic = "force-dynamic";
 
@@ -40,14 +39,15 @@ export default async function PlannerPage({
 
   // Guests cannot select the events row (prices, pay links, notes). They read
   // event_guest_card. Before that view exists, the events select still works.
-  let event: {
+  type EventRow = {
     id: string;
     name: string | null;
     event_date: string | null;
     event_type_id: string | null;
     cover_photo_url: string | null;
     demo_mode?: boolean | null;
-  } | null = null;
+  };
+  let event: EventRow | null = null;
   if (role === "guest") {
     const card = await supabase
       .from("event_guest_card")
@@ -72,6 +72,48 @@ export default async function PlannerPage({
     event = full.data;
   }
   if (!event) notFound();
+
+  // Venue label for the sidebar. Guests only read venue_name from the guest
+  // card (already allowed). Hosts/staff use the normal venue join.
+  let venueLabel: string | null = null;
+  if (role === "guest") {
+    const { data: guestVenue } = await supabase
+      .from("event_guest_card")
+      .select("venue_name")
+      .eq("id", eventId)
+      .maybeSingle();
+    venueLabel = (guestVenue?.venue_name as string | null | undefined)?.trim() || null;
+  } else {
+    const { data: venueRow } = await createAdminClient()
+      .from("events")
+      .select("venue:venues(name, city)")
+      .eq("id", eventId)
+      .maybeSingle();
+    const venue = venueRow?.venue as { name?: string | null; city?: string | null } | null;
+    venueLabel = venue?.city?.trim() || venue?.name?.trim() || null;
+  }
+
+  // Lead DJ / DJ for the concierge card (client-facing stage name). Guests do
+  // not get staff roster lookups.
+  let leadDjName: string | null = null;
+  if (role !== "guest") {
+    const { data: staffRows } = await createAdminClient()
+      .from("event_staff")
+      .select("role, employee:employees!event_staff_employee_id_fkey(first_name, last_name, stage_name)")
+      .eq("event_id", eventId);
+    const djRows = (staffRows ?? []).filter((r) => isDjRole(r.role as string | null));
+    const lead =
+      djRows.find((r) => /lead/i.test(String(r.role ?? ""))) ??
+      djRows[0] ??
+      null;
+    const emp = lead?.employee as
+      | { first_name?: string | null; last_name?: string | null; stage_name?: string | null }
+      | { first_name?: string | null; last_name?: string | null; stage_name?: string | null }[]
+      | null
+      | undefined;
+    const person = Array.isArray(emp) ? emp[0] : emp;
+    if (person) leadDjName = staffDisplayName(person);
+  }
 
   // Seed sections from the matching template on first open (admin client).
   await ensureEventPlanning(eventId, event.event_type_id);
@@ -123,33 +165,9 @@ export default async function PlannerPage({
   }
 
   return (
-    <div className="min-h-screen bg-zinc-50 dark:bg-zinc-950">
-      <header className="sticky top-0 z-30 border-b border-zinc-200/70 bg-white/80 backdrop-blur-xl dark:border-white/[0.06] dark:bg-zinc-950/80">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3">
-          <div className="flex items-center gap-3">
-            {role === "staff" && (
-              <Link
-                href={`/events/${eventId}`}
-                className="text-sm text-zinc-500 hover:text-brand dark:text-zinc-400"
-              >
-                ← Event
-              </Link>
-            )}
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/logo-light.png" alt="Xpress Entertainment" className="h-7 dark:hidden" />
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/logo-dark.png" alt="Xpress Entertainment" className="hidden h-7 dark:block" />
-          </div>
-          <div className="flex items-center gap-2">
-            <ThemeToggleIcon />
-            <RoleBadge role={role} />
-            {role !== "staff" && <SignOutButton />}
-          </div>
-        </div>
-      </header>
-
+    <div className="min-h-screen bg-[#f6f2ff]">
       {event.demo_mode && (
-        <div className="mx-auto max-w-6xl px-4 pt-4">
+        <div className="px-4 pt-4 md:px-6">
           <DemoModeBanner audience={role === "staff" ? "staff" : "client"} bilingual={role !== "staff"} />
         </div>
       )}
@@ -159,6 +177,8 @@ export default async function PlannerPage({
         eventName={event.name || "Your Event"}
         eventDate={event.event_date}
         coverPhotoUrl={event.cover_photo_url}
+        venueLabel={venueLabel}
+        leadDjName={leadDjName}
         planning={planning}
         people={people}
         vendors={vendors}
@@ -173,14 +193,4 @@ export default async function PlannerPage({
       {spotifyExportEl}
     </div>
   );
-}
-
-function RoleBadge({ role }: { role: "staff" | "host" | "guest" }) {
-  const map = {
-    staff: { label: "Staff preview", cls: "bg-brand/10 text-brand dark:text-brand-lighter" },
-    host: { label: "Host", cls: "bg-brand/10 text-brand dark:text-brand-lighter" },
-    guest: { label: "Guest", cls: "bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-400" },
-  } as const;
-  const m = map[role];
-  return <span className={`rounded-full px-3 py-1 text-xs font-semibold ${m.cls}`}>{m.label}</span>;
 }

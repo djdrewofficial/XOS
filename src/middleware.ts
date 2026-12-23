@@ -228,6 +228,8 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith("/terms") ||
     pathname.startsWith("/sign/") ||
     pathname.startsWith("/j/") ||
+    // Dev-only planner redesign fixture (page also 404s in production).
+    (process.env.NODE_ENV === "development" && pathname === "/portal/plan/demo-ui") ||
     pathname.startsWith("/.well-known/") ||
     pathname.startsWith("/pay/") ||
     pathname.startsWith("/welcome/") ||

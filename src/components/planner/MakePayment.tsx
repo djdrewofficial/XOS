@@ -15,6 +15,8 @@ export type ZelleInfo = { displayName: string; handle: string | null; memo: stri
 
 export default function MakePayment({
   token, clientId, feePct, balance, installments, zelle,
+  triggerClassName,
+  triggerLabel,
 }: {
   token: string;
   clientId: string | null;
@@ -22,6 +24,8 @@ export default function MakePayment({
   balance: number;
   installments: PayInstallment[];
   zelle: ZelleInfo | null;
+  triggerClassName?: string;
+  triggerLabel?: string;
 }) {
   const cardOk = !!clientId;
   const zelleOk = !!zelle?.handle;
@@ -74,7 +78,9 @@ export default function MakePayment({
 
   return (
     <>
-      <button onClick={() => setOpen(true)} className="btn-primary w-full">Make a payment</button>
+      <button onClick={() => setOpen(true)} className={triggerClassName ?? "btn-primary w-full"}>
+        {triggerLabel ?? "Make a payment"}
+      </button>
 
       {open && (
         <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 p-4 backdrop-blur-sm" onClick={close}>

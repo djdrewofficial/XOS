@@ -174,9 +174,10 @@ export function DoNotPlayText({
   return (
     <NoteField
       label="Also avoid"
-      hint="Artists, genres, or styles — for example, no reggaeton before 10pm."
+      hint="Artists, genres, or styles - for example, no reggaeton before 10pm."
       value={text}
       canEdit={canEdit}
+      rows={4}
       onSave={(draft) => saveDoNotPlayNotes(eventId, draft)}
     />
   );
@@ -188,6 +189,7 @@ function NoteField({
   value,
   canEdit,
   staff,
+  rows = 2,
   onSave,
 }: {
   label: string;
@@ -195,6 +197,7 @@ function NoteField({
   value: string | null;
   canEdit: boolean;
   staff?: boolean;
+  rows?: number;
   onSave: (draft: string) => Promise<{ ok: boolean; error?: string } | void>;
 }) {
   const [draft, setDraft] = useState(value ?? "");
@@ -220,7 +223,7 @@ function NoteField({
       <textarea
         value={draft}
         maxLength={PLANNING_NOTE_MAX}
-        rows={2}
+        rows={rows}
         placeholder={staff ? "Internal note for the team…" : "Details about this moment…"}
         onChange={(e) => setDraft(e.target.value)}
         onBlur={() => {
@@ -235,7 +238,7 @@ function NoteField({
             }
           });
         }}
-        className={`input mt-1 min-h-[52px] w-full text-sm ${staff ? "border-amber-300/80 bg-amber-50/70 dark:border-amber-400/30 dark:bg-amber-400/5" : ""}`}
+        className={`input mt-1 w-full resize-y text-sm ${rows >= 4 ? "min-h-[96px]" : "min-h-[52px]"} ${staff ? "border-amber-300/80 bg-amber-50/70 dark:border-amber-400/30 dark:bg-amber-400/5" : ""}`}
       />
       <span className="mt-1 block text-[11px] text-zinc-400">
         {pending ? "Saving…" : hint}
