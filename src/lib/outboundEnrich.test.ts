@@ -62,6 +62,7 @@ describe("shared outbound enrichment", () => {
     };
     const admin = {
       from(table: string) {
+        if (table === "events") return chain({ pay_token: "pay-token", event_type_id: null, event_date: null });
         if (table === "file_label_definitions") return chain(null, [{ id: "lab", slug: "timeline", name: "Timeline", is_active: true }]);
         if (table === "event_files") {
           return chain(null, [{ name: "timeline.pdf", path: "events/timeline.pdf", content_type: "application/pdf", size_bytes: photo.length, label_id: "lab" }]);
@@ -145,6 +146,7 @@ describe("shared outbound enrichment", () => {
     };
     const admin = {
       from(table: string) {
+        if (table === "events") return chain({ pay_token: "pay-token", event_type_id: null, event_date: null });
         if (table === "file_label_definitions") return chain(null, [{ id: "lab", slug: "floor", name: "Floor", is_active: true }]);
         if (table === "event_files") return chain(null, [{ name: "floor.pdf", path: "events/floor.pdf", content_type: "application/pdf", size_bytes: photo.length }]);
         return chain(null, []);
@@ -222,7 +224,12 @@ describe("shared outbound enrichment", () => {
         throw new Error("receipt pdf must not add a sign button");
       },
       appUrl: () => "https://xos.example",
-      createAdminClient: () => ({ from: () => chain(null, []), storage: { from: () => ({ download: async () => ({ data: null }) }) } } as never),
+      createAdminClient: () =>
+        ({
+          from: (table: string) =>
+            table === "events" ? chain({ pay_token: null, event_type_id: null, event_date: null }) : chain(null, []),
+          storage: { from: () => ({ download: async () => ({ data: null }) }) },
+        }) as never,
       generateDocumentRow: async () => {
         generated += 1;
         return { id: "fresh-receipt", title: "Payment Receipt - Client", doc_type: "receipt" };

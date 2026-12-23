@@ -403,8 +403,11 @@ async function loadOnPaymentSkipContext(
 }
 
 /** POST a useful event snapshot to a Zapier hook (powers Vibo, Drive, etc.). */
-async function fireWebhook(supabase: SupabaseClient, url: string, eventId: string, trigger: string): Promise<void> {
-  const { data: e } = await supabase
+async function fireWebhook(_supabase: SupabaseClient, url: string, eventId: string, trigger: string): Promise<void> {
+  // pay_token is revoked from authenticated after 00269; webhooks are server-side
+  // after helper permission checks, so read the snapshot with service role.
+  const admin = createAdminClient();
+  const { data: e } = await admin
     .from("events")
     .select(
       "id, event_number, name, event_date, start_time, end_time, guest_count, pay_token, event_type:event_types(name), venue:venues(name, address, city, state, zip), client:clients(first_name, last_name, email, cell_phone), event_clients(is_primary, role, client:clients(first_name, last_name, email, cell_phone))"

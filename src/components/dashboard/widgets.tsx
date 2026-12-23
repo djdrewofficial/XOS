@@ -6,7 +6,7 @@ import { money, type XEvent } from "@/lib/types";
 import MonthCalendarClient from "@/components/dashboard/MonthCalendarClient";
 import { loadMonthCalendarPayload } from "@/lib/dashboardCalendar";
 import StaffCheckIn from "@/components/StaffCheckIn";
-import { eventSource } from "@/lib/eventSource";
+import { resolveEventSource } from "@/lib/eventSource";
 
 /* Dashboard widgets — each is a self-contained async server component that
    fetches its own data. Registered in src/lib/dashboardWidgets.ts; placed
@@ -17,10 +17,10 @@ function pad(n: number) {
 }
 
 /** Field staff read the money-free views (assigned events only — migration
-    00217); office tiers read the base tables. getMe is React-cached. */
+    00217); office tiers read xos_staff_events (00269) with deploy fallback. */
 async function viewerSource(supabase: Awaited<ReturnType<typeof createClient>>) {
   const me = await getMe(supabase);
-  return eventSource(!!me?.fieldStaff);
+  return resolveEventSource(supabase, !!me?.fieldStaff);
 }
 
 function todayStr() {
@@ -270,7 +270,7 @@ export async function MyUpcomingEvents() {
     );
   }
 
-  const src = eventSource(me.fieldStaff);
+  const src = await resolveEventSource(supabase, me.fieldStaff);
   const [{ data: assignments }, { data: staffFeat }, { data: clockSettings }] = await Promise.all([
     supabase
       .from(src.eventStaff)

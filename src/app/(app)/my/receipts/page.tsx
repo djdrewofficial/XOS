@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { getMe } from "@/lib/auth";
-import { eventSource } from "@/lib/eventSource";
+import { resolveEventSource } from "@/lib/eventSource";
 import { money } from "@/lib/types";
 import { formatStatusLabel } from "@/lib/myHours";
 import SaveButton from "@/components/SaveButton";
@@ -33,7 +33,7 @@ export default async function MyReceiptsPage() {
     );
   }
 
-  const src = eventSource(true);
+  const src = await resolveEventSource(supabase, true);
   const [{ data: receipts, error }, { data: assignments }] = await Promise.all([
     supabase
       .from("staff_reimbursements")

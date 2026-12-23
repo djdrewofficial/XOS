@@ -212,9 +212,16 @@ describe("00256 security review fixes", { timeout: 120_000 }, () => {
       assert.equal(err, null);
     });
 
-    it("couple can still select * on their own event", async () => {
-      const rows = await asUser(db, couple, async () => (await db.query(`select * from events where id = $1`, [eventId])).rows);
+    it("couple can still select safe columns on their own event (00269)", async () => {
+      // After 00269, authenticated only has SELECT on safe columns — not *.
+      const rows = await asUser(db, couple, async () =>
+        (await db.query(`select id, name, package_id, hide_financials from events where id = $1`, [eventId])).rows,
+      );
       assert.equal(rows.length, 1);
+      const denied = await asUser(db, couple, () =>
+        errorOf(() => db.query(`select internal_notes from events where id = $1`, [eventId])),
+      );
+      assert.ok(denied && /permission denied/i.test(denied), denied ?? "expected deny");
     });
 
     it("DJ linked only through accounts.employee_id sees their own pay, not a colleague's", async () => {

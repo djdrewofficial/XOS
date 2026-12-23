@@ -943,7 +943,17 @@ export async function loadStaffModeration(
     supabase.from("planning_sections").select("id, title, client_notes_hidden_at, client_notes_updated_by").eq("event_id", eventId).not("client_notes_hidden_at", "is", null),
     supabase.from("planning_do_not_play_notes").select("event_id, updated_by, hidden_at").eq("event_id", eventId).not("hidden_at", "is", null).maybeSingle(),
     supabase.from("song_ideas").select("id, title, artist, added_by, hidden_at").eq("event_id", eventId).not("hidden_at", "is", null),
-    supabase.from("events").select("id, cover_photo_hidden_at, cover_photo_updated_by").eq("id", eventId).not("cover_photo_hidden_at", "is", null).maybeSingle(),
+    (async () => {
+      const { selectEventRow } = await import("@/lib/eventSource");
+      const { data, error } = await selectEventRow<{
+        id: string;
+        cover_photo_hidden_at: string | null;
+        cover_photo_updated_by: string | null;
+      }>(supabase, eventId, "id, cover_photo_hidden_at, cover_photo_updated_by");
+      if (error) return { data: null, error };
+      if (!data?.cover_photo_hidden_at) return { data: null, error: null };
+      return { data, error: null };
+    })(),
     supabase.from("event_photobooth_selection").select("event_id, updated_by, hidden_at").eq("event_id", eventId).not("hidden_at", "is", null).maybeSingle(),
     supabase.from("event_files").select("id, name, uploaded_by, hidden_at").eq("event_id", eventId).eq("source", "planner_timeline").not("hidden_at", "is", null),
   ]);
