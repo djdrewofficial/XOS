@@ -933,6 +933,12 @@
   color: var(--xpl-red-dark);
 }
 
+.xpl-dnp-card textarea {
+  min-height: 96px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+
 .xpl-music-search .input {
   background: var(--xpl-surface-2);
   border-color: transparent;

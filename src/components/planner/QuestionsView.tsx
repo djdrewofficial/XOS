@@ -79,6 +79,11 @@ export default function QuestionsView({
     null;
 
   const guidedFocus = guidedItems[resolvedGuidedIndex] ?? null;
+  const guidedChapterKey =
+    mode === "guided" && guidedFocus
+      ? (chapters.find((c) => c.sections.some((s) => s.id === guidedFocus.section.id))?.key ?? null)
+      : null;
+  const highlightChapterKey = guidedChapterKey ?? resolvedChapterKey;
   const headerMoment =
     mode === "guided" && guidedFocus
       ? guidedFocus.section
@@ -169,7 +174,7 @@ export default function QuestionsView({
                     onModeChange("all");
                   }}
                   className={`flex w-full items-center justify-between gap-2 rounded-[14px] border px-3 py-2.5 text-left ${
-                    resolvedChapterKey === c.key
+                    highlightChapterKey === c.key
                       ? "border-[var(--xpl-purple-deep)] bg-[var(--xpl-surface-2)]"
                       : "border-[var(--xpl-line)] bg-white"
                   }`}
