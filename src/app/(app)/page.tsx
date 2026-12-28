@@ -1,5 +1,6 @@
 import { Suspense } from "react";
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { getMe } from "@/lib/auth";
 import {
@@ -58,7 +59,9 @@ export default async function Dashboard({
     return <StaffHomeView data={data} />;
   }
 
-  const role = (me?.role ?? "master_admin") as Role;
+  // No invented owner role on a miss — layout already required staff access.
+  if (!me || me.accountType !== "staff") redirect("/no-access");
+  const role = me.role as Role;
 
   const { data: layoutRow } = await supabase
     .from("dashboard_layouts")

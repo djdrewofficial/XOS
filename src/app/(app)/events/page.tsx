@@ -5,7 +5,7 @@ import AddEventModal from "@/components/AddEventModal";
 import EventsListV2 from "@/components/event-list-v2/EventsListV2";
 import { getMe } from "@/lib/auth";
 import type { XEvent } from "@/lib/types";
-import { eventSource, eventsListSelect, addonNameSelect, addonName, staffNameSelect, staffName } from "@/lib/eventSource";
+import { resolveEventSource, eventsListSelect, addonNameSelect, addonName, staffNameSelect, staffName } from "@/lib/eventSource";
 import { displayPhone } from "@/lib/phone";
 import { readEventPageV2Flag } from "@/lib/eventPageV2/flag";
 import { loadEventListV2 } from "@/lib/eventListV2/load";
@@ -17,7 +17,7 @@ async function ClassicEventsList({ showArchived }: { showArchived: boolean }) {
   const supabase = await createClient();
   // Field staff read the money-free views (assigned events only, no fees).
   const me = await getMe(supabase);
-  const src = eventSource(!!me?.fieldStaff);
+  const src = await resolveEventSource(supabase, !!me?.fieldStaff);
   const moneyFree = src.fieldStaff;
 
   const eventsQuery = supabase

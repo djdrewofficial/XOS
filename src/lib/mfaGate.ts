@@ -21,8 +21,9 @@
 export type MfaGateDecision = "allow" | "challenge" | "enroll";
 
 export function decideMfaGate(input: {
-  /** False when the assurance lookup failed. The gate then fails open, except
-      an email factor we already know about still has to be answered. */
+  /** False when the assurance lookup failed. Fail closed for protected work
+      unless a valid alternative proof (email / passkey / trusted device) is
+      already present. */
   aalKnown: boolean;
   currentLevel: string | null | undefined;
   nextLevel: string | null | undefined;
@@ -40,8 +41,13 @@ export function decideMfaGate(input: {
   // A passkey ceremony or a remembered device already verified this person.
   if (input.passkeyStepUp || input.trustedDevice) return "allow";
   if (!input.aalKnown) {
-    if (input.emailEnrolled && !emailOk) return "challenge";
-    if (input.passkeyEnrolled) return "challenge";
+    // Alternative factor already proven for this session.
+    if (emailOk) return "allow";
+    // Known enrolled factors still have to be answered; do not skip them.
+    if (input.emailEnrolled || input.passkeyEnrolled) return "challenge";
+    // MFA-required roles: assurance unread → retryable challenge, never allow.
+    if (input.roleRequiresMfa) return "challenge";
+    // Roles that do not require MFA may continue when no factor is enrolled.
     return "allow";
   }
   const supabaseFactor = input.nextLevel === "aal2";

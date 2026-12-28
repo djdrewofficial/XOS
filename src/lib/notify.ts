@@ -130,7 +130,13 @@ async function dispatchInner(supabase: SupabaseClient, typeKey: string, ctx: Not
 
   // Event-relationship audiences → resolve against the event.
   if (eventRoleRows.length && ctx.eventId) {
-    const { data: ev } = await supabase.from("events").select("salesperson_id").eq("id", ctx.eventId).maybeSingle();
+    // salesperson_id is column-revoked from authenticated after 00269 — read via staff view / admin.
+    const { selectEventRow } = await import("@/lib/eventSource");
+    const { data: ev } = await selectEventRow<{ salesperson_id?: string | null }>(
+      supabase,
+      ctx.eventId,
+      "salesperson_id",
+    );
     const spRow = eventRoleRows.find((r) => r.audience === "event_salesperson");
     if (spRow && ev?.salesperson_id) {
       const emp = await fetchEmployee(supabase, ev.salesperson_id as string);

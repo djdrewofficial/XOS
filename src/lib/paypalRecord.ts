@@ -39,7 +39,11 @@ export async function recordPaypalPayment(
     .maybeSingle();
   if (existing) return { recorded: false, duplicate: true, base, fee };
 
-  const { data: ev } = await supabase
+  // pay_token revoked from authenticated after 00269; payment recording is
+  // server-side after capture/webhook auth — use service role for the event row.
+  const { createAdminClient } = await import("@/lib/supabase/admin");
+  const admin = createAdminClient();
+  const { data: ev } = await admin
     .from("events")
     .select("id, client_id, name, pay_token, client:clients(first_name, email)")
     .eq("id", params.eventId)

@@ -4,7 +4,7 @@ import ChangePasswordSection from "@/components/ChangePasswordSection";
 import TrustedDevicesManager from "@/components/TrustedDevicesManager";
 import { preferredMfaPhone } from "@/lib/mfaMethods";
 import { listPasskeysForCurrentUser } from "@/lib/passkeyServer";
-import { TWO_FA_REQUIRED_ROLES, type Role } from "@/lib/permissions";
+import { isOwnerEmail, TWO_FA_REQUIRED_ROLES, type Role } from "@/lib/permissions";
 import { toE164 } from "@/lib/phone";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
@@ -24,12 +24,18 @@ export default async function AccountSecurityPage() {
   if (user) {
     const { data: emp } = await supabase
       .from("employees")
-      .select("permission_tier, phone")
+      .select("permission_tier, phone, is_active")
       .eq("auth_user_id", user.id)
       .maybeSingle();
-    // no employee row ⇒ owner ⇒ treated as master_admin (matches middleware)
-    const tier = (emp?.permission_tier as Role | undefined) ?? "master_admin";
-    required = TWO_FA_REQUIRED_ROLES.has(tier);
+    // Active employee tier, else owner break-glass only (OWNER_EMAILS). A failed
+    // / missing lookup does not invent master_admin for a random login.
+    const tier =
+      emp && emp.is_active !== false && emp.permission_tier
+        ? (emp.permission_tier as Role)
+        : isOwnerEmail(user.email)
+          ? ("master_admin" as Role)
+          : null;
+    required = tier ? TWO_FA_REQUIRED_ROLES.has(tier) : false;
     profilePhone = (emp?.phone as string | null) ?? null;
   }
 

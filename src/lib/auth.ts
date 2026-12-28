@@ -79,7 +79,11 @@ async function resolveMe(sb: Client, user: { id: string; email?: string }): Prom
   // it points at a different row (same order the web used to resolve sequentially).
   const [{ data: account }, { data: empByAuth }] = await Promise.all([
     sb.from("accounts").select("account_type, employee_id").eq("auth_user_id", user.id).maybeSingle(),
-    sb.from("employees").select("id, permission_tier, landing_page").eq("auth_user_id", user.id).maybeSingle(),
+    sb
+      .from("employees")
+      .select("id, permission_tier, landing_page, is_active")
+      .eq("auth_user_id", user.id)
+      .maybeSingle(),
   ]);
 
   // External users (client / event guest) → portal, no admin screens.
@@ -99,10 +103,16 @@ async function resolveMe(sb: Client, user: { id: string; email?: string }): Prom
   if (account?.employee_id && account.employee_id !== empByAuth?.id) {
     const { data: empById } = await sb
       .from("employees")
-      .select("id, permission_tier, landing_page")
+      .select("id, permission_tier, landing_page, is_active")
       .eq("id", account.employee_id)
       .maybeSingle();
     emp = empById;
+  }
+
+  // Deactivated employees keep their row (payroll history) but lose staff access
+  // on every request — including an already-open session.
+  if (emp && emp.is_active === false) {
+    emp = null;
   }
 
   // No employee row → this user has no staff identity. DENY by default. The one

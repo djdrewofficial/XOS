@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { createAdminClient } from "@/lib/supabase/admin";
 
 /* A row the email or SMS outbox is about to deliver. bypass_comms_pause is set
    only by a booking helper a person ran by hand (including a helper that one
@@ -20,13 +21,17 @@ export function isSuppressedByCommsPause(row: CommsOutboxRow, pausedEventIds: Re
 /* Per-event "pause automated communications" helper, shared by the email + SMS
    outbox drains. Given the event ids in a claimed batch, returns the subset whose
    events have comms_paused = true, so client-facing automated messages for them
-   are suppressed. */
+   are suppressed.
+
+   Uses the service-role client: after 00269 `comms_paused` is not selectable by
+   authenticated on base events, and drains may run with a user session. */
 export async function pausedEventIdSet(
-  supabase: SupabaseClient,
+  _supabase: SupabaseClient,
   eventIds: (string | null | undefined)[],
 ): Promise<Set<string>> {
   const uniq = [...new Set(eventIds.filter((x): x is string => !!x))];
   if (uniq.length === 0) return new Set();
-  const { data } = await supabase.from("events").select("id").in("id", uniq).eq("comms_paused", true);
+  const admin = createAdminClient();
+  const { data } = await admin.from("events").select("id").in("id", uniq).eq("comms_paused", true);
   return new Set((data ?? []).map((e) => e.id as string));
 }

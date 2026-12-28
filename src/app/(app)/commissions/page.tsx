@@ -24,8 +24,10 @@ export default async function CommissionsPage({ searchParams }: { searchParams: 
   const y = parseInt(year ?? "") || new Date().getFullYear();
   const supabase = await createClient();
 
+  const { resolveEventSource } = await import("@/lib/eventSource");
+  const src = await resolveEventSource(supabase, false);
   const { data: events } = await supabase
-    .from("events")
+    .from(src.events)
     .select(
       "id, event_date, salesperson_id, archived_at, package_price_override, package_price_locked, overtime_fee, travel_fee, discount1_amount, discount2_amount, " +
         "status:event_statuses(counts_financial), package:packages(default_price), venue:venues(setup_fee), " +

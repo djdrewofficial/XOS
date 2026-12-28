@@ -11,14 +11,14 @@ import {
 } from "./actions";
 
 import { getMe } from "@/lib/auth";
-import { eventSource } from "@/lib/eventSource";
+import { resolveEventSource } from "@/lib/eventSource";
 
 export const dynamic = "force-dynamic";
 
 export default async function VenuesPage() {
   const supabase = await createClient();
   // field staff: fee-free venue view + assigned-events-only counts (00217/00218)
-  const src = eventSource(!!(await getMe(supabase))?.fieldStaff);
+  const src = await resolveEventSource(supabase, !!(await getMe(supabase))?.fieldStaff);
   const [{ data: venueRows }, { data: categories }, { data: events }] = await Promise.all([
     supabase.from(src.venues).select("*").order("name"),
     supabase.from("venue_categories").select("*").order("name"),

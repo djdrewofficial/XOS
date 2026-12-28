@@ -58,7 +58,10 @@ export function withFee(base: number, feePct: number): number {
 /** Venue-paid event (Villa Toscana / Booked EV) behind this pay token — the client
     pays the venue, never us, and must never see our numbers. */
 export async function payTokenFinancialsHidden(supabase: SupabaseClient, token: string): Promise<boolean> {
-  const { data: event } = await supabase.from("events").select("id").eq("pay_token", token).maybeSingle();
+  // pay_token is revoked from authenticated after 00269; public pay pages use admin.
+  const { createAdminClient } = await import("@/lib/supabase/admin");
+  const admin = createAdminClient();
+  const { data: event } = await admin.from("events").select("id").eq("pay_token", token).maybeSingle();
   if (!event) return false;
   const { data } = await supabase.rpc("event_financials_hidden", { p_event_id: event.id });
   return data === true;
@@ -67,7 +70,9 @@ export async function payTokenFinancialsHidden(supabase: SupabaseClient, token: 
 /** Event behind this pay token is dated before today (company timezone), so
     loadPayInfo refused it — pages say online pay is closed, not "invalid link". */
 export async function payTokenEventPast(supabase: SupabaseClient, token: string): Promise<boolean> {
-  const { data: event } = await supabase.from("events").select("event_date").eq("pay_token", token).maybeSingle();
+  const { createAdminClient } = await import("@/lib/supabase/admin");
+  const admin = createAdminClient();
+  const { data: event } = await admin.from("events").select("event_date").eq("pay_token", token).maybeSingle();
   const eventDate = (event?.event_date as string | null) ?? null;
   if (!eventDate) return false;
   return eventDateIsPast(eventDate, await loadCompanyTodayYmd(supabase));
@@ -78,7 +83,10 @@ export async function payTokenEventPast(supabase: SupabaseClient, token: string)
     With payer_model_enabled a venue-paid event stays open while the couple owes
     their own lines, and every number is the couple's side only. */
 export async function loadPayInfo(supabase: SupabaseClient, token: string): Promise<PayInfo | null> {
-  const { data: event } = await supabase
+  // Filter/select on pay_token requires service role after 00269 column revokes.
+  const { createAdminClient } = await import("@/lib/supabase/admin");
+  const admin = createAdminClient();
+  const { data: event } = await admin
     .from("events")
     .select(
       "*, client:clients(first_name, last_name, email), package:packages(default_price), venue:venues(setup_fee)"

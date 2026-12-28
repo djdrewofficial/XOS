@@ -97,7 +97,10 @@ export async function enrichOutbound(
 
   if (!msg.event_id) return finish(html);
 
-  const { data: ev } = await supabase
+  // pay_token is column-revoked from authenticated after 00269. Outbox enrichment
+  // already runs server-side after queue claim — use service role for the secret.
+  const admin = deps.createAdminClient();
+  const { data: ev } = await admin
     .from("events")
     .select("pay_token, event_type_id, event_date")
     .eq("id", msg.event_id)

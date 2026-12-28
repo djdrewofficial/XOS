@@ -217,5 +217,8 @@ export async function toggleEmployee(id: string, isActive: boolean) {
   const supabase = await createClient();
   const { error } = await supabase.from("employees").update({ is_active: isActive }).eq("id", id);
   if (error) throw new Error(error.message);
+  // Existing sessions lose staff access on the next request: getMe + middleware
+  // re-check is_active (and the permission cookie is cleared when inactive).
+  // Historical payroll rows stay attached to this employee id.
   revalidatePath("/staff/employees");
 }

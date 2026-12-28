@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { requireApiUser } from "@/lib/apiAuth";
 import { getMe } from "@/lib/auth";
-import { eventSource } from "@/lib/eventSource";
+import { resolveEventSource } from "@/lib/eventSource";
 import { calendarTimingHeader, loadMonthCalendarPayload } from "@/lib/dashboardCalendar";
 import { markMs } from "@/lib/serverTiming";
 
@@ -26,7 +26,7 @@ export async function GET(request: Request) {
 
   // Re-resolve fieldStaff via getMe (React cache) so eventSource matches widgets.
   const identity = await getMe(supabase);
-  const src = eventSource(!!identity?.fieldStaff);
+  const src = await resolveEventSource(supabase, !!identity?.fieldStaff);
 
   const tLoad0 = performance.now();
   const payload = await loadMonthCalendarPayload(supabase, m, src);

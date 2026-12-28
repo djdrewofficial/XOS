@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { getMe } from "@/lib/auth";
-import { eventSource } from "@/lib/eventSource";
+import { resolveEventSource } from "@/lib/eventSource";
 import { loadOwnPunches } from "@/lib/loadOwnPunches";
 import SaveButton from "@/components/SaveButton";
 import {
@@ -58,7 +58,7 @@ export default async function MyHoursPage() {
     );
   }
 
-  const src = eventSource(me.fieldStaff);
+  const src = await resolveEventSource(supabase, me.fieldStaff);
   const empId = me.employeeId;
 
   // Punches: same fallback as home (works before staff_shift_id exists).

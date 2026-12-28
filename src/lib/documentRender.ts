@@ -98,14 +98,19 @@ export type EventBundle = {
 };
 
 export async function loadEventBundle(supabase: SupabaseClient, eventId: string): Promise<EventBundle | null> {
+  // Event row uses service role: after 00269 authenticated cannot SELECT * (or
+  // secrets) on base events, and callers already authorized the document/payment
+  // action server-side. Related tables still use the caller's client (RLS).
+  const { createAdminClient } = await import("@/lib/supabase/admin");
+  const admin = createAdminClient();
   const [{ data: event }, { data: addons }, { data: schedule }, { data: notes }, { data: paymentRows }] = await Promise.all([
-    supabase
+    admin
       .from("events")
       .select(
         "*, client:clients(first_name, last_name, email), venue:venues(name, address, city, state, setup_fee), package:packages(name, client_facing_name, default_price, description), event_type:event_types(name)",
       )
       .eq("id", eventId)
-      .single(),
+      .maybeSingle(),
     supabase
       .from("event_addons")
       .select("quantity, price_override, price_locked, description_override, addon:addons(name, client_facing_name, description, default_price)")
