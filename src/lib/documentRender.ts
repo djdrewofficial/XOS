@@ -120,6 +120,19 @@ export async function loadEventBundle(supabase: SupabaseClient, eventId: string)
   ]);
   if (!event) return null;
 
+  // Couple-provided venue corrections (proposal confirm) overlay the directory
+  // row for client-facing copy; setup_fee stays on the shared venue.
+  const { overlayClientVenue } = await import("@/lib/proposalVenue");
+  (event as { venue?: unknown }).venue = overlayClientVenue(
+    (event as { venue?: EventBundle["event"]["venue"] }).venue ?? null,
+    event as {
+      client_venue_name?: string | null;
+      client_venue_address?: string | null;
+      client_venue_city?: string | null;
+      client_venue_state?: string | null;
+    },
+  );
+
   // Documents / quotes name Partner 1 (contract holder), not the primary client.
   const { loadContractHolderClient } = await import("@/lib/loadContractHolder");
   const holder = await loadContractHolderClient(supabase, eventId);

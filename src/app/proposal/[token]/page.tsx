@@ -53,13 +53,17 @@ export default async function ProposalPage({
         ? "Your booking agreement isn't quite set up on our end yet. Please reply to our email or text us and we'll get this finished for you right away."
         : errorCode === "invalid"
           ? "Something went wrong with that link. Please reach out and we'll send you a fresh one."
-          : null;
+          : errorCode === "unpriced"
+            ? "Your quote is still being finalized. We'll send your agreement as soon as pricing is ready."
+            : errorCode === "save"
+              ? "We couldn't save your details just now. Please try again — if it keeps happening, reply to our email or text us."
+              : null;
   const supabase = createAdminClient();
 
   const { data: event } = await supabase
     .from("events")
     .select(
-      "id, client_id, event_date, setup_time, start_time, end_time, deposit_value, venue_id, package_id, event_type_id, billing_terms, billing_terms_count, journey_type_id"
+      "id, client_id, event_date, setup_time, start_time, end_time, deposit_value, venue_id, package_id, event_type_id, billing_terms, billing_terms_count, journey_type_id, client_venue_name, client_venue_address"
     )
     .eq("pay_token", token)
     .maybeSingle();
@@ -117,7 +121,12 @@ export default async function ProposalPage({
     eventClientId: (event.client_id as string | null) ?? null,
   });
 
-  const venue = (venueRes.data ?? null) as { name?: string | null; address?: string | null } | null;
+  const directoryVenue = (venueRes.data ?? null) as { name?: string | null; address?: string | null } | null;
+  // Prefer couple-stored corrections from a prior confirm attempt (never mutate shared venues).
+  const venue = {
+    name: (event.client_venue_name as string | null) || directoryVenue?.name || null,
+    address: (event.client_venue_address as string | null) || directoryVenue?.address || null,
+  };
   const pkg = (pkgRes.data ?? null) as { allowed_splits?: number[] | null; payment_terms?: string | null; payment_terms_days?: number | null } | null;
   const allowedSplits = pkg?.allowed_splits?.length ? pkg.allowed_splits : [1, 2, 3];
   const terms = (pkg?.payment_terms as "days_before" | "net_days_after") ?? "days_before";

@@ -101,7 +101,7 @@ describe("other payment-schedule surfaces", () => {
     const mail = readFileSync(join(root, "src/lib/signing.ts"), "utf8");
     // Proposal rebuild, the agreement block, and the payment-plan email already
     // follow event_financials_hidden. The event-page banner was the gap.
-    assert.match(proposal, /bundle\?\.financialsHidden !== true/);
+    assert.match(proposal, /bundle(?:Pre)?\?\.financialsHidden !== true/);
     assert.match(docs, /if \(b\.financialsHidden\) return ""/);
     assert.match(mail, /bundle\.financialsHidden \|\| !bundle\.schedule\.length/);
   });

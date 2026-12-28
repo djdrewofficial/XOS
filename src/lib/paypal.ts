@@ -127,6 +127,39 @@ export type CaptureResult = {
   payerName: string | null;
 };
 
+export type PaypalOrderDetails = {
+  status: string | null;
+  amount: number | null;
+  currencyCode: string | null;
+  customId: string | null;
+};
+
+/** Read an order before capture — used to verify event/currency/amount while
+ *  the order is still APPROVED (audit P4: never capture a stale order). */
+export async function getPaypalOrder(
+  orderId: string
+): Promise<{ ok: true; order: PaypalOrderDetails } | { ok: false; error: string }> {
+  const c = client();
+  if (!c) return { ok: false, error: "PayPal not configured" };
+  try {
+    const orders = new OrdersController(c);
+    const { result } = await orders.getOrder({ id: orderId });
+    const unit = result.purchaseUnits?.[0];
+    const amount = unit?.amount?.value ? Number(unit.amount.value) : null;
+    return {
+      ok: true,
+      order: {
+        status: result.status ?? null,
+        amount: Number.isFinite(amount as number) ? amount : null,
+        currencyCode: unit?.amount?.currencyCode ?? null,
+        customId: (unit as { customId?: string } | undefined)?.customId ?? null,
+      },
+    };
+  } catch {
+    return { ok: false, error: "PayPal order lookup failed" };
+  }
+}
+
 /** Capture an approved order. Money only moves here; record on `completed`. */
 export async function capturePaypalOrder(
   orderId: string

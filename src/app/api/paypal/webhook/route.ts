@@ -41,16 +41,31 @@ export async function POST(req: Request) {
   }
 
   const payer = (resource.payer as { email_address?: string } | undefined) ?? undefined;
+  const related = (resource.supplementary_data as { related_ids?: { order_id?: string } } | undefined)
+    ?.related_ids;
+  const paypalOrderId = related?.order_id ?? null;
   const supabase = createAdminClient();
-  // `amount` is the GROSS captured charge (base + convenience fee). recordPaypalPayment
-  // splits the fee out so the balance is credited the base — the same as the capture
-  // endpoint (previously the webhook recorded the fee-inclusive amount → over-credit).
+  // `amount` is the GROSS captured charge (base + convenience fee). Prefer the
+  // fee_pct frozen on paypal_orders at create time (audit P4).
   await recordPaypalPayment(supabase, {
     eventId,
     chargedAmount: amount,
     captureId,
     payerEmail: payer?.email_address ?? null,
+    paypalOrderId,
   });
+
+  if (paypalOrderId) {
+    await supabase
+      .from("paypal_orders")
+      .update({
+        status: "captured",
+        capture_id: captureId,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("paypal_order_id", paypalOrderId)
+      .neq("status", "stale_rejected");
+  }
 
   return NextResponse.json({ ok: true });
 }
