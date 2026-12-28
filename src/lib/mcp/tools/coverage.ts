@@ -757,42 +757,31 @@ export const coverageTools: LiveTool[] = [
   },
   {
     name: "timesheet_approve",
-    description: "Approve and lock an hourly timesheet from punches so payroll_generate can create a payable.",
+    description:
+      "Approve and lock an hourly timesheet from punches so payroll_generate can create a payable. Same guards as timeclock_approve (open/submitted only, no self-approval, punch load errors abort).",
     scopes: ["money.payroll"],
     confirm: true,
-    inputSchema: obj({ event_staff_id: UUID }, ["event_staff_id"]),
+    inputSchema: obj({ event_staff_id: UUID, edited_by_employee_id: UUID }, ["event_staff_id"]),
     async execute(args, ctx) {
       const admin = adminOf(ctx);
       const id = s(args, "event_staff_id")!;
-      const row = await query(admin.from("event_staff").select("id, pay_type, hourly_rate_override, employee:employees!event_staff_employee_id_fkey(hourly_rate)").eq("id", id).maybeSingle()) as {
-        id: string;
-        pay_type: string | null;
-        hourly_rate_override: number | null;
-        employee: { hourly_rate?: number | null } | null;
-      } | null;
-      if (!row) throw new Error("Assignment not found.");
-      if ((row.pay_type ?? "flat") !== "hourly") throw new Error("Only hourly assignments need timesheet approval.");
-      const punches = (await query(admin.from("time_punches").select("punch_type, punched_at, deleted_at").eq("event_staff_id", id).is("deleted_at", null))) as {
-        punch_type: string;
-        punched_at: string;
-        deleted_at: string | null;
-      }[];
-      const { payableHoursFromPunches, effectiveHourlyRate, hourlyAmount } = await import("@/lib/timeClock");
-      const { data: settings } = await admin.from("time_clock_settings").select("*").eq("id", true).maybeSingle();
-      const hours = payableHoursFromPunches(punches ?? [], settings, 0);
-      const rate = effectiveHourlyRate(row, row.employee);
-      const amount = hourlyAmount(hours, rate);
-      const now = new Date().toISOString();
-      const { error } = await admin.from("event_staff").update({
-        timesheet_status: "locked",
-        timesheet_hours: hours,
-        timesheet_rate: rate,
-        timesheet_amount: amount,
-        timesheet_approved_at: now,
-        timesheet_locked_at: now,
-      }).eq("id", id);
-      if (error) throw new Error(error.message);
-      return { ok: true, hours, rate, amount };
+      const { approveTimesheets, resolveMcpPunchEditor } = await import("@/lib/timeClockOps");
+      let editorEmployeeId: string | null = s(args, "edited_by_employee_id");
+      if (!editorEmployeeId) {
+        try {
+          const ed = await resolveMcpPunchEditor(admin, ctx.token.id, null);
+          editorEmployeeId = ed.employeeId;
+        } catch {
+          editorEmployeeId = null;
+        }
+      }
+      const { results } = await approveTimesheets(admin, {
+        eventStaffIds: [id],
+        editorEmployeeId,
+      });
+      const row = results[0];
+      if (row?.error) throw new Error(row.error);
+      return { ok: true, hours: row?.hours, amount: row?.amount };
     },
   },
   {

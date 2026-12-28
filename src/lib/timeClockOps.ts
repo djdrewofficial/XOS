@@ -33,8 +33,37 @@ import {
   payableHoursFromPunches,
   type TimeClockSettingsLite,
 } from "@/lib/timeClock";
+import {
+  activePayrollPaidTotal,
+  cappedPayrollPaymentAmount,
+  payrollRemaining,
+} from "@/lib/payrollPayments";
 
 type Admin = SupabaseClient;
+
+const APPROVABLE_TIMESHEET = ["open", "submitted"] as const;
+const APPROVABLE_SHIFT = ["open", "submitted"] as const;
+
+/** Soft-void all active payments on a payable (keeps rows for audit). */
+export async function voidActivePayrollPayments(
+  admin: Admin,
+  payableId: string,
+  input: { reason: string; editorEmployeeId: string },
+) {
+  const now = new Date().toISOString();
+  const { data, error } = await admin
+    .from("payroll_payments")
+    .update({
+      voided_at: now,
+      voided_by: input.editorEmployeeId,
+      void_reason: input.reason,
+    })
+    .eq("payable_id", payableId)
+    .is("voided_at", null)
+    .select("id");
+  if (error) throw new Error(error.message);
+  return { voided: (data ?? []).length };
+}
 
 async function loadSettings(admin: Admin): Promise<TimeClockSettingsLite | null> {
   const { data } = await admin.from("time_clock_settings").select("*").eq("id", true).maybeSingle();
@@ -982,20 +1011,30 @@ export async function approveTimesheets(
   const results: { id: string; kind: string; hours?: number; amount?: number; error?: string }[] = [];
   for (const id of input.eventStaffIds ?? []) {
     try {
-      const { data: row } = await admin
+      const { data: row, error: rowErr } = await admin
         .from("event_staff")
         .select(
-          "id, pay_type, hourly_rate_override, timesheet_status, employee:employees!event_staff_employee_id_fkey(hourly_rate)",
+          "id, employee_id, pay_type, hourly_rate_override, timesheet_status, employee:employees!event_staff_employee_id_fkey(hourly_rate)",
         )
         .eq("id", id)
         .maybeSingle();
+      if (rowErr) throw new Error(rowErr.message);
       if (!row) throw new Error("Assignment not found.");
       if ((row.pay_type ?? "flat") !== "hourly") throw new Error("Only hourly assignments need timesheet approval.");
-      const { data: punches } = await admin
+      const status = (row.timesheet_status as string) ?? "open";
+      if (status === "paid") throw new Error("This timesheet was already paid.");
+      if (!(APPROVABLE_TIMESHEET as readonly string[]).includes(status)) {
+        throw new Error("Only open or submitted timesheets can be approved.");
+      }
+      if (input.editorEmployeeId && row.employee_id === input.editorEmployeeId) {
+        throw new Error("You can't approve your own timesheet.");
+      }
+      const { data: punches, error: punchErr } = await admin
         .from("time_punches")
         .select("punch_type, punched_at, deleted_at, event_staff_id, staff_shift_id")
         .eq("event_staff_id", id)
         .is("deleted_at", null);
+      if (punchErr) throw new Error(`Could not load punches: ${punchErr.message}`);
       if (
         findOpenPunch(
           (punches ?? []).map((p) => ({
@@ -1018,7 +1057,7 @@ export async function approveTimesheets(
       const rate = effectiveHourlyRate(row, emp);
       const amount = hourlyAmount(hours, rate);
       const now = new Date().toISOString();
-      const { error } = await admin
+      const { data: updated, error } = await admin
         .from("event_staff")
         .update({
           timesheet_status: "locked",
@@ -1029,8 +1068,11 @@ export async function approveTimesheets(
           timesheet_approved_at: now,
           timesheet_locked_at: now,
         })
-        .eq("id", id);
+        .eq("id", id)
+        .in("timesheet_status", [...APPROVABLE_TIMESHEET])
+        .select("id");
       if (error) throw new Error(error.message);
+      if (!updated?.length) throw new Error("Timesheet status changed; refresh and try again.");
       results.push({ id, kind: "event", hours, amount });
     } catch (e) {
       results.push({ id, kind: "event", error: e instanceof Error ? e.message : "Failed" });
@@ -1038,25 +1080,28 @@ export async function approveTimesheets(
   }
   for (const id of input.staffShiftIds ?? []) {
     try {
-      const { data: row } = await admin
+      const { data: row, error: rowErr } = await admin
         .from("staff_shifts")
         .select(
           "id, employee_id, status, checked_out_at, employee:employees!staff_shifts_employee_id_fkey(hourly_rate)",
         )
         .eq("id", id)
         .maybeSingle();
+      if (rowErr) throw new Error(rowErr.message);
       if (!row) throw new Error("Shift not found.");
-      if (row.status !== "open" && row.status !== "submitted") {
+      if (row.status === "paid") throw new Error("This shift was already paid.");
+      if (!(APPROVABLE_SHIFT as readonly string[]).includes(row.status as string)) {
         throw new Error("Only open or submitted shifts can be approved.");
       }
       if (input.editorEmployeeId && row.employee_id === input.editorEmployeeId) {
         throw new Error("You can't approve your own shift.");
       }
-      const { data: punches } = await admin
+      const { data: punches, error: punchErr } = await admin
         .from("time_punches")
         .select("punch_type, punched_at, deleted_at, staff_shift_id, event_staff_id")
         .eq("staff_shift_id", id)
         .is("deleted_at", null);
+      if (punchErr) throw new Error(`Could not load punches: ${punchErr.message}`);
       const punchRows = (punches ?? []).map((p) => ({
         punch_type: p.punch_type as string,
         punched_at: p.punched_at as string,
@@ -1071,7 +1116,7 @@ export async function approveTimesheets(
       const rate = Number(emp?.hourly_rate) || 0;
       const amount = hourlyAmount(hours, rate);
       const now = new Date().toISOString();
-      const { error } = await admin
+      const { data: updated, error } = await admin
         .from("staff_shifts")
         .update({
           status: "locked",
@@ -1083,8 +1128,11 @@ export async function approveTimesheets(
           locked_at: now,
           updated_at: now,
         })
-        .eq("id", id);
+        .eq("id", id)
+        .in("status", [...APPROVABLE_SHIFT])
+        .select("id");
       if (error) throw new Error(error.message);
+      if (!updated?.length) throw new Error("Shift status changed; refresh and try again.");
       results.push({ id, kind: "shift", hours, amount });
     } catch (e) {
       results.push({ id, kind: "shift", error: e instanceof Error ? e.message : "Failed" });
@@ -1176,13 +1224,12 @@ export async function unapproveTimesheets(
 export async function applyPayablePaidStamp(admin: Admin, payableId: string, paidAt?: string | null) {
   const { data: payable } = await admin
     .from("payroll_payables")
-    .select("id, amount_owed, payments:payroll_payments(amount)")
+    .select("id, amount_owed, payments:payroll_payments(amount, voided_at)")
     .eq("id", payableId)
     .maybeSingle();
   if (!payable) return { stamped: false };
-  const paid = ((payable.payments as { amount: number }[] | null) ?? []).reduce(
-    (s, x) => s + Number(x.amount),
-    0,
+  const paid = activePayrollPaidTotal(
+    (payable.payments as { amount: number; voided_at?: string | null }[] | null) ?? [],
   );
   if (paid + 0.001 < Number(payable.amount_owed)) return { stamped: false };
   const now = paidAt ?? new Date().toISOString();
@@ -1196,6 +1243,34 @@ export async function applyPayablePaidStamp(admin: Admin, payableId: string, pai
     .update({ status: "paid", paid_at: now, updated_at: now })
     .eq("payable_id", payableId);
   return { stamped: true };
+}
+
+/** Load payable + payments and return the amount still safe to record (never over amount_owed). */
+async function remainingOnPayable(
+  admin: Admin,
+  payableId: string,
+  requested?: number | null,
+): Promise<{ amount: number; amountOwed: number; paid: number }> {
+  const { data: payable, error } = await admin
+    .from("payroll_payables")
+    .select("id, amount_owed, payments:payroll_payments(amount, voided_at)")
+    .eq("id", payableId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!payable) throw new Error("Payable not found.");
+  const payments =
+    (payable.payments as { amount: number; voided_at?: string | null }[] | null) ?? [];
+  const paid = activePayrollPaidTotal(payments);
+  const amountOwed = Number(payable.amount_owed);
+  const amount = cappedPayrollPaymentAmount(amountOwed, payments, requested);
+  if (amount == null) {
+    throw new Error(
+      payrollRemaining(amountOwed, payments) <= 0
+        ? "Payable is already fully paid."
+        : "Payment amount must be greater than zero.",
+    );
+  }
+  return { amount, amountOwed, paid };
 }
 
 export async function markTimeClockPaid(
@@ -1215,8 +1290,10 @@ export async function markTimeClockPaid(
   const results: { id: string; kind: string; payable_id?: string; error?: string }[] = [];
 
   if (input.payableId) {
-    const amount = input.amount;
-    if (amount == null || !(amount > 0)) throw new Error("amount is required when paying a payable_id.");
+    if (input.amount == null || !(input.amount > 0)) {
+      throw new Error("amount is required when paying a payable_id.");
+    }
+    const { amount } = await remainingOnPayable(admin, input.payableId, input.amount);
     const { error } = await admin.from("payroll_payments").insert({
       payable_id: input.payableId,
       amount,
@@ -1242,8 +1319,8 @@ export async function markTimeClockPaid(
       if (st !== "locked" && st !== "approved") {
         throw new Error("Refuse: timesheet is not approved/locked. Approve before marking paid.");
       }
-      const amount = Number(row.timesheet_amount);
-      if (!(amount > 0)) throw new Error("No locked amount to pay. Approve the timesheet first.");
+      const lockedAmount = Number(row.timesheet_amount);
+      if (!(lockedAmount > 0)) throw new Error("No locked amount to pay. Approve the timesheet first.");
       let payableId = row.timesheet_payable_id as string | null;
       if (!payableId) {
         const { data: inserted, error } = await admin
@@ -1254,7 +1331,7 @@ export async function markTimeClockPaid(
             employee_id: row.employee_id,
             event_id: row.event_id,
             description: "Hourly timesheet",
-            amount_owed: amount,
+            amount_owed: lockedAmount,
             source: "auto",
           })
           .select("id")
@@ -1263,9 +1340,10 @@ export async function markTimeClockPaid(
         payableId = inserted.id as string;
         await admin.from("event_staff").update({ timesheet_payable_id: payableId }).eq("id", id);
       }
+      const { amount } = await remainingOnPayable(admin, payableId, input.amount ?? lockedAmount);
       const { error: payErr } = await admin.from("payroll_payments").insert({
         payable_id: payableId,
-        amount: input.amount ?? amount,
+        amount,
         method: input.method ?? null,
         notes: input.notes ?? null,
         paid_at: paidAt,
@@ -1291,8 +1369,8 @@ export async function markTimeClockPaid(
       if (st !== "locked" && st !== "approved") {
         throw new Error("Refuse: shift is not approved/locked. Approve before marking paid.");
       }
-      const amount = Number(row.timesheet_amount);
-      if (!(amount > 0)) throw new Error("No locked amount to pay. Approve the shift first.");
+      const lockedAmount = Number(row.timesheet_amount);
+      if (!(lockedAmount > 0)) throw new Error("No locked amount to pay. Approve the shift first.");
       let payableId = row.payable_id as string | null;
       if (!payableId) {
         const { data: inserted, error } = await admin
@@ -1303,7 +1381,7 @@ export async function markTimeClockPaid(
             employee_id: row.employee_id,
             staff_shift_id: id,
             description: "General shift",
-            amount_owed: amount,
+            amount_owed: lockedAmount,
             source: "general_shift",
           })
           .select("id")
@@ -1312,9 +1390,10 @@ export async function markTimeClockPaid(
         payableId = inserted.id as string;
         await admin.from("staff_shifts").update({ payable_id: payableId }).eq("id", id);
       }
+      const { amount } = await remainingOnPayable(admin, payableId, input.amount ?? lockedAmount);
       const { error: payErr } = await admin.from("payroll_payments").insert({
         payable_id: payableId,
-        amount: input.amount ?? amount,
+        amount,
         method: input.method ?? null,
         notes: input.notes ?? null,
         paid_at: paidAt,
@@ -1342,12 +1421,25 @@ export async function markTimeClockUnpaid(
 ) {
   if (!input.reason.trim()) throw new Error("A reason is required to unmark paid.");
   const reason = auditReason(input.tokenName, input.reason);
-  const results: { id: string; kind: string; error?: string }[] = [];
+  const results: { id: string; kind: string; voided?: number; error?: string }[] = [];
   for (const id of input.eventStaffIds ?? []) {
     try {
-      const { data: row } = await admin.from("event_staff").select("id, timesheet_status").eq("id", id).maybeSingle();
+      const { data: row } = await admin
+        .from("event_staff")
+        .select("id, timesheet_status, timesheet_payable_id")
+        .eq("id", id)
+        .maybeSingle();
       if (!row) throw new Error("Assignment not found.");
       if (row.timesheet_status !== "paid") throw new Error("Not paid.");
+      let voided = 0;
+      const payableId = row.timesheet_payable_id as string | null;
+      if (payableId) {
+        const voidResult = await voidActivePayrollPayments(admin, payableId, {
+          reason,
+          editorEmployeeId: input.editorEmployeeId,
+        });
+        voided = voidResult.voided;
+      }
       const { error } = await admin
         .from("event_staff")
         .update({
@@ -1361,20 +1453,33 @@ export async function markTimeClockUnpaid(
         event_staff_id: id,
         action: "update",
         before_row: { timesheet_status: "paid" },
-        after_row: { timesheet_status: "locked", unmark_paid_reason: reason },
+        after_row: { timesheet_status: "locked", unmark_paid_reason: reason, payments_voided: voided },
         reason,
         edited_by: input.editorEmployeeId,
       });
-      results.push({ id, kind: "event" });
+      results.push({ id, kind: "event", voided });
     } catch (e) {
       results.push({ id, kind: "event", error: e instanceof Error ? e.message : "Failed" });
     }
   }
   for (const id of input.staffShiftIds ?? []) {
     try {
-      const { data: row } = await admin.from("staff_shifts").select("id, status").eq("id", id).maybeSingle();
+      const { data: row } = await admin
+        .from("staff_shifts")
+        .select("id, status, payable_id")
+        .eq("id", id)
+        .maybeSingle();
       if (!row) throw new Error("Shift not found.");
       if (row.status !== "paid") throw new Error("Not paid.");
+      let voided = 0;
+      const payableId = row.payable_id as string | null;
+      if (payableId) {
+        const voidResult = await voidActivePayrollPayments(admin, payableId, {
+          reason,
+          editorEmployeeId: input.editorEmployeeId,
+        });
+        voided = voidResult.voided;
+      }
       const now = new Date().toISOString();
       const { error } = await admin
         .from("staff_shifts")
@@ -1387,11 +1492,11 @@ export async function markTimeClockUnpaid(
         staff_shift_id: id,
         action: "update",
         before_row: { status: "paid" },
-        after_row: { status: "locked", unmark_paid_reason: reason },
+        after_row: { status: "locked", unmark_paid_reason: reason, payments_voided: voided },
         reason,
         edited_by: input.editorEmployeeId,
       });
-      results.push({ id, kind: "shift" });
+      results.push({ id, kind: "shift", voided });
     } catch (e) {
       results.push({ id, kind: "shift", error: e instanceof Error ? e.message : "Failed" });
     }

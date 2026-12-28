@@ -13,9 +13,11 @@ import {
   logPayment,
   addManualPayable,
   removePayable,
+  voidPayablePayments,
   approveTimesheetChange,
   denyTimesheetChange,
 } from "./actions";
+import { activePayrollPaidTotal } from "@/lib/payrollPayments";
 
 export const dynamic = "force-dynamic";
 
@@ -169,19 +171,21 @@ export default async function PayrollPage({ searchParams }: { searchParams: Prom
   // ---- payables ledger for this payday ----
   const { data: payables } = await supabase
     .from("payroll_payables")
-    .select("*, employee:employees(first_name, last_name), vendor:vendors(company_name), event:events(name), payments:payroll_payments(amount)")
+    .select("*, employee:employees(first_name, last_name), vendor:vendors(company_name), event:events(name), payments:payroll_payments(amount, voided_at)")
     .eq("pay_period", period.payday)
     .order("created_at");
 
   const ledger = (payables ?? []).map((p) => {
-    const paid = ((p.payments as { amount: number }[] | null) ?? []).reduce((s, x) => s + Number(x.amount), 0);
+    const payments = (p.payments as { amount: number; voided_at?: string | null }[] | null) ?? [];
+    const paid = activePayrollPaidTotal(payments);
+    const hasHistory = payments.length > 0;
     const owed = Number(p.amount_owed);
     const emp = p.employee as { first_name?: string; last_name?: string } | null;
     const ven = p.vendor as { company_name?: string } | null;
     const payee = emp ? `${emp.first_name ?? ""} ${emp.last_name ?? ""}`.trim() : ven?.company_name ?? (p.payee_name as string) ?? "—";
     const remaining = Math.max(0, Math.round((owed - paid) * 100) / 100);
     const status = paid <= 0 ? "pending" : paid + 0.005 >= owed ? "paid" : "partial";
-    return { id: p.id as string, payee, kind: p.payee_kind as string, event: (p.event as { name?: string } | null)?.name ?? null, desc: p.description as string | null, owed, paid, remaining, status, source: p.source as string };
+    return { id: p.id as string, payee, kind: p.payee_kind as string, event: (p.event as { name?: string } | null)?.name ?? null, desc: p.description as string | null, owed, paid, remaining, status, source: p.source as string, hasHistory };
   });
   const ledgerOwed = ledger.reduce((s, r) => s + r.owed, 0);
   const ledgerPaid = ledger.reduce((s, r) => s + r.paid, 0);
@@ -328,9 +332,21 @@ export default async function PayrollPage({ searchParams }: { searchParams: Prom
                       <button className="rounded-md bg-emerald-600 px-2 py-1 text-xs font-semibold text-white hover:bg-emerald-700">Log payment</button>
                     </form>
                   )}
-                  <form action={removePayable.bind(null, r.id)}>
-                    <button className="text-xs text-red-500 hover:underline">✕</button>
-                  </form>
+                  {r.hasHistory ? (
+                    <form action={voidPayablePayments.bind(null, r.id)} className="inline">
+                      <input type="hidden" name="reason" value="Voided from payroll ledger" />
+                      <button
+                        className="text-xs text-amber-700 hover:underline dark:text-amber-300"
+                        title="Void payments (keeps history). Cannot remove payables with payment rows."
+                      >
+                        Void
+                      </button>
+                    </form>
+                  ) : (
+                    <form action={removePayable.bind(null, r.id)}>
+                      <button className="text-xs text-red-500 hover:underline" title="Remove unpaid payable">✕</button>
+                    </form>
+                  )}
                 </div>
               </li>
             ))}

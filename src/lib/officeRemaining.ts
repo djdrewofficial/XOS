@@ -378,7 +378,20 @@ export async function savePayrollSettings(db: EditorDb, input: { frequency?: str
 
 export async function saveManualPayable(db: EditorDb, input: { id?: string | null; employeeId?: string; amount?: number; delete?: boolean }) {
   if (input.delete) {
-    await must(db.from("payroll_payables").delete().eq("id", uuid(input.id, "Payable")).eq("source", "manual"), "Deleting the payable");
+    const payableId = uuid(input.id, "Payable");
+    const history = await must(
+      db.from("payroll_payments").select("id").eq("payable_id", payableId),
+      "Checking payment history",
+    );
+    if (Array.isArray(history) && history.length > 0) {
+      throw new Error(
+        "This payable has payment history and cannot be removed. Void or adjust the payments instead.",
+      );
+    }
+    await must(
+      db.from("payroll_payables").delete().eq("id", payableId).eq("source", "manual"),
+      "Deleting the payable",
+    );
     return { ok: true };
   }
   const amount = Number(input.amount);
