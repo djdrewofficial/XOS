@@ -5,7 +5,7 @@
 **Branch:** `cursor/sms-consent-silent-ghl-sync-e191`  
 **Base:** `main`  
 **Draft PR:** https://github.com/djdrewofficial/XOS/pull/162  
-**Updated commit:** _(see tip of branch after this push)_
+**Updated commit:** `bff6f5e830ffe0de92da18a9ea605647135d786d`
 
 ---
 
