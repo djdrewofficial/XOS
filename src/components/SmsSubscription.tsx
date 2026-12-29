@@ -17,6 +17,7 @@ export type SmsStatusProps = {
 const SOURCE_LABEL: Record<string, string> = {
   inbound_stop: "replied STOP",
   inbound_start: "replied START",
+  inbound_hold: "ambiguous reply — held for review",
   manual: "set by staff",
   ghl_dnd: "HighLevel DND",
 };

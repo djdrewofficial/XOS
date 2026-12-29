@@ -11,8 +11,9 @@ import { createAdminClient } from "@/lib/supabase/admin";
 // toE164 lives in lib/phone (neutral module) so lib/smsOptOut can use it without a
 // circular import back to this file. Re-exported below for existing importers.
 import { toE164 } from "@/lib/phone";
-import { isPhoneOptedOut, recordSmsOptSignal, classifySmsKeyword } from "@/lib/smsOptOut";
-import { smsMarketingDrainDecision, type MarketingHistoryRow } from "@/lib/smsMarketingConsent";
+import { applyInboundSmsConsent } from "@/lib/smsOptOut";
+import { type MarketingHistoryRow } from "@/lib/smsMarketingConsent";
+import { gateAutomatedSmsDelivery, loadConsentSyncHealth } from "@/lib/smsDeliveryGate";
 import { fetchWithTimeout } from "@/lib/fetchTimeout";
 
 /* ============ HighLevel (LeadConnector API v2) config ============
@@ -387,21 +388,21 @@ async function upsertConversationMessages(
 
   await supabase.from("hl_messages").upsert(rows, { onConflict: "id" });
 
-  // Maintain the TCPA opt-out list from inbound STOP / START replies. The
-  // monotonic signal_at guard in recordSmsOptSignal makes re-syncing old
-  // messages a no-op, so this is safe to run on every sync.
+  // Maintain the TCPA opt-out / hold list from inbound SMS. Classification is
+  // whole-message (never first-word). Monotonic signal_at + provider message id
+  // make re-syncing old or duplicate messages a no-op.
   for (const r of rows) {
     if ((r.direction ?? "").toLowerCase() !== "inbound") continue;
     if (!(r.message_type ?? "").toUpperCase().includes("SMS")) continue;
-    const kind = classifySmsKeyword(r.body);
-    if (!kind || !r.from_number) continue;
+    if (!r.from_number) continue;
     const parsed = r.date_added ? new Date(r.date_added as string | number) : null;
-    const signalAt = parsed && !isNaN(parsed.getTime()) ? parsed : undefined;
-    await recordSmsOptSignal(supabase, r.from_number, {
-      optedOut: kind === "stop",
-      source: kind === "stop" ? "inbound_stop" : "inbound_start",
-      reason: (r.body ?? "").slice(0, 60),
+    const signalAt = parsed && !isNaN(parsed.getTime()) ? parsed : null;
+    await applyInboundSmsConsent(supabase, {
+      phone: r.from_number,
+      body: r.body,
       signalAt,
+      providerMessageId: typeof r.id === "string" ? r.id : null,
+      sourcePrefix: "inbound",
     });
   }
 
@@ -1033,6 +1034,11 @@ export async function processSmsOutbox(
   // stamps bypass_comms_pause, and staff alerts (client_id null) still go out.
   const pausedEvents = await pausedEventIdSet(supabase, (queued ?? []).map((m) => m.event_id as string | null));
 
+  // Consent sync health — automated SMS blocks when sync failed or is stale so a
+  // just-received STOP cannot be raced by an outbox drain. Staff-initiated rows
+  // (bypass_comms_pause) still re-check STOP/hold/marketing but skip staleness.
+  const syncHealth = await loadConsentSyncHealth(supabase);
+
   for (const msg of queued ?? []) {
     const expected = opts?.bodySha256?.[msg.id as string];
     if (expected && createHash("sha256").update(msg.body ?? "", "utf8").digest("hex") !== expected) {
@@ -1054,36 +1060,25 @@ export async function processSmsOutbox(
       continue;
     }
 
-    // TCPA opt-out gate — the single chokepoint every queued SMS drains through
-    // (booking helpers, payment reminders, notifications, pay codes). Never text
-    // a number that replied STOP. Channel messages (IG/FB) have no phone → skip.
+    // Unified pre-delivery gate (STOP / hold / DND list / marketing / sync stale).
+    // Fail closed. Rechecked here at send time, not only at queue time.
     const channel = (msg.channel ?? "SMS") as CommChannel;
-    if (channel === "SMS" && msg.to_number && (await isPhoneOptedOut(supabase, msg.to_number))) {
-      await supabase
-        .from("sms_log")
-        .update({ status: "suppressed", error: "recipient opted out of SMS (STOP)" })
-        .eq("id", msg.id);
-      suppressed++;
-      continue;
-    }
-
-    // Marketing texts. The staff boolean applies only after a successful history
-    // read that found no rows. A missing table, missing column, timeout, or any
-    // other read error suppresses the marketing row. It is not sent and it is
-    // not left queued. Transactional messages skip this gate.
-    if (channel === "SMS" && msg.is_marketing) {
+    if (channel === "SMS") {
       const client = msg.client_id ? clientById.get(msg.client_id) : undefined;
-      const decision = smsMarketingDrainDecision({
-        isMarketing: true,
+      const decision = await gateAutomatedSmsDelivery(supabase, {
+        channel,
+        toNumber: msg.to_number,
+        isMarketing: msg.is_marketing === true,
         clientId: msg.client_id,
         legacyOptIn: client?.sms_opt_in === true,
         accountAuthUserId: msg.client_id ? accountAuthByClient.get(msg.client_id) ?? null : null,
         currentCellPhone: client?.cell_phone ?? null,
-        toNumber: msg.to_number,
         historyReadOk,
         history: msg.client_id ? historyByClient.get(msg.client_id) ?? [] : [],
+        bypassSyncStaleness: msg.bypass_comms_pause === true,
+        syncHealth,
       });
-      if (!decision.send) {
+      if (!decision.allow) {
         await supabase
           .from("sms_log")
           .update({ status: "suppressed", error: decision.error })

@@ -1,16 +1,21 @@
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { refreshConversation, syncHighLevelConversations } from "@/lib/highlevel";
-import { dispatchNotification } from "@/lib/notify";
+import {
+  readGhlSyncControls,
+  runSilentConversationRefresh,
+  runSilentConversationSync,
+} from "@/lib/ghlSilentSync";
+import { staffNotificationsAllowed, automatedResponsesAllowed, camilaAllowed } from "@/lib/ghlSyncControls";
 import { headerMatchesSecret } from "@/lib/timingSafe";
 
 /* Real-time inbound push from HighLevel (PUBLIC route — exempted in middleware).
-   Wire it in GHL: Automation → Workflow, trigger "Customer Replied" →
-   action "Custom Webhook": POST https://xos.xpressdjs.com/api/highlevel/webhook
-   with header  x-xos-key: <CRON_SECRET>.
-   The payload shape varies by trigger, so we parse defensively: refresh the
-   exact conversation when we can identify it, otherwise run a light sync.
-   Supabase Realtime then pushes the new rows into any open inbox. */
+   Auth: header x-xos-key must match CRON_SECRET (same as before).
+
+   SILENT BY DEFAULT: conversation sync is gated by
+   company_settings.ghl_conversation_sync_enabled (default OFF). Staff
+   notifications, Camila, and automated customer responses each have their own
+   flag (also default OFF) and are invoked only from this handler's gated
+   branches — never from ghlSilentSync itself. */
 
 export const dynamic = "force-dynamic";
 
@@ -39,10 +44,21 @@ export async function POST(req: Request) {
   try {
     payload = await req.json();
   } catch {
-    /* empty/non-JSON body still triggers a sync below */
+    /* empty/non-JSON body still triggers a sync below when enabled */
   }
 
   const supabase = createAdminClient();
+  const controls = await readGhlSyncControls(supabase);
+
+  if (!controls.conversationSyncEnabled) {
+    return NextResponse.json({
+      ok: true,
+      synced: false,
+      reason: "conversation_sync_disabled",
+      controls,
+    });
+  }
+
   const conversationId = findString(payload, ["conversationId", "conversation_id"]);
   const contactId = findString(payload, ["contactId", "contact_id"]);
 
@@ -56,12 +72,25 @@ export async function POST(req: Request) {
     target = data?.id ?? null;
   }
 
+  let syncResult;
   if (target) {
-    await refreshConversation(supabase, target);
-    // "Customer Replied" = an inbound message. Notify per settings (salesperson +
-    // admins). Resolve the client's most recent live event so the event's
-    // salesperson is targeted; falls back to role audiences if there's no event.
+    syncResult = await runSilentConversationRefresh(supabase, target);
+  } else {
+    syncResult = await runSilentConversationSync(supabase, { maxPages: 1, claimSeconds: 5 });
+  }
+
+  // --- Gated side effects (OFF by default; structurally outside silent sync) ---
+  const sideEffects = {
+    staffNotification: false as boolean | string,
+    automatedResponse: false as boolean | string,
+    camila: false as boolean | string,
+  };
+
+  if (staffNotificationsAllowed(controls) && target && syncResult.ran && !syncResult.error) {
+    // Dynamic import keeps notify out of the silent-sync module graph for the
+    // default-off path analysis; still only runs when the flag is explicitly on.
     try {
+      const { dispatchNotification } = await import("@/lib/notify");
       const { data: conv } = await supabase.from("hl_conversations").select("client_id").eq("id", target).maybeSingle();
       let eventId: string | null = null;
       if (conv?.client_id) {
@@ -76,14 +105,26 @@ export async function POST(req: Request) {
         eventId = (ev?.id as string | null) ?? null;
       }
       await dispatchNotification(supabase, "inbound_message", { eventId });
-    } catch {
-      /* notification is best-effort */
+      sideEffects.staffNotification = true;
+    } catch (err) {
+      sideEffects.staffNotification = err instanceof Error ? err.message : "failed";
     }
-    // bump unread so the list highlights without waiting for the next full sync
-    return NextResponse.json({ refreshed: target });
   }
 
-  // unknown/new conversation — pick it up with a light incremental sync
-  const result = await syncHighLevelConversations(supabase, { maxPages: 1, claimSeconds: 5 });
-  return NextResponse.json(result);
+  if (automatedResponsesAllowed(controls)) {
+    // Intentionally no-op until a future PR implements auto-replies.
+    sideEffects.automatedResponse = "disabled_noop";
+  }
+
+  if (camilaAllowed(controls)) {
+    // Camila stays disconnected — eligibility only lives in camilaEligibility.ts.
+    sideEffects.camila = "disabled_noop";
+  }
+
+  return NextResponse.json({
+    ok: !syncResult.error,
+    sync: syncResult,
+    sideEffects,
+    controls,
+  });
 }

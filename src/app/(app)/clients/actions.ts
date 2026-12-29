@@ -61,8 +61,10 @@ export async function setClientSmsOptOut(id: string, optedOut: boolean): Promise
   if (!c?.cell_phone) return { ok: false, error: "No mobile number on file for this client." };
   const res = await recordSmsOptSignal(supabase, c.cell_phone, {
     optedOut,
+    holdForReview: false,
     source: "manual",
     reason: optedOut ? "Opted out by staff" : "Re-subscribed by staff",
+    signalAt: new Date(),
   });
   if (!res.ok) return { ok: false, error: "That mobile number isn't a valid US number." };
   revalidatePath(`/clients/${id}`);
