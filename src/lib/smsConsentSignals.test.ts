@@ -124,7 +124,8 @@ describe("consent signal ordering (in-memory)", () => {
     assert.equal(store.get("+13055550003")?.opted_out, true);
   });
 
-  it("undated STOP only establishes epoch baseline and cannot beat a dated START", () => {
+  it("undated STOP becomes hold (never silent epoch baseline that loses to dated START)", () => {
+    // Mirrors recordSmsOptSignal: undated STOP → hold_for_review with received time.
     const store = new Map<string, Row>();
     const events: Event[] = [];
     applySignal(store, events, "+13055550004", {
@@ -134,11 +135,13 @@ describe("consent signal ordering (in-memory)", () => {
     });
     const undatedStop = applySignal(store, events, "+13055550004", {
       optedOut: true,
-      signalAt: null,
-      kind: "stop",
+      hold: true,
+      signalAt: new Date("2026-03-02T00:00:00Z"),
+      kind: "hold",
     });
-    assert.equal(undatedStop.applied, false);
-    assert.equal(store.get("+13055550004")?.opted_out, false);
+    assert.equal(undatedStop.applied, true);
+    assert.equal(store.get("+13055550004")?.hold_for_review, true);
+    assert.equal(store.get("+13055550004")?.opted_out, true);
   });
 
   it("START never implies marketing grant — classification only clears suppression", () => {

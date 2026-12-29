@@ -6,6 +6,7 @@ import {
   runSilentConversationSync,
 } from "@/lib/ghlSilentSync";
 import { staffNotificationsAllowed, automatedResponsesAllowed, camilaAllowed } from "@/lib/ghlSyncControls";
+import { classifySmsKeyword } from "@/lib/smsKeywordClassify";
 import { headerMatchesSecret } from "@/lib/timingSafe";
 
 /* Real-time inbound push from HighLevel (PUBLIC route — exempted in middleware).
@@ -14,8 +15,8 @@ import { headerMatchesSecret } from "@/lib/timingSafe";
    SILENT BY DEFAULT: conversation sync is gated by
    company_settings.ghl_conversation_sync_enabled (default OFF). Staff
    notifications, Camila, and automated customer responses each have their own
-   flag (also default OFF) and are invoked only from this handler's gated
-   branches — never from ghlSilentSync itself. */
+   flag (also default OFF). Opt-out / hold inbound bodies never trigger staff
+   alerts. Provider message ids dedupe notification attempts. */
 
 export const dynamic = "force-dynamic";
 
@@ -61,6 +62,8 @@ export async function POST(req: Request) {
 
   const conversationId = findString(payload, ["conversationId", "conversation_id"]);
   const contactId = findString(payload, ["contactId", "contact_id"]);
+  const providerMessageId = findString(payload, ["messageId", "message_id", "id"]);
+  const bodyText = findString(payload, ["body", "message", "text"]);
 
   let target: string | null = conversationId;
   if (!target && contactId) {
@@ -79,50 +82,77 @@ export async function POST(req: Request) {
     syncResult = await runSilentConversationSync(supabase, { maxPages: 1, claimSeconds: 5 });
   }
 
-  // --- Gated side effects (OFF by default; structurally outside silent sync) ---
+  // Retryable: surface sync errors so the caller / scheduler can retry.
+  if (syncResult.error) {
+    return NextResponse.json(
+      { ok: false, sync: syncResult, controls, retryable: true },
+      { status: 503 },
+    );
+  }
+
   const sideEffects = {
     staffNotification: false as boolean | string,
     automatedResponse: false as boolean | string,
     camila: false as boolean | string,
   };
 
-  if (staffNotificationsAllowed(controls) && target && syncResult.ran && !syncResult.error) {
-    // Dynamic import keeps notify out of the silent-sync module graph for the
-    // default-off path analysis; still only runs when the flag is explicitly on.
+  // Never alert staff about opt-out / hold inbound bodies (no external delivery).
+  const inboundClass = classifySmsKeyword(bodyText);
+  const suppressOptOutNotice = inboundClass === "stop" || inboundClass === "hold";
+
+  if (
+    staffNotificationsAllowed(controls) &&
+    target &&
+    syncResult.ran &&
+    !syncResult.error &&
+    !suppressOptOutNotice
+  ) {
     try {
-      const { dispatchNotification } = await import("@/lib/notify");
-      const { data: conv } = await supabase.from("hl_conversations").select("client_id").eq("id", target).maybeSingle();
-      let eventId: string | null = null;
-      if (conv?.client_id) {
-        const { data: ev } = await supabase
-          .from("events")
-          .select("id")
-          .eq("client_id", conv.client_id)
-          .is("archived_at", null)
-          .order("event_date", { ascending: false })
-          .limit(1)
-          .maybeSingle();
-        eventId = (ev?.id as string | null) ?? null;
+      // Dedupe by provider message id via rate-limit table (no new migration).
+      if (providerMessageId) {
+        const { isRateLimited, recordRateHit } = await import("@/lib/rateLimit");
+        const key = `inbound_notice:${providerMessageId}`;
+        if (await isRateLimited(supabase, key, "ghl_webhook", 1, 30 * 24 * 60 * 60 * 1000)) {
+          sideEffects.staffNotification = "duplicate_suppressed";
+        } else {
+          await recordRateHit(supabase, key, "ghl_webhook", 30 * 24 * 60 * 60 * 1000);
+        }
       }
-      await dispatchNotification(supabase, "inbound_message", { eventId });
-      sideEffects.staffNotification = true;
+      if (sideEffects.staffNotification !== "duplicate_suppressed") {
+        const { dispatchNotification } = await import("@/lib/notify");
+        const { data: conv } = await supabase.from("hl_conversations").select("client_id").eq("id", target).maybeSingle();
+        let eventId: string | null = null;
+        if (conv?.client_id) {
+          const { data: ev } = await supabase
+            .from("events")
+            .select("id")
+            .eq("client_id", conv.client_id)
+            .is("archived_at", null)
+            .order("event_date", { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          eventId = (ev?.id as string | null) ?? null;
+        }
+        await dispatchNotification(supabase, "inbound_message", { eventId });
+        sideEffects.staffNotification = true;
+      }
     } catch (err) {
       sideEffects.staffNotification = err instanceof Error ? err.message : "failed";
     }
+  } else if (suppressOptOutNotice) {
+    sideEffects.staffNotification = "opt_out_notice_suppressed";
   }
 
   if (automatedResponsesAllowed(controls)) {
-    // Intentionally no-op until a future PR implements auto-replies.
     sideEffects.automatedResponse = "disabled_noop";
   }
 
   if (camilaAllowed(controls)) {
-    // Camila stays disconnected — eligibility only lives in camilaEligibility.ts.
     sideEffects.camila = "disabled_noop";
   }
 
   return NextResponse.json({
-    ok: !syncResult.error,
+    ok: true,
     sync: syncResult,
     sideEffects,
     controls,

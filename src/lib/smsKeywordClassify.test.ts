@@ -63,11 +63,35 @@ describe("classifySmsKeyword — no consent change (false positives)", () => {
 });
 
 describe("classifySmsKeyword — ambiguous hold", () => {
-  for (const body of ["too many texts", "demasiados mensajes", "please text less"]) {
+  for (const body of ["too many texts", "demasiados mensajes", "please text less", "Text me less"]) {
     it(`holds on ${JSON.stringify(body)}`, () => {
       assert.equal(classifySmsKeyword(body), "hold");
     });
   }
+});
+
+describe("classifySmsKeyword — Codex NL regressions (apostrophe / polite / negation)", () => {
+  it('opts out on straight-apostrophe "Don\'t text me"', () => {
+    assert.equal(classifySmsKeyword("Don't text me"), "stop");
+  });
+  it("opts out on curly-apostrophe Don’t text me", () => {
+    assert.equal(classifySmsKeyword("Don’t text me"), "stop");
+  });
+  it('opts out on "Stop please"', () => {
+    assert.equal(classifySmsKeyword("Stop please"), "stop");
+  });
+  it('holds on "Text me less" without treating it as STOP', () => {
+    assert.equal(classifySmsKeyword("Text me less"), "hold");
+  });
+  it('does NOT opt out on "Don\'t stop texting me" — hold if uncertain', () => {
+    assert.equal(classifySmsKeyword("Don't stop texting me"), "hold");
+  });
+  it('does NOT opt out on curly "Don’t stop texting me"', () => {
+    assert.equal(classifySmsKeyword("Don’t stop texting me"), "hold");
+  });
+  it('does NOT opt out on "Do not stop texting me"', () => {
+    assert.equal(classifySmsKeyword("Do not stop texting me"), "hold");
+  });
 });
 
 describe("foldSmsText", () => {

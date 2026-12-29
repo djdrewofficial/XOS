@@ -59,14 +59,22 @@ export async function setClientSmsOptOut(id: string, optedOut: boolean): Promise
   await requireModule("clients", "edit", { mode: "throw", supabase });
   const { data: c } = await supabase.from("clients").select("cell_phone").eq("id", id).maybeSingle();
   if (!c?.cell_phone) return { ok: false, error: "No mobile number on file for this client." };
-  const res = await recordSmsOptSignal(supabase, c.cell_phone, {
+  // Consent RPC is service_role-only (00276); write via admin after staff auth above.
+  const res = await recordSmsOptSignal(createAdminClient(), c.cell_phone, {
     optedOut,
     holdForReview: false,
     source: "manual",
     reason: optedOut ? "Opted out by staff" : "Re-subscribed by staff",
     signalAt: new Date(),
   });
-  if (!res.ok) return { ok: false, error: "That mobile number isn't a valid US number." };
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: res.error?.includes("invalid")
+        ? "That mobile number isn't a valid US number."
+        : (res.error ?? "Consent update failed — retry shortly."),
+    };
+  }
   revalidatePath(`/clients/${id}`);
   return { ok: true };
 }

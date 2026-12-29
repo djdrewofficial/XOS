@@ -7,12 +7,12 @@ import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
-  syncHighLevelConversations,
   processSmsOutbox,
   refreshConversation,
   findConversationIdByContact,
   toE164,
 } from "@/lib/highlevel";
+import { runSilentConversationSync } from "@/lib/ghlSilentSync";
 import { buildDocumentHtml } from "@/lib/documentHtml";
 import { htmlToPdf } from "@/lib/pdf";
 import type { ActiveThread, ConvRow } from "@/components/InboxShell";
@@ -100,11 +100,9 @@ export async function loadMoreConversations(beforeIso: string): Promise<ConvRow[
 
 export async function syncInbox(full?: boolean) {
   await requireModule("inbox", "view", { mode: "throw" });
-  const supabase = await createClient();
-  // the mirror sync writes every conversation; a field-staff session may only
-  // touch its DJ clients' rows (00218), so it syncs service-role (no data returned)
-  const scope = await fieldStaffClientScope(supabase);
-  await syncHighLevelConversations(scope ? createAdminClient() : supabase, { full: scope ? false : full });
+  // Always service-role through silent sync so conversation sync stays independent
+  // of notifications / Camila / auto-replies (company_settings flags default OFF).
+  await runSilentConversationSync(createAdminClient(), { full: !!full });
   revalidatePath("/inbox");
 }
 

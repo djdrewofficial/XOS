@@ -4,6 +4,8 @@ import {
   CONSENT_SYNC_STALE_MS,
   decideAutomatedSmsDelivery,
   evaluateConsentSyncHealth,
+  evaluateDndFreshness,
+  resolveSyncEnabledFlag,
 } from "./smsDeliveryGate.ts";
 
 const healthy = { ok: true, stale: false, lastSuccessAt: "2026-12-29T00:00:00Z", lastError: null };
@@ -25,15 +27,13 @@ describe("evaluateConsentSyncHealth", () => {
       nowMs: Date.parse("2026-12-29T12:01:00Z"),
     });
     assert.equal(h.ok, false);
-    assert.match(h.reason ?? "", /failed/);
   });
 
   it("fails when stale beyond threshold", () => {
-    const now = Date.parse("2026-12-29T12:20:00Z");
     const h = evaluateConsentSyncHealth({
       lastConsentSyncAt: "2026-12-29T12:00:00Z",
       lastConsentSyncOk: true,
-      nowMs: now,
+      nowMs: Date.parse("2026-12-29T12:20:00Z"),
       staleMs: CONSENT_SYNC_STALE_MS,
     });
     assert.equal(h.ok, false);
@@ -41,18 +41,55 @@ describe("evaluateConsentSyncHealth", () => {
   });
 
   it("passes when recent and ok", () => {
-    const now = Date.parse("2026-12-29T12:05:00Z");
     const h = evaluateConsentSyncHealth({
       lastConsentSyncAt: "2026-12-29T12:00:00Z",
       lastConsentSyncOk: true,
-      nowMs: now,
+      nowMs: Date.parse("2026-12-29T12:05:00Z"),
     });
     assert.equal(h.ok, true);
   });
 });
 
+describe("resolveSyncEnabledFlag", () => {
+  it("treats failed read as unverified (not disabled)", () => {
+    const f = resolveSyncEnabledFlag({ data: null, error: { message: "Read failed" } });
+    assert.equal(f.mode, "unverified");
+    assert.equal(f.enabled, false);
+  });
+
+  it("treats missing row as unverified", () => {
+    const f = resolveSyncEnabledFlag({ data: null, error: null });
+    assert.equal(f.mode, "unverified");
+  });
+
+  it("detects missing column as migration_pending", () => {
+    const f = resolveSyncEnabledFlag({
+      data: null,
+      error: { message: "column ghl_conversation_sync_enabled does not exist" },
+    });
+    assert.equal(f.mode, "migration_pending");
+  });
+
+  it("recognizes intentional disable", () => {
+    const f = resolveSyncEnabledFlag({
+      data: { ghl_conversation_sync_enabled: false },
+      error: null,
+    });
+    assert.equal(f.mode, "disabled");
+  });
+
+  it("recognizes enabled", () => {
+    const f = resolveSyncEnabledFlag({
+      data: { ghl_conversation_sync_enabled: true },
+      error: null,
+    });
+    assert.equal(f.mode, "enabled");
+    assert.equal(f.enabled, true);
+  });
+});
+
 describe("decideAutomatedSmsDelivery", () => {
-  it("blocks on stale sync before send", () => {
+  it("requeues on stale sync (does not suppress/drop)", () => {
     const d = decideAutomatedSmsDelivery({
       channel: "SMS",
       toNumber: "+13055551212",
@@ -62,10 +99,13 @@ describe("decideAutomatedSmsDelivery", () => {
       marketing: marketingOk,
     });
     assert.equal(d.allow, false);
-    if (!d.allow) assert.equal(d.kind, "sync_stale");
+    if (!d.allow) {
+      assert.equal(d.kind, "sync_stale");
+      assert.equal(d.disposition, "requeue");
+    }
   });
 
-  it("blocks on STOP / hold suppression", () => {
+  it("suppresses on STOP", () => {
     const d = decideAutomatedSmsDelivery({
       channel: "SMS",
       toNumber: "+13055551212",
@@ -75,10 +115,10 @@ describe("decideAutomatedSmsDelivery", () => {
       marketing: marketingOk,
     });
     assert.equal(d.allow, false);
-    if (!d.allow) assert.equal(d.kind, "suppression");
+    if (!d.allow) assert.equal(d.disposition, "suppress");
   });
 
-  it("fails closed on consent lookup error", () => {
+  it("requeues on consent lookup failure", () => {
     const d = decideAutomatedSmsDelivery({
       channel: "SMS",
       toNumber: "+13055551212",
@@ -88,10 +128,10 @@ describe("decideAutomatedSmsDelivery", () => {
       marketing: marketingOk,
     });
     assert.equal(d.allow, false);
-    if (!d.allow) assert.equal(d.kind, "lookup_failed");
+    if (!d.allow) assert.equal(d.disposition, "requeue");
   });
 
-  it("blocks marketing without consent", () => {
+  it("suppresses marketing without consent", () => {
     const d = decideAutomatedSmsDelivery({
       channel: "SMS",
       toNumber: "+13055551212",
@@ -101,10 +141,10 @@ describe("decideAutomatedSmsDelivery", () => {
       marketing: { send: false, error: "no SMS marketing consent on file" },
     });
     assert.equal(d.allow, false);
-    if (!d.allow) assert.equal(d.kind, "marketing");
+    if (!d.allow) assert.equal(d.disposition, "suppress");
   });
 
-  it("allows transactional when healthy and not suppressed", () => {
+  it("requeues when DND unavailable", () => {
     const d = decideAutomatedSmsDelivery({
       channel: "SMS",
       toNumber: "+13055551212",
@@ -112,25 +152,54 @@ describe("decideAutomatedSmsDelivery", () => {
       sync: healthy,
       suppression: allowedSuppression,
       marketing: marketingOk,
+      dnd: { status: "unavailable", reason: "GHL SMS DND status unavailable" },
     });
-    assert.equal(d.allow, true);
+    assert.equal(d.allow, false);
+    if (!d.allow) {
+      assert.equal(d.kind, "dnd_unavailable");
+      assert.equal(d.disposition, "requeue");
+    }
   });
 
-  it("models STOP-before-pending-text: sync ok + suppression blocks delivery", () => {
-    // Pending outbox row claimed after silent sync applied STOP.
+  it("suppresses when DND active", () => {
     const d = decideAutomatedSmsDelivery({
       channel: "SMS",
       toNumber: "+13055551212",
       isMarketing: false,
       sync: healthy,
-      suppression: {
-        ok: true,
-        blocked: true,
-        phone: "+13055551212",
-        reason: "recipient opted out of SMS (STOP)",
-      },
+      suppression: allowedSuppression,
       marketing: marketingOk,
+      dnd: { status: "active", checkedAt: "2026-12-29T12:00:00Z", reason: "DND" },
     });
     assert.equal(d.allow, false);
+    if (!d.allow) assert.equal(d.kind, "dnd_active");
+  });
+
+  it("allows transactional when healthy, clear DND, not suppressed", () => {
+    const d = decideAutomatedSmsDelivery({
+      channel: "SMS",
+      toNumber: "+13055551212",
+      isMarketing: false,
+      sync: healthy,
+      suppression: allowedSuppression,
+      marketing: marketingOk,
+      dnd: { status: "clear", checkedAt: "2026-12-29T12:00:00Z" },
+    });
+    assert.equal(d.allow, true);
+  });
+});
+
+describe("evaluateDndFreshness", () => {
+  it("marks missing observation unavailable", () => {
+    assert.equal(evaluateDndFreshness({ dndActive: null, checkedAt: null }).status, "unavailable");
+  });
+  it("marks old observation stale", () => {
+    const d = evaluateDndFreshness({
+      dndActive: false,
+      checkedAt: "2026-12-29T11:00:00Z",
+      nowMs: Date.parse("2026-12-29T12:00:00Z"),
+      staleMs: 5 * 60 * 1000,
+    });
+    assert.equal(d.status, "stale");
   });
 });

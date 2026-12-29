@@ -4,123 +4,117 @@
 
 **Branch:** `cursor/sms-consent-silent-ghl-sync-e191`  
 **Base:** `main`  
-**Draft PR:** https://github.com/djdrewofficial/XOS/pull/162
+**Draft PR:** https://github.com/djdrewofficial/XOS/pull/162  
+**Updated commit:** _(see tip of branch after this push)_
 
 ---
 
-## 1. Issues discovered (with file/line references)
+## Revision note (Codex review of 248034a)
 
-### A. First-word consent false positives (`src/lib/smsOptOut.ts`, pre-change)
+This handoff supersedes the first draft. Changes address:
 
-`classifySmsKeyword()` took the **first whitespace-separated token** of any inbound body and matched it against STOP/START keyword lists:
+1. Natural-language false negatives / reversed intent (apostrophes, “Stop please”, “Text me less”, “Don’t stop texting me”)
+2. Fail-closed sync enablement reads; requeue vs suppress; single-thread refresh must not clear global failure
+3. Fresh GHL SMS DND before automated send; auth OTP exception documented
+4. Advisory-locked consent RPC (STOP wins ties); undated STOP → hold; no non-atomic fallback
+5. All inbox sync entry points through silent sync; mocked integration tests + **local Postgres concurrency EXECUTED**
 
-```ts
-const first = t.split(/\s+/)[0].replace(/[^A-Z]/g, "");
-if (STOP_KEYWORDS.includes(t) || STOP_KEYWORDS.includes(first)) return "stop";
-if (START_KEYWORDS.includes(t) || START_KEYWORDS.includes(first)) return "start";
-```
+---
 
-**Impact:**
+## 1. Issues discovered (original + Codex)
 
-| Message | Old result | Correct |
+| Issue | Location | Fix |
 |---|---|---|
-| `Start time is 6 PM` | `start` (resubscribe) | no change |
-| `Start with cocktail hour` | `start` | no change |
-| `Stop by at 5` | `stop` | no change |
-| `Cancel my consultation` | `stop` (CANCEL keyword) | no change |
-| `YES` / `Sí` | no change (already) | no change |
-
-Also: `START_KEYWORDS` included `SUBSCRIBE` / `OPTIN`, which are not deliberate standalone resubscribe commands per the new policy (only `START` / `UNSTOP`).
-
-### B. Missing timestamps invent “fresh” permission (`src/lib/highlevel.ts` ~398–405, `recordSmsOptSignal`)
-
-When `date_added` was missing, sync passed `signalAt: undefined`, and `recordSmsOptSignal` defaulted to `new Date()`. Re-syncing an **undated historical START** could clear a newer STOP.
-
-### C. Webhook mixed sync + staff notifications (`src/app/api/highlevel/webhook/route.ts`)
-
-Same `POST` handler called `refreshConversation` / `syncHighLevelConversations` **and** `dispatchNotification(..., "inbound_message")` with no independent kill switch. Any re-enabled GHL webhook would notify staff.
-
-### D. Outbox drained SMS before conversation sync (`src/app/api/cron/send-outbox/route.ts`)
-
-Order was: `processOutbox` → `processSmsOutbox` → … → `syncHighLevelConversations`. A STOP received seconds earlier could still be unseen when automated SMS drained.
-
-### E. No fail-closed path for consent lookup errors
-
-`isPhoneOptedOut` treated missing rows as subscribed (OK for transactional default) but also treated **query failures** like “not opted out” (fail open). Automated delivery must fail closed.
-
-### F. No hold-for-review, no audit history, no atomic apply
-
-Ambiguous opt-out language was ignored. Concurrent upserts were read-then-write. No `sms_consent_events` trail. No provider-message idempotency.
-
-### G. Camila
-
-No Camila agent wiring existed in code (only unrelated name strings in fixtures). Architecture needed a pure eligibility module + OFF flags before any future connection.
+| First-word consent false positives | old `classifySmsKeyword` | Whole-message + phrases |
+| Apostrophe split (`Don't` → `don t`) | `normalizeForPhrases` | Strip apostrophes (straight + curly) |
+| `"Stop please"` missed | classifier | Politeness trailing + exact phrases |
+| `"Text me less"` missed | HOLD_PHRASES | Added |
+| `"Don't stop texting me"` → STOP | substring match | Negation patterns → **hold** |
+| Settings read failure treated as disabled | `loadConsentSyncHealth` | `resolveSyncEnabledFlag` modes |
+| Single refresh marked global healthy | `ghlSilentSync` | Refresh never `markConsentSync(true)` |
+| Fetch/write/consent errors hidden | `highlevel` sync | Propagate; watermark only on durable complete |
+| Undated STOP used epoch (could lose) | `smsOptOut` | Undated STOP/ambiguous → **hold** |
+| Non-atomic RPC fallback | `smsOptOut` | Removed; RPC failure → `ok:false` |
+| First-insert race (no row to lock) | `00276` | `pg_advisory_xact_lock(hashtextextended(phone))` |
+| Equal-timestamp START over STOP | `00276` | STOP wins ties |
+| Outbox before sync | `send-outbox` | Sync moved to `/api/cron/sync-inbox` |
+| Inbox tick/page bypassed silent controls | inbox routes | All use `runSilentConversationSync` |
 
 ---
 
-## 2. Implemented changes
+## 2. Verification matrix
 
-### Consent classification (pure)
+### EXECUTED
 
-- **New** `src/lib/smsKeywordClassify.ts` — whole-message CTIA keywords, bilingual EN/ES phrases, accent-insensitive folding, ambiguous → `hold`. Never first-word.
-- `src/lib/smsOptOut.ts` re-exports classifier; adds `checkSmsSuppression` (fail closed), `applyInboundSmsConsent`, hold support, timestamp / duplicate rules, RPC-first apply with client fallback.
+| Case | How |
+|---|---|
+| EN/ES opt-outs, false positives, START/UNSTOP | `smsKeywordClassify.test.ts` |
+| Codex NL regressions (apostrophe, Stop please, Text me less, Don’t stop…) | same |
+| Sync enablement: failed read / missing row / missing column / disabled / enabled | `smsDeliveryGate.test.ts` |
+| Requeue vs suppress (stale sync, STOP, DND unavailable/active) | same |
+| Camila eligibility (flag OFF, quiet hours) | `camilaEligibility.test.ts` |
+| Silent-sync import / inbox wiring architecture | `ghlSilentSync.architecture.test.ts`, `consentSync.integration.test.ts` |
+| Mocked transport: un-mocked `fetch` fails suite | `consentSync.integration.test.ts` |
+| **Local Postgres concurrency** (advisory lock, STOP wins tie, duplicate provider id, parallel first insert) | `scripts/sms-consent-concurrency-local.sh` → **PASS** |
+| `tsc --noEmit` | clean |
+| eslint on changed files | clean except pre-existing `Date.now` purity warning on inbox page (unchanged logic) |
 
-### Pre-delivery gate
+### INSPECTED ONLY
 
-- **New** `src/lib/smsDeliveryGate.ts` — sync health + suppression + marketing combine; `CONSENT_SYNC_STALE_MS = 15 minutes`.
-- `processSmsOutbox` in `src/lib/highlevel.ts` calls `gateAutomatedSmsDelivery` immediately before send. Staff-initiated rows (`bypass_comms_pause`) skip **staleness** only; STOP/hold/marketing still apply.
-- Staleness is enforced **only when** `ghl_conversation_sync_enabled === true` (so turning sync off does not freeze all automated SMS before launch).
+| Item | Notes |
+|---|---|
+| Live GHL DND API shape | `fetchContactSmsDnd` reads `contact.dnd` / `dndSettings.SMS.status`; not live-called |
+| Webhook opt-out notice suppression + rate-limit dedupe | Code path inspected + unit wiring; not hit against real GHL |
+| Netlify deploy preview from CI | Prior CI green on earlier SHA; this revision re-pushes draft |
 
-### Silent sync separation
+### UNVERIFIED
 
-- **New** `src/lib/ghlSyncControls.ts` — four flags, all default OFF.
-- **New** `src/lib/ghlSilentSync.ts` — sync/refresh only; **no** notify / outbox / Camila / Mailgun imports.
-- **Rewrote** `src/app/api/highlevel/webhook/route.ts` — auth unchanged (`x-xos-key` / `CRON_SECRET`); sync gated; notifications only via dynamic import when `staffNotificationsAllowed`.
-- **New** `src/app/api/cron/sync-inbox/route.ts` — dedicated authenticated sync (Bearer `CRON_SECRET` or `cron_auth.token`).
-- **Updated** `src/app/api/cron/send-outbox/route.ts` — removed conversation sync entirely.
+| Item | Why |
+|---|---|
+| End-to-end against production/shared Supabase | Hard rule: no shared DB |
+| Real HighLevel API round-trips | Hard rule: no GHL calls |
+| Real outbound SMS / Mailgun / Camila | Hard rule: mocked only |
+| Full `npm test` suite | Many **pre-existing** failures unrelated to this PR (migration/pg fixtures, etc.) |
 
-### Camila prep (disconnected)
+### Pre-existing test failures (not introduced here)
 
-- **New** `src/lib/camilaEligibility.ts` — pure eligibility decision (consent/DND, booked, consultation, handoff, active events, duplicates, prefs, quiet hours America/New_York, EN/ES). Feature flag OFF. **Zero** Camila calls / sends.
-
-### Proposed migrations (NOT applied)
-
-1. `supabase/migrations/00276_sms_consent_hardening.sql`
-2. `supabase/migrations/00277_ghl_sync_controls.sql`
-
-### Tests
-
-- `smsKeywordClassify.test.ts`, `smsDeliveryGate.test.ts`, `ghlSyncControls.test.ts`, `camilaEligibility.test.ts`, `smsConsentSignals.test.ts`, `ghlSilentSync.architecture.test.ts`
-- Updated `aiConsent.test.ts` wiring assertion for `gateAutomatedSmsDelivery`
-
----
-
-## 3. Branch & draft PR
-
-- Branch: `cursor/sms-consent-silent-ghl-sync-e191`
-- Draft PR URL: https://github.com/djdrewofficial/XOS/pull/162 (must remain draft)
+Full `npm test` previously showed ~39 failures (migration replay, library, mcp, notify, etc.). Targeted consent/sync suite is the gate for this PR.
 
 ---
 
-## 4. Proposed database migrations (NOT applied)
+## 3. HighLevel DND freshness design
 
-| Order | File | Purpose |
+1. **When:** Immediately before automated SMS send in `processSmsOutbox`, **after** contact upsert/resolve (`fetchContactSmsDnd(contactId)`).
+2. **Source:** `GET /contacts/{id}` → `dnd` / `dndSettings.SMS.status` (`active` / `permanent` / `yes` ⇒ blocked).
+3. **Freshness:** Observation stamped `checkedAt=now`; `evaluateDndFreshness` treats missing/invalid as `unavailable`, age &gt; `GHL_DND_STALE_MS` (5 min) as `stale`.
+4. **Disposition:**
+   - DND **active** → `suppress` (definitive)
+   - DND **unavailable/stale** → `requeue` (row returns to `queued` with error; **not dropped**)
+5. **XOS suppression** (`sms_opt_outs` / hold) still checked first; both must clear.
+
+### Auth-code exception (owner review required)
+
+`sendDirectSms` (Supabase Auth Send SMS hook / OTP login) **intentionally bypasses** the outbox + this delivery gate so login codes are not written to `sms_log` or blocked by marketing/STOP sync staleness.  
+**Legal/product decision:** confirm whether STOP / GHL DND should eventually block OTP. Until then, document as a deliberate exception — do not silently change without Drew’s approval.
+
+---
+
+## 4. Proposed migrations (still NOT applied)
+
+| Order | File | Changes in this revision |
 |---|---|---|
-| 1 | `00276_sms_consent_hardening.sql` | `hold_for_review`, `provider_message_id` on `sms_opt_outs`; `sms_consent_events` audit table; `apply_sms_opt_signal()` atomic RPC |
-| 2 | `00277_ghl_sync_controls.sql` | `company_settings.ghl_*` flags (all `default false`); `hl_sync_state.last_consent_sync_*` health columns |
+| 1 | `00276_sms_consent_hardening.sql` | Advisory lock; STOP wins equal `signal_at`; in-txn dedupe; audit once; **service_role only** (revoke public/anon/authenticated); resilient when roles missing locally |
+| 2 | `00277_ghl_sync_controls.sql` | Unchanged intent — flags default false + `last_consent_sync_*` |
 
-**Safe apply order:** 00276 → 00277.  
-**Do not apply** until Drew approves. Dev and prod share project `qjnzicqvzmvwryisjvip`.
-
-Before any apply on shared prod: `npm run db:snapshot` (needs `SUPABASE_DB_URL`) per `docs/db-recovery-runbook.md`.
+**Apply order:** 00276 → 00277 after `npm run db:snapshot`.  
+**Do not apply** until Drew approves.
 
 ---
 
-## 5. Test results
-
-Commands (isolated; mocked / pure — no Supabase, no HighLevel, no outbound):
+## 5. Test results (this revision)
 
 ```bash
+# Unit / integration (mocked)
 node --import ./scripts/register-ts-ext.mjs --experimental-strip-types \
   --experimental-detect-module --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \
   src/lib/smsKeywordClassify.test.ts \
@@ -129,153 +123,69 @@ node --import ./scripts/register-ts-ext.mjs --experimental-strip-types \
   src/lib/camilaEligibility.test.ts \
   src/lib/smsConsentSignals.test.ts \
   src/lib/ghlSilentSync.architecture.test.ts \
+  src/lib/consentSync.integration.test.ts \
   src/lib/aiConsent.test.ts
+# → 110 pass / 0 fail
+
+# Local disposable Postgres concurrency
+sudo -u postgres ./scripts/sms-consent-concurrency-local.sh
+# → sms-consent-concurrency-local: PASS
+
+./node_modules/.bin/tsc --noEmit   # clean
 ```
-
-**Result:** 85 tests, 85 pass, 0 fail.
-
-```bash
-./node_modules/.bin/tsc --noEmit   # clean (exit 0)
-npx eslint <changed files>         # clean (exit 0)
-```
-
-**Assertions covered:** EN/ES opt-outs, false-positive sentences, START/UNSTOP only, hold phrases, duplicate/historical signals, missing timestamps, concurrent ordering, DND/suppression gate, failed lookups, stale sync, STOP-before-pending-text model, silent-sync import boundaries, Camila flag OFF / no send imports.
-
-**Not run against live DB or GHL** (by design).
 
 ---
 
 ## 6. Remaining risks & launch blockers
 
-1. **Migrations unapplied** — hold column, audit table, RPC, sync flags, consent-sync health columns absent in prod until 00276/00277 are applied. Code degrades (RPC fallback; staleness inactive while sync flag off).
-2. **Silent sync defaults OFF** — enabling requires an explicit `company_settings` update after migration.
-3. **Staleness gate** — once sync is enabled, automated SMS blocks if sync fails or is older than 15 minutes. Staff replies with `bypass_comms_pause` still send (after STOP/hold/marketing checks).
-4. **GHL contact DND live lookup** — XOS honors `sms_opt_outs` (including historical `ghl_dnd` source) at send time; this PR does **not** call GHL `dndSettings` on every send. Future improvement: sync DND into `sms_opt_outs` during silent sync.
-5. **Auth OTP (`sendDirectSms`)** — still bypasses the outbox / marketing / STOP gate (existing design for login codes). Confirm legal posture before changing.
-6. **Camila** — eligibility only; connecting would be a separate, reviewed change with flags still default OFF.
-7. **Do not re-enable** GHL workflows “Inbound SMS Alert to Xpress Leads” or “Website SMS Instant Webhook” as part of silent sync (already disabled; leave untouched). Use a **new** Custom Webhook action only for XOS silent sync if needed.
-8. **Full `npm test` suite** has many pre-existing failures unrelated to this PR (migration/pg fixtures, etc.). Gate this PR on the targeted suite + `tsc` + eslint above.
+1. Migrations unapplied — consent RPC / hold columns / sync flags absent until apply.
+2. Once `ghl_conversation_sync_enabled=true`, automated SMS **requeues** if sync failed/stale/unverified.
+3. Staff manual opt-out uses **admin client** after RBAC (RPC is service_role-only).
+4. Auth OTP exception (above).
+5. Live DND field names may vary by GHL account — verify with one dry contact fetch in a controlled window before launch.
+6. Disabled GHL workflows stay disabled; use a **new** Custom Webhook only for silent sync.
 
 ---
 
-## 7. Exact steps for Codex — reconnect HighLevel for SILENT sync only
+## 7. Codex — silent sync reconnect (unchanged intent)
 
-**Goal:** inbound conversations + consent updates flow into XOS with **zero** staff notifications, **zero** outbound queues, **zero** Camila.
+1. Snapshot DB → apply 00276 → 00277.  
+2. Confirm all `ghl_*` flags false.  
+3. `update company_settings set ghl_conversation_sync_enabled = true` only.  
+4. Schedule `GET/POST /api/cron/sync-inbox` with `Authorization: Bearer <CRON_SECRET>` every 2–5 min.  
+5. Optional webhook: `POST /api/highlevel/webhook` + header `x-xos-key: <CRON_SECRET>`.  
+6. Verify: no new queued SMS from webhook, no inbound_message bells, `last_consent_sync_ok=true`, Camila flag false.  
+7. Leave staff notifications / Camila / auto-replies **OFF**.
 
-### Prerequisites
-
-1. Drew has approved this draft PR approach.
-2. Apply migrations in order on the shared project (after `npm run db:snapshot`):
-   - `00276_sms_consent_hardening.sql`
-   - `00277_ghl_sync_controls.sql`
-3. Confirm flags are still false:
-
-```sql
-select ghl_conversation_sync_enabled,
-       ghl_staff_notifications_enabled,
-       ghl_camila_enabled,
-       ghl_automated_customer_responses_enabled
-from company_settings where id = true;
--- expect all false
-```
-
-### Env vars (names only — never paste values)
-
-| Var | Role |
-|---|---|
-| `CRON_SECRET` | Shared secret for webhook header `x-xos-key` and cron `Authorization: Bearer …` |
-| `HIGHLEVEL_PI_TOKEN` | Existing Private Integration token (Contacts + Conversations read) |
-| `HIGHLEVEL_LOCATION_ID` | Existing location id |
-
-Do **not** create new outbound send scopes for this step.
-
-### Enable silent sync only
-
-```sql
-update company_settings
-set ghl_conversation_sync_enabled = true
--- leave these FALSE:
--- ghl_staff_notifications_enabled
--- ghl_camila_enabled
--- ghl_automated_customer_responses_enabled
-where id = true;
-```
-
-### Schedule dedicated sync (no outbox)
-
-Point a scheduler (pg_cron `net.http_post` or external) at:
-
-- `GET` or `POST` `https://xos.xpressdjs.com/api/cron/sync-inbox`
-- Header: `Authorization: Bearer <CRON_SECRET>` (or DB `cron_auth.token`)
-- Cadence: every **2–5 minutes** (must be &lt; 15m staleness)
-- Optional: `?full=1` once for backfill; `?force=1` bypasses the settings flag (use only in emergencies)
-
-**Do not** put sync back into `/api/cron/send-outbox`.
-
-### Webhook (optional real-time)
-
-1. Leave disabled workflows untouched.
-2. If adding a new GHL Custom Webhook for “Customer Replied” / inbound message:
-   - URL: `https://xos.xpressdjs.com/api/highlevel/webhook`
-   - Header: `x-xos-key: <CRON_SECRET>`
-3. Confirm response JSON shows `controls.staffNotificationsEnabled: false`, `sideEffects.staffNotification: false`, and no Camila / auto-reply activity.
-
-### Verify zero outbound
-
-1. Tail Netlify / function logs around a test inbound STOP — expect sync JSON only.
-2. Confirm `sms_log` gains **no** new `queued` rows from the webhook path.
-3. Confirm `notifications` table gains **no** `inbound_message` rows.
-4. Confirm `hl_sync_state.last_consent_sync_ok = true` and `last_consent_sync_at` recent.
-5. Confirm Camila flag still false; no Camila HTTP calls in logs.
-
-### Only later (separate change control)
-
-- `ghl_staff_notifications_enabled = true` — staff bell
-- Automated customer responses — not implemented (noop)
-- Camila — not implemented beyond eligibility
+Env var **names only:** `CRON_SECRET`, `HIGHLEVEL_PI_TOKEN`, `HIGHLEVEL_LOCATION_ID`.
 
 ---
 
 ## 8. Rollback plan
 
 ### Code
+- Keep draft; or revert commits on the branch / close PR. If merged: revert merge (coordinate — Netlify auto-deploys).
 
-1. Close/revert the draft PR; do not merge.
-2. If merged already: revert the merge commit on `main` (Netlify auto-deploys — coordinate with Drew).
-
-### Schema (if migrations were applied)
-
-1. Prefer restore from the pre-apply `npm run db:snapshot` / PITR per `docs/db-recovery-runbook.md`.
-2. Soft rollback without drop (keeps audit data):
-
-```sql
-update company_settings set
-  ghl_conversation_sync_enabled = false,
-  ghl_staff_notifications_enabled = false,
-  ghl_camila_enabled = false,
-  ghl_automated_customer_responses_enabled = false
-where id = true;
-```
-
-3. Hard rollback of objects only if snapshot restore is unavailable (destructive — review before running): drop `apply_sms_opt_signal`, `sms_consent_events`, and the added columns. Prefer snapshot restore.
+### Schema (only if migrations were applied)
+1. Prefer snapshot / PITR restore (`docs/db-recovery-runbook.md`).
+2. Soft: set all `ghl_*` flags false.
+3. Hard drop of `apply_sms_opt_signal` / `sms_consent_events` / new columns only if snapshot unavailable.
 
 ### GHL
-
-- Disable any **new** Custom Webhook added for silent sync.
-- Do not re-enable the two previously disabled workflows as a “rollback.”
+- Disable any **new** silent-sync webhook. Do not re-enable the two previously disabled workflows as “rollback.”
 
 ---
 
-## 9. Consent layer summary (for reviewers)
+## 9. Consent layers
 
-| Layer | Mechanism | START effect |
+| Layer | Gate | START effect |
 |---|---|---|
-| Authentication (OTP) | `sendDirectSms` (bypasses outbox) | N/A |
-| Transactional SMS | `sms_opt_outs.opted_out` / `hold_for_review` via delivery gate | Clears suppression only |
-| Marketing SMS | `sms_marketing_consent_events` + legacy `clients.sms_opt_in` | **Never** grants |
+| Auth OTP | `sendDirectSms` (exception) | N/A |
+| Transactional | `sms_opt_outs` + hold + sync health + fresh DND | Clears suppression only |
+| Marketing | `smsMarketingConsent` (+ above) | **Never** grants |
 
-Missing marketing consent never grants permission. Failed consent lookups block automated delivery.
+Missing / failed / stale consent → **requeue** (not drop) unless denial is definitive (STOP / hold / marketing / DND active).
 
 ---
 
-*Generated for Drew / Codex review. Stop after implementation + isolated testing — no deploy, no live DB writes, no messaging activation.*
+*Revised after Codex review. Stop after push to draft branch — no merge, deploy, or live DB writes.*

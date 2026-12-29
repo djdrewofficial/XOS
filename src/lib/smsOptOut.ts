@@ -18,14 +18,20 @@ export type { SmsKeywordClass };
 
    Consent layers (kept separate):
    - Authentication (OTP/login): sendDirectSms — not gated by this list
+     (documented exception — owner must review before changing)
    - Transactional: blocked by opted_out or hold_for_review
-   - Marketing: also requires smsMarketingConsent (START never grants it) */
+   - Marketing: also requires smsMarketingConsent (START never grants it)
+
+   Consent writes go ONLY through apply_sms_opt_signal RPC (migration 00276).
+   There is no non-atomic client fallback — RPC failure returns ok:false so the
+   caller can retry and delivery stays blocked while unresolved. */
 
 export type SmsOptSignalResult = {
   ok: boolean;
   phone?: string;
   applied?: boolean;
   skippedReason?: string;
+  error?: string;
 };
 
 export type RecordSmsOptSignalOpts = {
@@ -33,7 +39,7 @@ export type RecordSmsOptSignalOpts = {
   optedOut: boolean;
   source: string;
   reason?: string | null;
-  /** Provider event time. Required for START. Missing STOP uses epoch baseline. */
+  /** Provider event time. Required for START. Missing STOP/hold → hold until resolved. */
   signalAt?: Date | null;
   /** Provider message id for idempotency / audit. */
   providerMessageId?: string | null;
@@ -41,9 +47,7 @@ export type RecordSmsOptSignalOpts = {
   holdForReview?: boolean;
 };
 
-const EPOCH = new Date(0);
-
-/** Is this phone currently opted out of SMS? Unknown/invalid number → false.
+/** Is this phone currently opted out of SMS? Unknown/invalid → blocked via gate.
     Prefer checkSmsSuppression() at automated send time (fails closed). */
 export async function isPhoneOptedOut(admin: SupabaseClient, rawPhone: string | null | undefined): Promise<boolean> {
   const gate = await checkSmsSuppression(admin, rawPhone);
@@ -73,7 +77,6 @@ export async function checkSmsSuppression(
       .eq("phone", phone)
       .maybeSingle();
     if (error) {
-      // Column may not exist until 00276 — fall back to opted_out only.
       if (/hold_for_review/i.test(error.message)) {
         const fallback = await admin.from("sms_opt_outs").select("opted_out").eq("phone", phone).maybeSingle();
         if (fallback.error) {
@@ -104,12 +107,12 @@ export async function checkSmsSuppression(
 }
 
 /**
- * Record an opt-out / opt-in / hold signal.
- * - Monotonic on signal_at (stale / out-of-order ignored)
+ * Record an opt-out / opt-in / hold signal via atomic RPC only.
+ * - Monotonic on signal_at (stale / out-of-order ignored); STOP wins equal timestamps
  * - Duplicate provider_message_id ignored
- * - Missing timestamp: START never applies; STOP applies only as epoch baseline
+ * - Missing timestamp: START never applies; STOP/ambiguous → hold_for_review
  * - START clears opted_out / hold only — never grants marketing permission
- * Prefers atomic RPC apply_sms_opt_signal when migration 00276 is applied.
+ * - RPC failure → ok:false (no non-atomic fallback); caller must retry
  */
 export async function recordSmsOptSignal(
   admin: SupabaseClient,
@@ -117,152 +120,58 @@ export async function recordSmsOptSignal(
   opts: RecordSmsOptSignalOpts,
 ): Promise<SmsOptSignalResult> {
   const phone = toE164(rawPhone ?? "");
-  if (!phone) return { ok: false };
+  if (!phone) return { ok: false, error: "invalid_phone" };
 
-  const hold = opts.holdForReview === true;
+  let hold = opts.holdForReview === true;
+  let optedOut = hold ? true : opts.optedOut;
   let signalAt = opts.signalAt ?? null;
+  let source = opts.source;
+  let reason = opts.reason ?? null;
 
   if (!signalAt || isNaN(signalAt.getTime())) {
-    if (hold) {
-      // Hold without a provider time: use now for received ordering only via RPC received_at.
-      signalAt = new Date();
-    } else if (opts.optedOut) {
-      // Undated STOP: baseline suppression that never beats a dated decision.
-      signalAt = EPOCH;
-    } else {
-      // Undated START must never create fresh permission.
+    if (!opts.optedOut && !hold) {
+      // Undated START must never restore permission.
       return { ok: true, phone, applied: false, skippedReason: "missing_timestamp" };
     }
+    // Undated STOP / ambiguous → hold until a human or dated signal resolves it.
+    // Use received time only for ordering among other undated holds; never as permission.
+    hold = true;
+    optedOut = true;
+    signalAt = new Date();
+    source = source.includes("hold") ? source : `${source}_undated_hold`;
+    reason = reason ? `${reason} [undated→hold]` : "undated signal held for review";
   }
 
   const payload = {
     p_phone: phone,
-    p_opted_out: hold ? true : opts.optedOut, // hold also blocks delivery
+    p_opted_out: optedOut,
     p_hold_for_review: hold,
-    p_source: opts.source,
-    p_reason: opts.reason ?? null,
+    p_source: source,
+    p_reason: reason,
     p_signal_at: signalAt.toISOString(),
     p_provider_message_id: opts.providerMessageId ?? null,
   };
 
-  // Atomic path (migration 00276).
   const rpc = await admin.rpc("apply_sms_opt_signal", payload);
-  if (!rpc.error) {
-    const row = rpc.data as { applied?: boolean; skipped_reason?: string } | null;
+  if (rpc.error) {
+    // No client-side fallback — keep failure visible for retry; delivery stays blocked
+    // while consent state is unresolved (checkSmsSuppression / sync health fail closed).
     return {
-      ok: true,
+      ok: false,
       phone,
-      applied: row?.applied !== false,
-      skippedReason: row?.skipped_reason ?? undefined,
+      applied: false,
+      skippedReason: "rpc_unavailable",
+      error: rpc.error.message,
     };
   }
 
-  // Fallback when RPC is not yet applied: conditional client-side upsert + best-effort audit.
-  return recordSmsOptSignalFallback(admin, phone, {
-    optedOut: hold ? true : opts.optedOut,
-    holdForReview: hold,
-    source: opts.source,
-    reason: opts.reason ?? null,
-    signalAt,
-    providerMessageId: opts.providerMessageId ?? null,
-  });
-}
-
-async function recordSmsOptSignalFallback(
-  admin: SupabaseClient,
-  phone: string,
-  opts: {
-    optedOut: boolean;
-    holdForReview: boolean;
-    source: string;
-    reason: string | null;
-    signalAt: Date;
-    providerMessageId: string | null;
-  },
-): Promise<SmsOptSignalResult> {
-  if (opts.providerMessageId) {
-    const { data: prior } = await admin
-      .from("sms_consent_events")
-      .select("id")
-      .eq("provider_message_id", opts.providerMessageId)
-      .maybeSingle();
-    if (prior) return { ok: true, phone, applied: false, skippedReason: "duplicate_provider_message" };
-  }
-
-  const { data: existing, error: readErr } = await admin
-    .from("sms_opt_outs")
-    .select("opted_out, hold_for_review, signal_at, source, reason")
-    .eq("phone", phone)
-    .maybeSingle();
-
-  // If hold_for_review column missing, retry without it.
-  let row = existing as {
-    opted_out?: boolean;
-    hold_for_review?: boolean;
-    signal_at?: string;
-    source?: string | null;
-    reason?: string | null;
-  } | null;
-  if (readErr && /hold_for_review/i.test(readErr.message)) {
-    const fb = await admin.from("sms_opt_outs").select("opted_out, signal_at, source, reason").eq("phone", phone).maybeSingle();
-    if (fb.error) return { ok: false };
-    row = fb.data;
-  } else if (readErr) {
-    return { ok: false };
-  }
-
-  if (row?.signal_at && new Date(row.signal_at).getTime() >= opts.signalAt.getTime()) {
-    return { ok: true, phone, applied: false, skippedReason: "stale_signal" };
-  }
-
-  const nowIso = new Date().toISOString();
-  const next = {
+  const row = rpc.data as { applied?: boolean; skipped_reason?: string } | null;
+  return {
+    ok: true,
     phone,
-    opted_out: opts.optedOut,
-    hold_for_review: opts.holdForReview,
-    source: opts.source,
-    reason: opts.reason,
-    signal_at: opts.signalAt.toISOString(),
-    provider_message_id: opts.providerMessageId,
-    updated_at: nowIso,
+    applied: row?.applied !== false,
+    skippedReason: row?.skipped_reason ?? undefined,
   };
-
-  const { error } = await admin.from("sms_opt_outs").upsert(next, { onConflict: "phone" });
-  if (error) {
-    // Retry without new columns if migration not applied.
-    if (/hold_for_review|provider_message_id/i.test(error.message)) {
-      const { error: e2 } = await admin.from("sms_opt_outs").upsert(
-        {
-          phone,
-          opted_out: opts.optedOut,
-          source: opts.source,
-          reason: opts.reason,
-          signal_at: opts.signalAt.toISOString(),
-          updated_at: nowIso,
-        },
-        { onConflict: "phone" },
-      );
-      if (e2) return { ok: false };
-    } else {
-      return { ok: false };
-    }
-  }
-
-  // Best-effort audit trail (table may not exist yet).
-  await admin.from("sms_consent_events").insert({
-    phone,
-    old_opted_out: row?.opted_out ?? null,
-    old_hold_for_review: row?.hold_for_review ?? null,
-    new_opted_out: opts.optedOut,
-    new_hold_for_review: opts.holdForReview,
-    source: opts.source,
-    reason: opts.reason,
-    provider_message_id: opts.providerMessageId,
-    signal_at: opts.signalAt.toISOString(),
-    received_at: nowIso,
-  });
-
-  return { ok: true, phone, applied: true };
 }
 
 /**
@@ -303,7 +212,6 @@ export async function applyInboundSmsConsent(
     });
     return { kind, result };
   }
-  // start — clear suppression only; marketing consent is unchanged
   const result = await recordSmsOptSignal(admin, opts.phone, {
     optedOut: false,
     holdForReview: false,

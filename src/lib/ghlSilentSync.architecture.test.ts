@@ -31,6 +31,13 @@ describe("silent GHL sync architecture", () => {
     assert.match(src, /sync-inbox/);
   });
 
+  it("inbox tick/page/actions use silent sync switches", () => {
+    assert.match(read("src/app/api/inbox/tick/route.ts"), /runSilentConversationSync/);
+    assert.match(read("src/app/(app)/inbox/page.tsx"), /runSilentConversationSync/);
+    assert.match(read("src/app/(app)/inbox/actions.ts"), /runSilentConversationSync/);
+    assert.doesNotMatch(read("src/app/api/inbox/tick/route.ts"), /syncHighLevelConversations/);
+  });
+
   it("dedicated sync-inbox cron exists and does not drain outboxes", () => {
     const path = "src/app/api/cron/sync-inbox/route.ts";
     assert.equal(existsSync(join(root, path)), true);
