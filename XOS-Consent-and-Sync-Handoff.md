@@ -4,7 +4,7 @@
 
 **Branch:** `cursor/sms-consent-silent-ghl-sync-e191`  
 **Base:** `main`  
-**Draft PR:** _(filled after open)_
+**Draft PR:** https://github.com/djdrewofficial/XOS/pull/162
 
 ---
 
@@ -98,7 +98,7 @@ No Camila agent wiring existed in code (only unrelated name strings in fixtures)
 ## 3. Branch & draft PR
 
 - Branch: `cursor/sms-consent-silent-ghl-sync-e191`
-- Draft PR URL: _(see PR created by this agent — must remain draft)_
+- Draft PR URL: https://github.com/djdrewofficial/XOS/pull/162 (must remain draft)
 
 ---
 
