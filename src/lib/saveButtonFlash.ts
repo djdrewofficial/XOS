@@ -5,3 +5,6 @@
 export function shouldFlashSaved(success: boolean | undefined): boolean {
   return success !== false;
 }
+
+/** How long the Saved flash stays visible (must match SaveButton). */
+export const SAVE_BUTTON_FLASH_MS = 2200;
