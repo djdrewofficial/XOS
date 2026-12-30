@@ -68,6 +68,7 @@ begin
     from public.planning_sections h
     where h.event_id = r.event_id
       and h.section_type = 'headline'
+      and h.deleted_by_host_at is null
       and lower(trim(h.title)) in (
         lower(trim('Let''s Plan')),
         lower(trim('Let''s Get Started!')),
@@ -88,6 +89,7 @@ begin
       from public.planning_sections h2
       where h2.event_id = r.event_id
         and h2.section_type = 'headline'
+        and h2.deleted_by_host_at is null
         and h2.sort_order > chapter_start;
       insert_pos := coalesce(next_headline, max_ord + 1);
     end if;

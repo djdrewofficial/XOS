@@ -1,6 +1,7 @@
 -- READ-ONLY audit: upcoming events that have a mapped photobooth add-on but
 -- whose planner is missing the photobooth moment, OR has it outside the intro
--- chapter ("Let's Plan" / "Let's Get Started!").
+-- chapter ("Let's Plan" / "Let's Get Started!"). 'removed_by_couple' means the
+-- couple deleted it themselves; the backfill leaves those alone.
 --
 -- Safe to run anytime. Does not write.
 -- Example real gap: Mia & Dylan (36842c7f-3be0-4979-b0ce-bcf9c039a1ab) —
@@ -58,6 +59,7 @@ chapter_bounds as (
         from public.planning_sections h2
         where h2.event_id = e.id
           and h2.section_type = 'headline'
+          and h2.deleted_by_host_at is null
           and h2.sort_order > h.sort_order
       ),
       2147483647
@@ -65,6 +67,7 @@ chapter_bounds as (
   from public.events e
   join public.planning_sections h on h.event_id = e.id
   where h.section_type = 'headline'
+    and h.deleted_by_host_at is null
     and lower(trim(h.title)) in (
       lower(trim('Let''s Plan')),
       lower(trim('Let''s Get Started!')),
@@ -83,6 +86,12 @@ select
   pb.sort_order as photobooth_sort_order,
   cb.headline_title as intro_chapter_title,
   case
+    when pb.section_id is null and exists (
+      select 1 from public.planning_sections del
+      where del.event_id = att.event_id
+        and del.module = 'photobooth'
+        and del.deleted_by_host_at is not null
+    ) then 'removed_by_couple'
     when pb.section_id is null then 'missing'
     when cb.headline_id is null then 'present_no_intro_chapter'
     when pb.sort_order > cb.chapter_start
