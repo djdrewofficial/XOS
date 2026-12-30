@@ -7,7 +7,7 @@ import { getMe, requireModule } from "@/lib/auth";
 import {
   MAX_BACKDROP_BYTES,
   normalizePhotoboothDesignsLabel,
-  normalizePhotoboothDesignsUrl,
+  photoboothDesignsUrlForStorage,
 } from "@/lib/photoboothDesignsLink";
 
 /* Photo Booth backdrop gallery — staff curate the swipeable backdrops the couple
@@ -220,20 +220,18 @@ export async function savePhotoboothDesignsLink(formData: FormData): Promise<Res
     return { ok: false, error: e instanceof Error ? e.message : "Not authorized" };
   }
 
-  const rawUrl = (formData.get("photobooth_designs_url") ?? "").toString().trim();
+  const rawUrl = (formData.get("photobooth_designs_url") ?? "").toString();
   const rawLabel = (formData.get("photobooth_designs_label") ?? "").toString().trim();
 
-  if (rawUrl) {
-    const url = normalizePhotoboothDesignsUrl(rawUrl);
-    if (!url) return { ok: false, error: "Enter a valid URL (https://…)" };
-  }
-  const url = normalizePhotoboothDesignsUrl(rawUrl);
+  const stored = photoboothDesignsUrlForStorage(rawUrl);
+  if (!stored.ok) return { ok: false, error: stored.error };
+  // Blank label → null (display falls back to default). Keep "" for URL so hide sticks.
   const label = rawLabel ? normalizePhotoboothDesignsLabel(rawLabel) : null;
 
   const supabase = await createClient();
   const { error } = await supabase
     .from("company_settings")
-    .update({ photobooth_designs_url: url, photobooth_designs_label: label })
+    .update({ photobooth_designs_url: stored.value, photobooth_designs_label: label })
     .eq("id", true);
   if (error) {
     if (/photobooth_designs_/i.test(error.message) || error.code === "PGRST204") {

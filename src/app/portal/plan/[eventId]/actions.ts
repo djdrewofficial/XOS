@@ -18,10 +18,8 @@ import {
 import { reconcileSection, type SyncSectionRow } from "@/lib/spotifySync";
 import { boothTemplates, boothFilters } from "@/lib/templatesbooth";
 import {
-  DEFAULT_PHOTOBOOTH_DESIGNS_LABEL,
-  DEFAULT_PHOTOBOOTH_DESIGNS_URL,
-  normalizePhotoboothDesignsLabel,
-  normalizePhotoboothDesignsUrl,
+  isPhotoboothDesignsColumnMissing,
+  resolvePhotoboothDesignsCta,
 } from "@/lib/photoboothDesignsLink";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Me } from "@/lib/auth";
@@ -1273,7 +1271,11 @@ export async function disablePlaylistSync(eventId: string, sectionId: string) {
 
 /** Active backdrops + this event's saved selection (RLS-scoped), with the name
     of whoever last picked (so staff can see who chose what). Also returns the
-    staff-configured designs website CTA (replaces the TemplatesBooth embed). */
+    staff-configured designs website CTA (replaces the TemplatesBooth embed).
+
+    Designs link/label live on company_settings (staff-only RLS). After the
+    caller is verified as an event member we read ONLY those two columns via
+    the service-role client so couples see the staff-configured CTA. */
 export async function loadPhotoBooth(
   eventId: string,
 ): Promise<{
@@ -1283,6 +1285,7 @@ export async function loadPhotoBooth(
   designsLabel: string;
 }> {
   const { supabase } = await requireEventMember(eventId);
+  const admin = createAdminClient();
   const [{ data: backdrops }, { data: sel }, linkRes] = await Promise.all([
     supabase
       .from("photobooth_backdrops")
@@ -1294,7 +1297,7 @@ export async function loadPhotoBooth(
       .select("backdrop_id, design, updated_by, updated_at")
       .eq("event_id", eventId)
       .maybeSingle(),
-    supabase
+    admin
       .from("company_settings")
       .select("photobooth_designs_url, photobooth_designs_label")
       .eq("id", true)
@@ -1307,27 +1310,10 @@ export async function loadPhotoBooth(
     picked_by_name = names.get(sel.updated_by) ?? null;
   }
 
-  // Columns missing until 00278 is applied → fall back to the known website default
-  // so couples still see a button; blank URL after migration intentionally hides it.
-  const columnsMissing = Boolean(
-    linkRes.error &&
-      (/photobooth_designs_/i.test(linkRes.error.message) ||
-        linkRes.error.code === "PGRST204" ||
-        /column/i.test(linkRes.error.message)),
-  );
-  let designsUrl: string | null = DEFAULT_PHOTOBOOTH_DESIGNS_URL;
-  let designsLabel = DEFAULT_PHOTOBOOTH_DESIGNS_LABEL;
-  if (!columnsMissing && linkRes.data) {
-    const raw = (linkRes.data.photobooth_designs_url as string | null) ?? "";
-    // null/undefined column value → treat as default; explicit "" hides the button
-    designsUrl =
-      linkRes.data.photobooth_designs_url == null
-        ? DEFAULT_PHOTOBOOTH_DESIGNS_URL
-        : normalizePhotoboothDesignsUrl(raw);
-    designsLabel = normalizePhotoboothDesignsLabel(
-      linkRes.data.photobooth_designs_label as string | null,
-    );
-  }
+  const { designsUrl, designsLabel } = resolvePhotoboothDesignsCta({
+    columnsMissing: isPhotoboothDesignsColumnMissing(linkRes.error),
+    row: (linkRes.data as { photobooth_designs_url: string | null; photobooth_designs_label: string | null } | null) ?? null,
+  });
 
   return {
     backdrops: (backdrops ?? []) as BoothBackdrop[],

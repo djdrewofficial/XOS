@@ -2,6 +2,7 @@ import { createClient } from "@/lib/supabase/server";
 import {
   DEFAULT_PHOTOBOOTH_DESIGNS_LABEL,
   DEFAULT_PHOTOBOOTH_DESIGNS_URL,
+  isPhotoboothDesignsColumnMissing,
 } from "@/lib/photoboothDesignsLink";
 import BackdropManager, { type Backdrop } from "./BackdropManager";
 import DesignsLinkForm from "./DesignsLinkForm";
@@ -22,20 +23,21 @@ export default async function PhotoBoothSettingsPage() {
       .maybeSingle(),
   ]);
 
-  const setupNeeded = Boolean(
-    linkRes.error &&
-      (/photobooth_designs_/i.test(linkRes.error.message) ||
-        linkRes.error.code === "PGRST204" ||
-        /column/i.test(linkRes.error.message)),
-  );
-  // Until 00278 is applied, preview the known default in the form so staff see
-  // what couples get; after apply, DB defaults/backfill own the values.
-  const designsUrl =
-    (linkRes.data?.photobooth_designs_url as string | null) ??
-    (setupNeeded ? DEFAULT_PHOTOBOOTH_DESIGNS_URL : "");
-  const designsLabel =
-    (linkRes.data?.photobooth_designs_label as string | null) ??
-    (setupNeeded ? DEFAULT_PHOTOBOOTH_DESIGNS_LABEL : "");
+  const setupNeeded = isPhotoboothDesignsColumnMissing(linkRes.error);
+  // Form values: pass through "" (hide) unchanged. NULL / missing → show the
+  // live default so staff see what couples get before they edit.
+  const rawUrl = linkRes.data?.photobooth_designs_url as string | null | undefined;
+  const rawLabel = linkRes.data?.photobooth_designs_label as string | null | undefined;
+  const designsUrl = setupNeeded
+    ? DEFAULT_PHOTOBOOTH_DESIGNS_URL
+    : rawUrl == null
+      ? DEFAULT_PHOTOBOOTH_DESIGNS_URL
+      : rawUrl;
+  const designsLabel = setupNeeded
+    ? DEFAULT_PHOTOBOOTH_DESIGNS_LABEL
+    : rawLabel == null || rawLabel.trim() === ""
+      ? DEFAULT_PHOTOBOOTH_DESIGNS_LABEL
+      : rawLabel;
 
   return (
     <div className="max-w-[1700px]">
