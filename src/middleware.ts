@@ -101,6 +101,16 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
+  // Local mock harness for photobooth designs-link form (validates in-memory only).
+  // Must short-circuit before the Supabase client is created so it works without
+  // .env.local. Page itself 404s in production.
+  if (
+    process.env.NODE_ENV === "development" &&
+    request.nextUrl.pathname.startsWith("/dev/photobooth-designs-form")
+  ) {
+    return NextResponse.next();
+  }
+
   // Origin lock: force all human/staff traffic through Cloudflare's WAF. A
   // Cloudflare Transform Rule stamps a secret header on every proxied request;
   // direct hits to the raw *.netlify.app origin lack it and are refused, so an

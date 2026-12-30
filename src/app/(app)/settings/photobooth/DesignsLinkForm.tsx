@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useState } from "react";
 import SaveButton from "@/components/SaveButton";
 import { Section, Row, Note } from "@/components/SettingsForm";
 import {
@@ -9,22 +9,38 @@ import {
 } from "@/lib/photoboothDesignsLink";
 import { savePhotoboothDesignsLink } from "./actions";
 
-async function saveAction(_prev: string | null, formData: FormData): Promise<string | null> {
-  const res = await savePhotoboothDesignsLink(formData);
-  return res.ok ? null : res.error || "Couldn't save";
-}
+export type DesignsLinkSaveResult = { ok: true } | { ok: false; error: string };
+
+type SaveState = DesignsLinkSaveResult | null;
 
 export default function DesignsLinkForm({
   url,
   label,
   setupNeeded,
+  /** Injectable for local/mocked harnesses — default hits the real server action. */
+  save = savePhotoboothDesignsLink,
 }: {
   /** Raw DB value (may be "" to mean hide). Do not pre-fill defaults over "". */
   url: string;
   label: string;
   setupNeeded: boolean;
+  save?: (formData: FormData) => Promise<DesignsLinkSaveResult>;
 }) {
-  const [err, formAction] = useActionState(saveAction, null);
+  const [labelVal, setLabelVal] = useState(label);
+  const [urlVal, setUrlVal] = useState(url);
+
+  const [state, formAction] = useActionState(
+    async (_prev: SaveState, formData: FormData): Promise<SaveState> => {
+      try {
+        const res = await save(formData);
+        if (res.ok) return { ok: true };
+        return { ok: false, error: res.error || "Couldn't save" };
+      } catch (ex) {
+        return { ok: false, error: ex instanceof Error ? ex.message : "Couldn't save" };
+      }
+    },
+    null,
+  );
 
   if (setupNeeded) {
     return (
@@ -39,8 +55,13 @@ export default function DesignsLinkForm({
     );
   }
 
+  const err = state && !state.ok ? state.error : null;
+  // Only pass success once a submit has completed — omit until then so SaveButton
+  // stays in its default idle state (and other callers can omit the prop entirely).
+  const success = state == null ? undefined : state.ok;
+
   return (
-    <form action={formAction} className="mb-8 space-y-3">
+    <form action={formAction} className="mb-8 space-y-3" noValidate>
       <Section title="Photo-strip designs link">
         <Note>
           Couples no longer browse TemplatesBooth inside the planner. Default destination is{" "}
@@ -50,7 +71,8 @@ export default function DesignsLinkForm({
         <Row label="Button label" hint="Shown on the Photo Booth section in the planner">
           <input
             name="photobooth_designs_label"
-            defaultValue={label}
+            value={labelVal}
+            onChange={(e) => setLabelVal(e.target.value)}
             placeholder={DEFAULT_PHOTOBOOTH_DESIGNS_LABEL}
             className="input w-full max-w-md"
           />
@@ -59,14 +81,20 @@ export default function DesignsLinkForm({
           <input
             name="photobooth_designs_url"
             type="url"
-            defaultValue={url}
+            value={urlVal}
+            onChange={(e) => setUrlVal(e.target.value)}
             placeholder={DEFAULT_PHOTOBOOTH_DESIGNS_URL}
             className="input w-full max-w-xl"
+            data-testid="photobooth-designs-url"
           />
         </Row>
         <div className="flex items-center gap-3 px-4 py-3">
-          <SaveButton>Save link</SaveButton>
-          {err && <p className="text-sm text-red-500">{err}</p>}
+          <SaveButton success={success}>Save link</SaveButton>
+          {err && (
+            <p className="text-sm text-red-500" data-testid="photobooth-designs-error">
+              {err}
+            </p>
+          )}
         </div>
       </Section>
     </form>
