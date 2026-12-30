@@ -9,6 +9,7 @@ import { contentVisible } from "@/lib/ugcModeration";
 import { clearDemoDoNotPlayNotes, clearDemoSongIdeaLists } from "@/lib/demoModeCleanup";
 import {
   libraryChapterTitleForSection,
+  planPreSeedRelocations,
   resolveInsertSortOrder,
   type PlacementSection,
 } from "@/lib/planningSectionPlacement";
@@ -350,13 +351,21 @@ export async function ensureEventPlanning(
     .maybeSingle();
   if (!claimed) return false;
 
+  // Add-ons attached before the first seed already have moments on the event.
+  const preSeed = await loadEventPlacementSections(admin, eventId);
+
   const templateId = await pickTemplateId(admin, eventId, eventTypeId);
   if (!templateId || !(await seedFromTemplate(admin, eventId, templateId))) {
     await admin.from("events").update({ planning_seeded: false }).eq("id", eventId);
     return false;
   }
-  // Add-ons may already be on the event (package defaults / staff adds) before
-  // the couple ever opens the planner — pull their mapped moments in now.
+  await placePreSeedSections(
+    admin,
+    eventId,
+    preSeed.filter((s) => s.template_section_id).map((s) => s.id),
+  );
+  // Add-ons can also be on the event with no moment yet (attached before the
+  // add-on was mapped, or copied in without assignAddonSections).
   await assignMappedAddonSectionsForEvent(eventId);
   return true;
 }
@@ -391,6 +400,7 @@ export async function reseedEventPlanning(eventId: string, templateId: string): 
   await assignMappedAddonSectionsForEvent(eventId);
   return true;
 }
+
 /** Clone ONE template section (+ its questions, with intra-section conditional
     remapping) into an event's planner. Returns the new section id. Used to add a
     reusable section on demand and to auto-add an add-on's mapped sections. */
@@ -498,10 +508,10 @@ async function libraryChapterTitleForTemplateSection(
   );
 }
 
-async function loadEventPlacementSections(admin: Admin, eventId: string): Promise<PlacementSection[]> {
+async function loadEventPlacementSections(admin: Admin, eventId: string): Promise<(PlacementSection & { id: string })[]> {
   const { data } = await admin
     .from("planning_sections")
-    .select("id, title, section_type, sort_order, module, template_section_id")
+    .select("id, title, section_type, sort_order, module, template_section_id, deleted_by_host_at")
     .eq("event_id", eventId)
     .order("sort_order");
   return (data ?? []).map((s) => ({
@@ -510,7 +520,29 @@ async function loadEventPlacementSections(admin: Admin, eventId: string): Promis
     section_type: (s.section_type as string) ?? "timeline",
     sort_order: (s.sort_order as number) ?? 0,
     module: (s.module as string | null) ?? null,
+    template_section_id: (s.template_section_id as string | null) ?? null,
+    deleted: Boolean(s.deleted_by_host_at),
   }));
+}
+
+/** Move moments that predate the template seed into their chapter. Moves the rows
+    rather than re-cloning them, so anything already attached to them survives. */
+async function placePreSeedSections(admin: Admin, eventId: string, sectionIds: string[]): Promise<void> {
+  if (!sectionIds.length) return;
+  const rows = await loadEventPlacementSections(admin, eventId);
+  const moving = await Promise.all(
+    rows
+      .filter((r) => sectionIds.includes(r.id))
+      .map(async (r) => ({
+        id: r.id,
+        libraryChapterTitle: await libraryChapterTitleForTemplateSection(admin, r.template_section_id as string),
+      })),
+  );
+  await Promise.all(
+    planPreSeedRelocations(rows, moving).map((u) =>
+      admin.from("planning_sections").update({ sort_order: u.sort_order }).eq("id", u.id),
+    ),
+  );
 }
 
 /** Open a gap at `pos` by bumping every section at/after that sort_order. */
@@ -541,18 +573,8 @@ export async function assignAddonSections(eventId: string, addonId: string): Pro
     .eq("addon_id", addonId);
   if (!maps?.length) return;
 
-  const { data: existing } = await admin
-    .from("planning_sections")
-    .select("template_section_id, sort_order, title, section_type, module")
-    .eq("event_id", eventId)
-    .order("sort_order");
-  const have = new Set((existing ?? []).map((s) => s.template_section_id).filter(Boolean));
-  let placementRows: PlacementSection[] = (existing ?? []).map((s) => ({
-    title: (s.title as string) ?? "",
-    section_type: (s.section_type as string) ?? "timeline",
-    sort_order: (s.sort_order as number) ?? 0,
-    module: (s.module as string | null) ?? null,
-  }));
+  let placementRows: PlacementSection[] = await loadEventPlacementSections(admin, eventId);
+  const have = new Set(placementRows.map((s) => s.template_section_id).filter(Boolean));
 
   for (const m of maps) {
     if (have.has(m.template_section_id)) continue;
@@ -620,6 +642,7 @@ export async function addLibrarySectionToEvent(
   await bumpSortOrdersFrom(admin, eventId, insertPos);
   return seedTemplateSection(admin, eventId, ts, insertPos);
 }
+
 /** Load the full planning tree for an event, scoped by the caller's RLS client.
     `role` shapes visibility: hosts/guests never see host-deleted sections; only
     staff get the host-deleted list and the audit log. */

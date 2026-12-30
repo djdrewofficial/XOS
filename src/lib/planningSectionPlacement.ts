@@ -10,7 +10,6 @@ export const LETS_PLAN_CHAPTER_TITLE = "Let's Plan";
 export const INTRO_CHAPTER_TITLE_CANDIDATES = [
   LETS_PLAN_CHAPTER_TITLE,
   "Let's Get Started!",
-  "Let's get started!",
 ] as const;
 
 /** Modules that should land in a known chapter when the library has no
@@ -20,18 +19,20 @@ export const MODULE_DEFAULT_CHAPTERS: Readonly<Record<string, readonly string[]>
   photobooth: INTRO_CHAPTER_TITLE_CANDIDATES,
 };
 
-/** @deprecated Prefer MODULE_DEFAULT_CHAPTERS — kept for call-site clarity. */
-export const MODULE_DEFAULT_CHAPTER: Readonly<Record<string, string>> = {
-  photobooth: LETS_PLAN_CHAPTER_TITLE,
-};
-
 export type PlacementSection = {
   id?: string;
   title: string;
   section_type: string;
   sort_order: number;
   module?: string | null;
+  template_section_id?: string | null;
+  /** Host-deleted rows keep their slot, but a deleted headline no longer starts a chapter. */
+  deleted?: boolean;
 };
+
+function startsChapter(s: PlacementSection): boolean {
+  return s.section_type === "headline" && !s.deleted;
+}
 
 export function normalizeChapterTitle(title: string | null | undefined): string {
   return (title ?? "").trim().toLowerCase().replace(/\s+/g, " ");
@@ -92,11 +93,11 @@ export function insertSortOrderAtChapterEnd(
   const want = normalizeChapterTitle(chapterTitle);
   if (!want) return null;
   const chapterIdx = sorted.findIndex(
-    (s) => s.section_type === "headline" && normalizeChapterTitle(s.title) === want,
+    (s) => startsChapter(s) && normalizeChapterTitle(s.title) === want,
   );
   if (chapterIdx < 0) return null;
   const maxOrder = sorted.length ? Math.max(...sorted.map((s) => s.sort_order)) : -1;
-  const nextHeadline = sorted.slice(chapterIdx + 1).find((s) => s.section_type === "headline");
+  const nextHeadline = sorted.slice(chapterIdx + 1).find(startsChapter);
   return nextHeadline ? nextHeadline.sort_order : maxOrder + 1;
 }
 
@@ -127,9 +128,30 @@ export function resolveInsertSortOrder(
   };
 }
 
-/** `afterSortOrder` for addLibrarySectionToEvent (inserts at after + 1). */
-export function afterSortOrderForInsert(insertSortOrder: number): number {
-  return insertSortOrder - 1;
+/** Re-slot sections that were on the event before its template was seeded: their
+    sort_order was picked against an empty plan, so it collides with the template's.
+    Returns only the rows whose sort_order must change. */
+export function planPreSeedRelocations(
+  sections: ReadonlyArray<PlacementSection & { id: string }>,
+  moving: ReadonlyArray<{ id: string; libraryChapterTitle?: string | null }>,
+): { id: string; sort_order: number }[] {
+  const movingIds = new Set(moving.map((m) => m.id));
+  const byId = new Map(sections.map((s) => [s.id, s]));
+  let placed = sections.filter((s) => !movingIds.has(s.id));
+  for (const m of moving) {
+    const row = byId.get(m.id);
+    if (!row) continue;
+    const { sortOrder } = resolveInsertSortOrder(placed, {
+      module: row.module,
+      libraryChapterTitle: m.libraryChapterTitle,
+    });
+    placed = placed
+      .map((s) => (s.sort_order >= sortOrder ? { ...s, sort_order: s.sort_order + 1 } : s))
+      .concat({ ...row, sort_order: sortOrder });
+  }
+  return placed
+    .filter((s) => s.sort_order !== byId.get(s.id)?.sort_order)
+    .map((s) => ({ id: s.id, sort_order: s.sort_order }));
 }
 
 /** True when a section with this module is already inside the named chapter
@@ -143,7 +165,7 @@ export function sectionIsInsideChapter(
   const want = normalizeChapterTitle(chapterTitle);
   let inChapter = false;
   for (const s of sorted) {
-    if (s.section_type === "headline") {
+    if (startsChapter(s)) {
       inChapter = normalizeChapterTitle(s.title) === want;
       continue;
     }

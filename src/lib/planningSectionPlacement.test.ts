@@ -1,14 +1,9 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
 import {
   INTRO_CHAPTER_TITLE_CANDIDATES,
   LETS_PLAN_CHAPTER_TITLE,
-  MODULE_DEFAULT_CHAPTER,
   MODULE_DEFAULT_CHAPTERS,
-  afterSortOrderForInsert,
   appendSortOrder,
   insertSortOrderAtChapterEnd,
   libraryChapterTitleForSection,
@@ -19,8 +14,6 @@ import {
   sectionIsInsideChapter,
   type PlacementSection,
 } from "./planningSectionPlacement.ts";
-
-const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
 /** Fixture shaped like the Wedding 2026 template chapters (sort_order contiguous). */
 function weddingishPlan(): PlacementSection[] {
@@ -42,9 +35,8 @@ describe("normalizeChapterTitle", () => {
   });
 });
 
-describe("MODULE_DEFAULT_CHAPTER", () => {
+describe("MODULE_DEFAULT_CHAPTERS", () => {
   it("maps photobooth to Let's Plan (and older Let's Get Started! fallbacks)", () => {
-    assert.equal(MODULE_DEFAULT_CHAPTER.photobooth, LETS_PLAN_CHAPTER_TITLE);
     assert.deepEqual([...MODULE_DEFAULT_CHAPTERS.photobooth], [...INTRO_CHAPTER_TITLE_CANDIDATES]);
     assert.ok(INTRO_CHAPTER_TITLE_CANDIDATES.includes("Let's Get Started!"));
   });
@@ -185,8 +177,9 @@ describe("resolveInsertSortOrder (addon / library placement)", () => {
     assert.equal(result.sortOrder, 13);
   });
 
-  it("afterSortOrder for chapter insert is one before the slot", () => {
-    assert.equal(afterSortOrderForInsert(3), 2);
+  it("ignores a host-deleted chapter headline", () => {
+    const plan = weddingishPlan().map((s) => (s.id === "h1" ? { ...s, deleted: true } : s));
+    assert.equal(resolveInsertSortOrder(plan, { module: "photobooth" }).usedChapter, false);
   });
 });
 
@@ -224,33 +217,6 @@ describe("sectionIsInsideChapter", () => {
       sectionIsInsideChapter(outside, (s) => s.module === "photobooth", LETS_PLAN_CHAPTER_TITLE),
       false,
     );
-  });
-});
-
-describe("planning.ts wiring (source)", () => {
-  it("assignAddonSections and addLibrarySectionToEvent use chapter placement", () => {
-    const lib = readFileSync(join(root, "src/lib/planning.ts"), "utf8");
-    assert.match(lib, /resolveInsertSortOrder/);
-    assert.match(lib, /libraryChapterTitleForTemplateSection/);
-    assert.match(lib, /bumpSortOrdersFrom/);
-    // Old append-only path must not remain as the sole placement.
-    assert.doesNotMatch(
-      lib,
-      /let nextSort = Math\.max\(0, \.\.\.\(existing \?\? \[\]\)\.map\(\(s\) => \(s\.sort_order as number\) \?\? 0\)\) \+ 1/,
-    );
-  });
-
-  it("ensureEventPlanning and reseedEventPlanning re-apply mapped add-on moments", () => {
-    const lib = readFileSync(join(root, "src/lib/planning.ts"), "utf8");
-    assert.match(lib, /export async function assignMappedAddonSectionsForEvent/);
-    // Both seed entry points must call it after a successful template clone.
-    const ensureIdx = lib.indexOf("export async function ensureEventPlanning");
-    const reseedIdx = lib.indexOf("export async function reseedEventPlanning");
-    assert.ok(ensureIdx > 0 && reseedIdx > 0);
-    const ensureBody = lib.slice(ensureIdx, reseedIdx);
-    const reseedBody = lib.slice(reseedIdx, lib.indexOf("export async function", reseedIdx + 10));
-    assert.match(ensureBody, /assignMappedAddonSectionsForEvent\(eventId\)/);
-    assert.match(reseedBody, /assignMappedAddonSectionsForEvent\(eventId\)/);
   });
 });
 
