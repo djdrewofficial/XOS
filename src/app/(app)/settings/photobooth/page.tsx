@@ -28,7 +28,7 @@ export default async function PhotoBoothSettingsPage() {
         linkRes.error.code === "PGRST204" ||
         /column/i.test(linkRes.error.message)),
   );
-  // Until 00276 is applied, preview the known default in the form so staff see
+  // Until 00278 is applied, preview the known default in the form so staff see
   // what couples get; after apply, DB defaults/backfill own the values.
   const designsUrl =
     (linkRes.data?.photobooth_designs_url as string | null) ??

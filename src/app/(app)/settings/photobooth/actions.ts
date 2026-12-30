@@ -239,7 +239,7 @@ export async function savePhotoboothDesignsLink(formData: FormData): Promise<Res
     if (/photobooth_designs_/i.test(error.message) || error.code === "PGRST204") {
       return {
         ok: false,
-        error: "Apply migration 00276_photobooth_designs_link.sql first (needs approval).",
+        error: "Apply migration 00278_photobooth_designs_link.sql first (needs approval).",
       };
     }
     return { ok: false, error: error.message };

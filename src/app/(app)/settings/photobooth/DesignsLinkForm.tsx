@@ -27,7 +27,7 @@ export default function DesignsLinkForm({
         <p className="mb-2 font-semibold">One-time setup needed</p>
         <p>
           Apply migration{" "}
-          <code className="rounded bg-black/5 px-1.5 py-0.5 dark:bg-white/10">00276_photobooth_designs_link.sql</code>{" "}
+          <code className="rounded bg-black/5 px-1.5 py-0.5 dark:bg-white/10">00278_photobooth_designs_link.sql</code>{" "}
           (needs Drew&apos;s approval) to enable the designs website button settings.
         </p>
       </div>

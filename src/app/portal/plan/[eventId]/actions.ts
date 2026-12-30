@@ -1307,7 +1307,7 @@ export async function loadPhotoBooth(
     picked_by_name = names.get(sel.updated_by) ?? null;
   }
 
-  // Columns missing until 00276 is applied → fall back to the known website default
+  // Columns missing until 00278 is applied → fall back to the known website default
   // so couples still see a button; blank URL after migration intentionally hides it.
   const columnsMissing = Boolean(
     linkRes.error &&
