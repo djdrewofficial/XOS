@@ -101,11 +101,11 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
-  // Local mock harness for photobooth designs-link form (validates in-memory only).
+  // Local mock harness for photobooth designs-link / SaveButton (in-memory only).
   // Must short-circuit before the Supabase client is created so it works without
-  // .env.local. Page itself 404s in production.
+  // .env.local. Gated by PHOTOBOOTH_FORM_PREVIEW=1 (never set on Netlify/prod).
   if (
-    process.env.NODE_ENV === "development" &&
+    process.env.PHOTOBOOTH_FORM_PREVIEW === "1" &&
     request.nextUrl.pathname.startsWith("/dev/photobooth-designs-form")
   ) {
     return NextResponse.next();
