@@ -8,6 +8,7 @@
 import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
+  assignMappedAddonSectionsForEvent,
   ensureEventPlanning,
   resolvePlanningTemplateId,
   seedPlanningSkeletonFromTemplate,
@@ -319,6 +320,7 @@ export async function enableEventDemoMode(
 
   await wipeEventPlanning(admin, eventId);
   await seedDemoPlanning(admin, eventId, templateId);
+  await assignMappedAddonSectionsForEvent(eventId);
 
   const patch: Record<string, unknown> = {
     demo_mode: true,
@@ -433,6 +435,8 @@ export async function disableEventDemoMode(
     await ensureEventPlanning(eventId, event.event_type_id ?? null);
   } else {
     await removeDemoLeavesOnly(admin, eventId, event.demo_mode_enabled_at ?? null);
+    // Events that entered demo mode without their add-on moments keep that skeleton here.
+    await assignMappedAddonSectionsForEvent(eventId);
     const { error: upErr } = await admin
       .from("events")
       .update({
