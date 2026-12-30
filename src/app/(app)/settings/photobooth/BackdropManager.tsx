@@ -2,8 +2,25 @@
 
 import { useRef, useState, useTransition } from "react";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faTrash, faUpload, faEye, faEyeSlash, faArrowUp, faArrowDown, faPen, faCheck } from "@fortawesome/free-solid-svg-icons";
-import { uploadBackdrop, updateBackdrop, toggleBackdrop, deleteBackdrop, reorderBackdrops } from "./actions";
+import {
+  faTrash,
+  faUpload,
+  faEye,
+  faEyeSlash,
+  faArrowUp,
+  faArrowDown,
+  faPen,
+  faCheck,
+} from "@fortawesome/free-solid-svg-icons";
+import { MAX_BACKDROP_BYTES } from "@/lib/photoboothDesignsLink";
+import {
+  prepareBackdropUpload,
+  finalizeBackdropUpload,
+  updateBackdrop,
+  toggleBackdrop,
+  deleteBackdrop,
+  reorderBackdrops,
+} from "./actions";
 
 export type Backdrop = {
   id: string;
@@ -28,18 +45,52 @@ export default function BackdropManager({ backdrops }: { backdrops: Backdrop[] }
     setErr(null);
     const file = fileRef.current?.files?.[0];
     if (!file) return setErr("Choose an image first.");
-    const fd = new FormData();
-    fd.set("photo", file);
-    fd.set("name", name);
-    fd.set("category", category);
+    if (file.size > MAX_BACKDROP_BYTES) return setErr("Image too large (max 12MB).");
+    if (file.type && !file.type.startsWith("image/")) return setErr("File must be an image.");
+
+    const uploadName = name;
+    const uploadCategory = category;
+
     start(async () => {
-      const res = await uploadBackdrop(fd);
-      if (!res.ok) return setErr(res.error || "Upload failed");
-      setName("");
-      setCategory("");
-      if (fileRef.current) fileRef.current.value = "";
-      // Server revalidate refreshes the list; mirror optimistically too.
-      window.location.reload();
+      try {
+        const prep = await prepareBackdropUpload({
+          filename: file.name,
+          size: file.size,
+          contentType: file.type || "image/jpeg",
+        });
+        if (!prep.ok) {
+          setErr(prep.error || "Couldn't start the upload");
+          return;
+        }
+
+        // Direct-to-storage PUT — never ships the binary through Netlify functions.
+        const put = await fetch(prep.signedUrl, {
+          method: "PUT",
+          headers: { "Content-Type": file.type || "image/jpeg" },
+          body: file,
+        });
+        if (!put.ok) {
+          setErr(`Upload failed (${put.status}). Try a smaller JPEG/PNG, or try again.`);
+          return;
+        }
+
+        const res = await finalizeBackdropUpload({
+          path: prep.path,
+          name: uploadName,
+          category: uploadCategory,
+        });
+        if (!res.ok) {
+          setErr(res.error || "Upload failed");
+          return;
+        }
+
+        setName("");
+        setCategory("");
+        if (fileRef.current) fileRef.current.value = "";
+        window.location.reload();
+      } catch (e) {
+        setErr(e instanceof Error ? e.message : "Upload failed — try again.");
+      }
     });
   }
 
@@ -49,14 +100,19 @@ export default function BackdropManager({ backdrops }: { backdrops: Backdrop[] }
     const next = [...items];
     [next[idx], next[j]] = [next[j], next[idx]];
     setItems(next);
-    start(() => reorderBackdrops(next.map((b) => b.id)));
+    start(async () => {
+      try {
+        await reorderBackdrops(next.map((b) => b.id));
+      } catch (e) {
+        setErr(e instanceof Error ? e.message : "Couldn't reorder");
+      }
+    });
   }
 
   return (
     <div className="space-y-6">
-      {/* Upload */}
       <form onSubmit={submitUpload} className="card flex flex-wrap items-end gap-3 p-5">
-        <div className="flex-1 min-w-50">
+        <div className="min-w-50 flex-1">
           <label className="mb-1 block text-xs font-medium text-zinc-500">Image</label>
           <input ref={fileRef} type="file" accept="image/*" className="block w-full text-sm" />
         </div>
@@ -73,9 +129,9 @@ export default function BackdropManager({ backdrops }: { backdrops: Backdrop[] }
           {pending ? "Uploading…" : "Add Backdrop"}
         </button>
         {err && <p className="w-full text-sm text-red-500">{err}</p>}
+        <p className="w-full text-[11px] text-zinc-400">JPEG, PNG, or WebP · max 12MB · uploaded directly to storage</p>
       </form>
 
-      {/* Gallery */}
       {items.length === 0 ? (
         <p className="card p-8 text-center text-sm text-zinc-400">No backdrops yet — upload your first one above.</p>
       ) : (
@@ -88,9 +144,40 @@ export default function BackdropManager({ backdrops }: { backdrops: Backdrop[] }
               last={i === items.length - 1}
               onMoveUp={() => move(i, -1)}
               onMoveDown={() => move(i, 1)}
-              onToggle={(active) => { setItems((p) => p.map((x) => (x.id === b.id ? { ...x, is_active: active } : x))); start(() => toggleBackdrop(b.id, active)); }}
-              onRename={(name, category) => { setItems((p) => p.map((x) => (x.id === b.id ? { ...x, name, category } : x))); start(() => { updateBackdrop(b.id, { name, category }); }); }}
-              onDelete={() => { if (confirm("Delete this backdrop?")) { setItems((p) => p.filter((x) => x.id !== b.id)); start(() => deleteBackdrop(b.id)); } }}
+              onToggle={(active) => {
+                setItems((p) => p.map((x) => (x.id === b.id ? { ...x, is_active: active } : x)));
+                start(async () => {
+                  try {
+                    const res = await toggleBackdrop(b.id, active);
+                    if (!res.ok) setErr(res.error);
+                  } catch (e) {
+                    setErr(e instanceof Error ? e.message : "Couldn't update");
+                  }
+                });
+              }}
+              onRename={(n, cat) => {
+                setItems((p) => p.map((x) => (x.id === b.id ? { ...x, name: n, category: cat } : x)));
+                start(async () => {
+                  try {
+                    const res = await updateBackdrop(b.id, { name: n, category: cat });
+                    if (!res.ok) setErr(res.error);
+                  } catch (e) {
+                    setErr(e instanceof Error ? e.message : "Couldn't rename");
+                  }
+                });
+              }}
+              onDelete={() => {
+                if (!confirm("Delete this backdrop?")) return;
+                setItems((p) => p.filter((x) => x.id !== b.id));
+                start(async () => {
+                  try {
+                    const res = await deleteBackdrop(b.id);
+                    if (!res.ok) setErr(res.error);
+                  } catch (e) {
+                    setErr(e instanceof Error ? e.message : "Couldn't delete");
+                  }
+                });
+              }}
             />
           ))}
         </div>
@@ -128,16 +215,27 @@ function BackdropCard({
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src={b.image_url} alt={b.name} className="h-48 w-full object-cover" />
         {!b.is_active && (
-          <span className="absolute left-2 top-2 rounded-full bg-zinc-900/70 px-2 py-0.5 text-[10px] font-semibold text-white">Hidden</span>
+          <span className="absolute left-2 top-2 rounded-full bg-zinc-900/70 px-2 py-0.5 text-[10px] font-semibold text-white">
+            Hidden
+          </span>
         )}
       </div>
       <div className="p-3">
         {editing ? (
           <div className="space-y-2">
             <input value={name} onChange={(e) => setName(e.target.value)} className="input w-full text-sm" placeholder="Name" />
-            <input value={category} onChange={(e) => setCategory(e.target.value)} className="input w-full text-sm" placeholder="Category" />
+            <input
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              className="input w-full text-sm"
+              placeholder="Category"
+            />
             <button
-              onClick={() => { onRename(name.trim() || "Backdrop", category.trim() || null); setEditing(false); }}
+              type="button"
+              onClick={() => {
+                onRename(name.trim() || "Backdrop", category.trim() || null);
+                setEditing(false);
+              }}
               className="btn-primary w-full py-1.5 text-sm"
             >
               <FontAwesomeIcon icon={faCheck} className="mr-1" /> Save
@@ -185,6 +283,7 @@ function IconBtn({
 }) {
   return (
     <button
+      type="button"
       onClick={onClick}
       disabled={disabled}
       title={title}
