@@ -1,16 +1,22 @@
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { refreshConversation, syncHighLevelConversations } from "@/lib/highlevel";
-import { dispatchNotification } from "@/lib/notify";
+import {
+  readGhlSyncControls,
+  runSilentConversationRefresh,
+  runSilentConversationSync,
+} from "@/lib/ghlSilentSync";
+import { staffNotificationsAllowed, automatedResponsesAllowed, camilaAllowed } from "@/lib/ghlSyncControls";
+import { classifySmsKeyword } from "@/lib/smsKeywordClassify";
 import { headerMatchesSecret } from "@/lib/timingSafe";
 
 /* Real-time inbound push from HighLevel (PUBLIC route — exempted in middleware).
-   Wire it in GHL: Automation → Workflow, trigger "Customer Replied" →
-   action "Custom Webhook": POST https://xos.xpressdjs.com/api/highlevel/webhook
-   with header  x-xos-key: <CRON_SECRET>.
-   The payload shape varies by trigger, so we parse defensively: refresh the
-   exact conversation when we can identify it, otherwise run a light sync.
-   Supabase Realtime then pushes the new rows into any open inbox. */
+   Auth: header x-xos-key must match CRON_SECRET (same as before).
+
+   SILENT BY DEFAULT: conversation sync is gated by
+   company_settings.ghl_conversation_sync_enabled (default OFF). Staff
+   notifications, Camila, and automated customer responses each have their own
+   flag (also default OFF). Opt-out / hold inbound bodies never trigger staff
+   alerts. Provider message ids dedupe notification attempts. */
 
 export const dynamic = "force-dynamic";
 
@@ -39,12 +45,25 @@ export async function POST(req: Request) {
   try {
     payload = await req.json();
   } catch {
-    /* empty/non-JSON body still triggers a sync below */
+    /* empty/non-JSON body still triggers a sync below when enabled */
   }
 
   const supabase = createAdminClient();
+  const controls = await readGhlSyncControls(supabase);
+
+  if (!controls.conversationSyncEnabled) {
+    return NextResponse.json({
+      ok: true,
+      synced: false,
+      reason: "conversation_sync_disabled",
+      controls,
+    });
+  }
+
   const conversationId = findString(payload, ["conversationId", "conversation_id"]);
   const contactId = findString(payload, ["contactId", "contact_id"]);
+  const providerMessageId = findString(payload, ["messageId", "message_id", "id"]);
+  const bodyText = findString(payload, ["body", "message", "text"]);
 
   let target: string | null = conversationId;
   if (!target && contactId) {
@@ -56,34 +75,86 @@ export async function POST(req: Request) {
     target = data?.id ?? null;
   }
 
+  let syncResult;
   if (target) {
-    await refreshConversation(supabase, target);
-    // "Customer Replied" = an inbound message. Notify per settings (salesperson +
-    // admins). Resolve the client's most recent live event so the event's
-    // salesperson is targeted; falls back to role audiences if there's no event.
-    try {
-      const { data: conv } = await supabase.from("hl_conversations").select("client_id").eq("id", target).maybeSingle();
-      let eventId: string | null = null;
-      if (conv?.client_id) {
-        const { data: ev } = await supabase
-          .from("events")
-          .select("id")
-          .eq("client_id", conv.client_id)
-          .is("archived_at", null)
-          .order("event_date", { ascending: false })
-          .limit(1)
-          .maybeSingle();
-        eventId = (ev?.id as string | null) ?? null;
-      }
-      await dispatchNotification(supabase, "inbound_message", { eventId });
-    } catch {
-      /* notification is best-effort */
-    }
-    // bump unread so the list highlights without waiting for the next full sync
-    return NextResponse.json({ refreshed: target });
+    syncResult = await runSilentConversationRefresh(supabase, target);
+  } else {
+    syncResult = await runSilentConversationSync(supabase, { maxPages: 1, claimSeconds: 5 });
   }
 
-  // unknown/new conversation — pick it up with a light incremental sync
-  const result = await syncHighLevelConversations(supabase, { maxPages: 1, claimSeconds: 5 });
-  return NextResponse.json(result);
+  // Retryable: surface sync errors so the caller / scheduler can retry.
+  if (syncResult.error) {
+    return NextResponse.json(
+      { ok: false, sync: syncResult, controls, retryable: true },
+      { status: 503 },
+    );
+  }
+
+  const sideEffects = {
+    staffNotification: false as boolean | string,
+    automatedResponse: false as boolean | string,
+    camila: false as boolean | string,
+  };
+
+  // Never alert staff about opt-out / hold inbound bodies (no external delivery).
+  const inboundClass = classifySmsKeyword(bodyText);
+  const suppressOptOutNotice = inboundClass === "stop" || inboundClass === "hold";
+
+  if (
+    staffNotificationsAllowed(controls) &&
+    target &&
+    syncResult.ran &&
+    !syncResult.error &&
+    !suppressOptOutNotice
+  ) {
+    try {
+      // Dedupe by provider message id via rate-limit table (no new migration).
+      if (providerMessageId) {
+        const { isRateLimited, recordRateHit } = await import("@/lib/rateLimit");
+        const key = `inbound_notice:${providerMessageId}`;
+        if (await isRateLimited(supabase, key, "ghl_webhook", 1, 30 * 24 * 60 * 60 * 1000)) {
+          sideEffects.staffNotification = "duplicate_suppressed";
+        } else {
+          await recordRateHit(supabase, key, "ghl_webhook", 30 * 24 * 60 * 60 * 1000);
+        }
+      }
+      if (sideEffects.staffNotification !== "duplicate_suppressed") {
+        const { dispatchNotification } = await import("@/lib/notify");
+        const { data: conv } = await supabase.from("hl_conversations").select("client_id").eq("id", target).maybeSingle();
+        let eventId: string | null = null;
+        if (conv?.client_id) {
+          const { data: ev } = await supabase
+            .from("events")
+            .select("id")
+            .eq("client_id", conv.client_id)
+            .is("archived_at", null)
+            .order("event_date", { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          eventId = (ev?.id as string | null) ?? null;
+        }
+        await dispatchNotification(supabase, "inbound_message", { eventId });
+        sideEffects.staffNotification = true;
+      }
+    } catch (err) {
+      sideEffects.staffNotification = err instanceof Error ? err.message : "failed";
+    }
+  } else if (suppressOptOutNotice) {
+    sideEffects.staffNotification = "opt_out_notice_suppressed";
+  }
+
+  if (automatedResponsesAllowed(controls)) {
+    sideEffects.automatedResponse = "disabled_noop";
+  }
+
+  if (camilaAllowed(controls)) {
+    sideEffects.camila = "disabled_noop";
+  }
+
+  return NextResponse.json({
+    ok: true,
+    sync: syncResult,
+    sideEffects,
+    controls,
+  });
 }

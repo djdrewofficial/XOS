@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { processOutbox, cleanupOutboxTmp } from "@/lib/mailgun";
-import { processSmsOutbox, syncHighLevelConversations } from "@/lib/highlevel";
+import { processSmsOutbox } from "@/lib/highlevel";
 import { processAppNotificationOutbox, runScheduledAppNotifications } from "@/lib/appNotifications";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { isRateLimited, recordRateHit } from "@/lib/rateLimit";
@@ -10,7 +10,12 @@ import { bearerMatchesSecret, timingSafeEqualString } from "@/lib/timingSafe";
 /* Protected outbox drainer. Driven every minute by pg_cron (cron.schedule job
    'xos-drain-outbox' → net.http_post here) — the reliable path on this project,
    since the Netlify scheduled function doesn't fire. Also accepts the Netlify
-   CRON_SECRET. Runs with the service-role client so it works with no user session. */
+   CRON_SECRET. Runs with the service-role client so it works with no user session.
+
+   Conversation sync was REMOVED from this route (see /api/cron/sync-inbox).
+   Draining SMS before ingesting inbound STOP created a race; sync now lives on
+   its own authenticated path, and processSmsOutbox blocks automated SMS when
+   consent sync is failed or stale. */
 
 export const dynamic = "force-dynamic";
 
@@ -47,9 +52,6 @@ async function run(req: Request) {
     appNotifSchedule = { error: err instanceof Error ? err.message : String(err) };
   }
   const appPush = await processAppNotificationOutbox(admin);
-  // ?full=1 forces a complete conversation backfill (first run / repairs)
-  const full = new URL(req.url).searchParams.get("full") === "1";
-  const inbox = await syncHighLevelConversations(admin, { full });
 
   // --- pg_cron liveness backstop -------------------------------------------
   // The three queueing engines (scheduled emails every 15 min, payment reminders +
@@ -123,7 +125,6 @@ async function run(req: Request) {
   const errors = [
     email.error && `email: ${email.error}`,
     sms.error && `sms: ${sms.error}`,
-    inbox.error && `inbox: ${inbox.error}`,
     emailDown && `email: all ${email.failed} send(s) failed (0 sent)`,
     smsDown && `sms: all ${sms.failed} send(s) failed (0 sent)`,
   ].filter(Boolean);
@@ -171,7 +172,7 @@ async function run(req: Request) {
       sms,
       appNotifSchedule,
       appPush,
-      inbox,
+      // inbox sync moved to /api/cron/sync-inbox (silent; independent of outbox)
       ...(cronMisses.length ? { cronMisses } : {}),
       ...(tmpCleaned ? { tmpCleaned } : {}),
       ...(errors.length ? { errors } : {}),

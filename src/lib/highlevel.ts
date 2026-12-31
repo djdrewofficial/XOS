@@ -11,8 +11,14 @@ import { createAdminClient } from "@/lib/supabase/admin";
 // toE164 lives in lib/phone (neutral module) so lib/smsOptOut can use it without a
 // circular import back to this file. Re-exported below for existing importers.
 import { toE164 } from "@/lib/phone";
-import { isPhoneOptedOut, recordSmsOptSignal, classifySmsKeyword } from "@/lib/smsOptOut";
-import { smsMarketingDrainDecision, type MarketingHistoryRow } from "@/lib/smsMarketingConsent";
+import { applyInboundSmsConsent } from "@/lib/smsOptOut";
+import { type MarketingHistoryRow } from "@/lib/smsMarketingConsent";
+import {
+  evaluateDndFreshness,
+  gateAutomatedSmsDelivery,
+  loadConsentSyncHealth,
+  type DndFreshness,
+} from "@/lib/smsDeliveryGate";
 import { fetchWithTimeout } from "@/lib/fetchTimeout";
 
 /* ============ HighLevel (LeadConnector API v2) config ============
@@ -297,23 +303,55 @@ async function fetchEmailContent(
   };
 }
 
-async function fetchConversationMessages(conversationId: string): Promise<HlMessage[]> {
+async function fetchConversationMessages(
+  conversationId: string,
+): Promise<{ ok: true; messages: HlMessage[] } | { ok: false; error: string }> {
   const result = await hlFetch(
     `/conversations/${conversationId}/messages?limit=100`,
     "2021-04-15"
   );
-  if (!result.ok) return [];
+  if (!result.ok) return { ok: false, error: result.error };
   const wrapper = result.data.messages as { messages?: HlMessage[] } | HlMessage[] | undefined;
-  if (Array.isArray(wrapper)) return wrapper;
-  return wrapper?.messages ?? [];
+  const messages = Array.isArray(wrapper) ? wrapper : (wrapper?.messages ?? []);
+  return { ok: true, messages };
+}
+
+/**
+ * Fetch live GHL contact SMS DND. Used immediately before automated delivery.
+ * Unavailable / parse failure → caller must requeue (never send).
+ */
+export async function fetchContactSmsDnd(contactId: string): Promise<DndFreshness> {
+  const result = await hlFetch(`/contacts/${contactId}`, "2021-07-28");
+  if (!result.ok) return { status: "unavailable", reason: `GHL contact DND fetch failed: ${result.error}` };
+  const contact = (result.data.contact ?? result.data) as {
+    dnd?: boolean;
+    dndSettings?: { SMS?: { status?: string; message?: string } };
+  };
+  const smsStatus = (contact.dndSettings?.SMS?.status ?? "").toLowerCase();
+  const active =
+    contact.dnd === true ||
+    smsStatus === "active" ||
+    smsStatus === "permanent" ||
+    smsStatus === "yes";
+  const checkedAt = new Date().toISOString();
+  if (active) {
+    return {
+      status: "active",
+      checkedAt,
+      reason: contact.dndSettings?.SMS?.message || "GHL SMS DND is active",
+    };
+  }
+  return evaluateDndFreshness({ dndActive: false, checkedAt });
 }
 
 async function upsertConversationMessages(
   supabase: SupabaseClient,
   conversationId: string
-): Promise<number> {
-  const messages = await fetchConversationMessages(conversationId);
-  if (!messages.length) return 0;
+): Promise<{ count: number; error?: string }> {
+  const fetched = await fetchConversationMessages(conversationId);
+  if (!fetched.ok) return { count: 0, error: fetched.error };
+  const messages = fetched.messages;
+  if (!messages.length) return { count: 0 };
   // Skip GHL copies we already mirrored locally as xos-email-<email_log id>
   // (inbound/outbound log uses altId = email_log.id). Avoids duplicate bubbles.
   const candidateAltIds = messages
@@ -356,7 +394,7 @@ async function upsertConversationMessages(
       synced_at: new Date().toISOString(),
     }));
 
-  if (!rows.length) return 0;
+  if (!rows.length) return { count: 0 };
 
   // emails arrive as stubs — pull full content (subject + body) for the ones
   // we haven't enriched yet, and never clobber bodies fetched earlier
@@ -385,27 +423,35 @@ async function upsertConversationMessages(
     }
   }
 
-  await supabase.from("hl_messages").upsert(rows, { onConflict: "id" });
+  const { error: upsertErr } = await supabase.from("hl_messages").upsert(rows, { onConflict: "id" });
+  if (upsertErr) return { count: 0, error: `hl_messages upsert failed: ${upsertErr.message}` };
 
-  // Maintain the TCPA opt-out list from inbound STOP / START replies. The
-  // monotonic signal_at guard in recordSmsOptSignal makes re-syncing old
-  // messages a no-op, so this is safe to run on every sync.
+  // Maintain the TCPA opt-out / hold list from inbound SMS. Classification is
+  // whole-message (never first-word). Monotonic signal_at + provider message id
+  // make re-syncing old or duplicate messages a no-op. Any consent write failure
+  // fails the whole conversation upsert so health cannot advance.
   for (const r of rows) {
     if ((r.direction ?? "").toLowerCase() !== "inbound") continue;
     if (!(r.message_type ?? "").toUpperCase().includes("SMS")) continue;
-    const kind = classifySmsKeyword(r.body);
-    if (!kind || !r.from_number) continue;
+    if (!r.from_number) continue;
     const parsed = r.date_added ? new Date(r.date_added as string | number) : null;
-    const signalAt = parsed && !isNaN(parsed.getTime()) ? parsed : undefined;
-    await recordSmsOptSignal(supabase, r.from_number, {
-      optedOut: kind === "stop",
-      source: kind === "stop" ? "inbound_stop" : "inbound_start",
-      reason: (r.body ?? "").slice(0, 60),
+    const signalAt = parsed && !isNaN(parsed.getTime()) ? parsed : null;
+    const applied = await applyInboundSmsConsent(supabase, {
+      phone: r.from_number,
+      body: r.body,
       signalAt,
+      providerMessageId: typeof r.id === "string" ? r.id : null,
+      sourcePrefix: "inbound",
     });
+    if (applied.result && !applied.result.ok) {
+      return {
+        count: 0,
+        error: `consent update failed for ${r.from_number}: ${applied.result.error ?? "unknown"}`,
+      };
+    }
   }
 
-  return rows.length;
+  return { count: rows.length };
 }
 
 /** The GHL conversation for a contact — used right after the first outbound
@@ -421,21 +467,24 @@ export async function findConversationIdByContact(contactId: string): Promise<st
   return convs[0]?.id ?? null;
 }
 
-/** Refreshes a single conversation (used right after sending an inbox reply). */
+/** Refreshes a single conversation (used right after sending an inbox reply).
+    Propagates fetch/write/consent failures. Does NOT advance global sync health. */
 export async function refreshConversation(
   supabase: SupabaseClient,
   conversationId: string
-): Promise<void> {
-  await upsertConversationMessages(supabase, conversationId);
-  const { data: latest } = await supabase
+): Promise<{ messages: number; error?: string }> {
+  const upserted = await upsertConversationMessages(supabase, conversationId);
+  if (upserted.error) return { messages: 0, error: upserted.error };
+  const { data: latest, error: latestErr } = await supabase
     .from("hl_messages")
     .select("message_type, direction, body, date_added")
     .eq("conversation_id", conversationId)
     .order("date_added", { ascending: false })
     .limit(1)
     .maybeSingle();
+  if (latestErr) return { messages: upserted.count, error: latestErr.message };
   if (latest) {
-    await supabase
+    const { error: updErr } = await supabase
       .from("hl_conversations")
       .update({
         last_message_at: latest.date_added,
@@ -445,15 +494,26 @@ export async function refreshConversation(
         synced_at: new Date().toISOString(),
       })
       .eq("id", conversationId);
+    if (updErr) return { messages: upserted.count, error: updErr.message };
   }
+  return { messages: upserted.count };
 }
 
 /** Incremental (or full) pull of GHL conversations into XOS.
-    Walks newest-first and stops once it's past the watermark. */
+    Walks newest-first and stops once it's past the watermark.
+    Watermark advances only when every needed page was durably handled.
+    incomplete=true when the page budget ran out before the watermark. */
 export async function syncHighLevelConversations(
   client?: SupabaseClient,
   opts?: { full?: boolean; maxPages?: number; claimSeconds?: number }
-): Promise<{ conversations: number; messages: number; skipped: string | null; error?: string }> {
+): Promise<{
+  conversations: number;
+  messages: number;
+  skipped: string | null;
+  error?: string;
+  incomplete?: boolean;
+  incompleteReason?: string;
+}> {
   if (!isHighLevelConfigured()) {
     return { conversations: 0, messages: 0, skipped: "HighLevel not configured" };
   }
@@ -511,6 +571,9 @@ export async function syncHighLevelConversations(
   let newestSeen = watermarkMs;
   let startAfterDate: number | null = null;
   const maxPages = opts?.full ? 30 : (opts?.maxPages ?? 5);
+  let reachedWatermark = false;
+  let exhaustedPages = false;
+  let emptyBatch = false;
 
   for (let page = 0; page < maxPages; page++) {
     const params = new URLSearchParams({
@@ -522,12 +585,15 @@ export async function syncHighLevelConversations(
     if (startAfterDate != null) params.set("startAfterDate", String(startAfterDate));
     const result = await hlFetch(`/conversations/search?${params}`, "2021-04-15");
     if (!result.ok) {
-      return { conversations, messages, skipped: null, error: result.error };
+      // Do not advance watermark on provider failure.
+      return { conversations, messages, skipped: null, error: result.error, incomplete: true, incompleteReason: result.error };
     }
     const batch = (result.data.conversations ?? []) as HlConversation[];
-    if (!batch.length) break;
+    if (!batch.length) {
+      emptyBatch = true;
+      break;
+    }
 
-    let reachedWatermark = false;
     for (const conv of batch) {
       const lastMs = conv.lastMessageDate ?? 0;
       if (lastMs > newestSeen) newestSeen = lastMs;
@@ -539,7 +605,7 @@ export async function syncHighLevelConversations(
         (phoneKey(conv.phone) ? byPhone.get(phoneKey(conv.phone)!) : undefined) ??
         byEmail.get((conv.email ?? "").trim().toLowerCase()) ??
         null;
-      await supabase.from("hl_conversations").upsert(
+      const { error: convErr } = await supabase.from("hl_conversations").upsert(
         {
           id: conv.id,
           hl_contact_id: conv.contactId ?? null,
@@ -556,15 +622,59 @@ export async function syncHighLevelConversations(
         },
         { onConflict: "id" }
       );
-      messages += await upsertConversationMessages(supabase, conv.id);
+      if (convErr) {
+        return {
+          conversations,
+          messages,
+          skipped: null,
+          error: `hl_conversations upsert failed: ${convErr.message}`,
+          incomplete: true,
+          incompleteReason: convErr.message,
+        };
+      }
+      const upserted = await upsertConversationMessages(supabase, conv.id);
+      if (upserted.error) {
+        return {
+          conversations,
+          messages,
+          skipped: null,
+          error: upserted.error,
+          incomplete: true,
+          incompleteReason: upserted.error,
+        };
+      }
+      messages += upserted.count;
       conversations++;
     }
     if (reachedWatermark || batch.length < 100) break;
+    if (page === maxPages - 1) {
+      exhaustedPages = true;
+      break;
+    }
     startAfterDate = batch[batch.length - 1].lastMessageDate ?? null;
     if (startAfterDate == null) break;
   }
 
-  await supabase
+  const incomplete = exhaustedPages && !reachedWatermark && !emptyBatch && !opts?.full;
+  if (incomplete) {
+    // Keep prior watermark — backlog exceeds page budget; retry on next cron.
+    await supabase
+      .from("hl_sync_state")
+      .update({
+        last_synced_at: new Date().toISOString(),
+        last_result: { conversations, messages, incomplete: true },
+      })
+      .eq("id", true);
+    return {
+      conversations,
+      messages,
+      skipped: null,
+      incomplete: true,
+      incompleteReason: `backlog exceeds page budget (${maxPages}); watermark not advanced`,
+    };
+  }
+
+  const { error: stateErr } = await supabase
     .from("hl_sync_state")
     .update({
       last_message_watermark: newestSeen ? new Date(newestSeen).toISOString() : null,
@@ -572,6 +682,16 @@ export async function syncHighLevelConversations(
       last_result: { conversations, messages },
     })
     .eq("id", true);
+  if (stateErr) {
+    return {
+      conversations,
+      messages,
+      skipped: null,
+      error: `hl_sync_state update failed: ${stateErr.message}`,
+      incomplete: true,
+      incompleteReason: stateErr.message,
+    };
+  }
 
   return { conversations, messages, skipped: null };
 }
@@ -1027,11 +1147,26 @@ export async function processSmsOutbox(
   let sent = 0;
   let failed = 0;
   let suppressed = 0;
+  let requeued = 0;
 
   // Per-event comms pause: events run in parallel with another system (e.g. DJEP)
   // don't send automated client-facing SMS. A booking helper a person clicked
   // stamps bypass_comms_pause, and staff alerts (client_id null) still go out.
   const pausedEvents = await pausedEventIdSet(supabase, (queued ?? []).map((m) => m.event_id as string | null));
+
+  // Consent sync health — automated SMS blocks when sync failed or is stale so a
+  // just-received STOP cannot be raced by an outbox drain. Staff-initiated rows
+  // (bypass_comms_pause) still re-check STOP/hold/marketing/DND but skip staleness.
+  const syncHealth = await loadConsentSyncHealth(supabase);
+
+  const requeue = async (id: string, error: string) => {
+    await supabase
+      .from("sms_log")
+      .update({ status: "queued", claimed_at: null, error })
+      .eq("id", id)
+      .eq("status", "sending");
+    requeued++;
+  };
 
   for (const msg of queued ?? []) {
     const expected = opts?.bodySha256?.[msg.id as string];
@@ -1054,41 +1189,31 @@ export async function processSmsOutbox(
       continue;
     }
 
-    // TCPA opt-out gate — the single chokepoint every queued SMS drains through
-    // (booking helpers, payment reminders, notifications, pay codes). Never text
-    // a number that replied STOP. Channel messages (IG/FB) have no phone → skip.
+    // Pre-delivery gate (STOP / hold / marketing / sync). Rechecked at send time.
+    // Auth OTP uses sendDirectSms and intentionally bypasses this gate — see handoff.
     const channel = (msg.channel ?? "SMS") as CommChannel;
-    if (channel === "SMS" && msg.to_number && (await isPhoneOptedOut(supabase, msg.to_number))) {
-      await supabase
-        .from("sms_log")
-        .update({ status: "suppressed", error: "recipient opted out of SMS (STOP)" })
-        .eq("id", msg.id);
-      suppressed++;
-      continue;
-    }
-
-    // Marketing texts. The staff boolean applies only after a successful history
-    // read that found no rows. A missing table, missing column, timeout, or any
-    // other read error suppresses the marketing row. It is not sent and it is
-    // not left queued. Transactional messages skip this gate.
-    if (channel === "SMS" && msg.is_marketing) {
-      const client = msg.client_id ? clientById.get(msg.client_id) : undefined;
-      const decision = smsMarketingDrainDecision({
-        isMarketing: true,
+    const client = msg.client_id ? clientById.get(msg.client_id) : undefined;
+    if (channel === "SMS") {
+      const decision = await gateAutomatedSmsDelivery(supabase, {
+        channel,
+        toNumber: msg.to_number,
+        isMarketing: msg.is_marketing === true,
         clientId: msg.client_id,
         legacyOptIn: client?.sms_opt_in === true,
         accountAuthUserId: msg.client_id ? accountAuthByClient.get(msg.client_id) ?? null : null,
         currentCellPhone: client?.cell_phone ?? null,
-        toNumber: msg.to_number,
         historyReadOk,
         history: msg.client_id ? historyByClient.get(msg.client_id) ?? [] : [],
+        bypassSyncStaleness: msg.bypass_comms_pause === true,
+        syncHealth,
       });
-      if (!decision.send) {
-        await supabase
-          .from("sms_log")
-          .update({ status: "suppressed", error: decision.error })
-          .eq("id", msg.id);
-        suppressed++;
+      if (!decision.allow) {
+        if (decision.disposition === "requeue") {
+          await requeue(msg.id, decision.error);
+        } else {
+          await supabase.from("sms_log").update({ status: "suppressed", error: decision.error }).eq("id", msg.id);
+          suppressed++;
+        }
         continue;
       }
     }
@@ -1102,18 +1227,46 @@ export async function processSmsOutbox(
         await fail(`invalid phone number: ${msg.to_number}`);
         continue;
       }
-      const cl = msg.client_id ? clientById.get(msg.client_id) : undefined;
       const contact = await upsertContact({
         phone,
-        firstName: cl?.first_name,
-        lastName: cl?.last_name,
-        email: cl?.email,
+        firstName: client?.first_name,
+        lastName: client?.last_name,
+        email: client?.email,
       });
       if (!contact.ok) {
-        await fail(`contact upsert: ${contact.error}`);
+        // Provider failure — requeue so a later drain can retry after STOP/DND refresh.
+        await requeue(msg.id, `contact upsert: ${contact.error}`);
         continue;
       }
       contactId = contact.contactId;
+    }
+
+    // Fresh GHL SMS DND check AFTER contact resolve, immediately before send.
+    if (channel === "SMS") {
+      const dnd = await fetchContactSmsDnd(contactId);
+      const decision = await gateAutomatedSmsDelivery(supabase, {
+        channel,
+        toNumber: msg.to_number,
+        isMarketing: msg.is_marketing === true,
+        clientId: msg.client_id,
+        legacyOptIn: client?.sms_opt_in === true,
+        accountAuthUserId: msg.client_id ? accountAuthByClient.get(msg.client_id) ?? null : null,
+        currentCellPhone: client?.cell_phone ?? null,
+        historyReadOk,
+        history: msg.client_id ? historyByClient.get(msg.client_id) ?? [] : [],
+        bypassSyncStaleness: msg.bypass_comms_pause === true,
+        syncHealth,
+        dnd,
+      });
+      if (!decision.allow) {
+        if (decision.disposition === "requeue") {
+          await requeue(msg.id, decision.error);
+        } else {
+          await supabase.from("sms_log").update({ status: "suppressed", error: decision.error }).eq("id", msg.id);
+          suppressed++;
+        }
+        continue;
+      }
     }
 
     let smsBody = msg.body ?? "";
@@ -1162,9 +1315,10 @@ export async function processSmsOutbox(
       }
       sent++;
     } else {
+      // Provider send failure — leave failed for visibility; operator can requeue.
       await fail(result.error);
     }
   }
 
-  return { sent, failed, suppressed, skipped: null };
+  return { sent, failed, suppressed, skipped: requeued ? `requeued:${requeued}` : null };
 }

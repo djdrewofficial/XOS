@@ -1,7 +1,7 @@
 import { after } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { syncHighLevelConversations } from "@/lib/highlevel";
+import { runSilentConversationSync } from "@/lib/ghlSilentSync";
 import InboxShell, { type ConvRow } from "@/components/InboxShell";
 import { getMe } from "@/lib/auth";
 import { djClientIds } from "@/lib/fieldStaff";
@@ -23,7 +23,8 @@ export default async function InboxPage() {
     : Infinity;
   if (staleMs > 2 * 60 * 1000) {
     after(async () => {
-      await syncHighLevelConversations(createAdminClient());
+      // Silent sync only — never notifies / Camila / auto-replies (flags default OFF).
+      await runSilentConversationSync(createAdminClient());
     });
   }
 

@@ -292,8 +292,9 @@ describe("AI consent schema and call sites", () => {
     assert.match(read("src/app/api/mobile/ai-consent/route.ts"), /not_contract_client/);
     assert.match(read("src/app/api/mobile/sms-marketing-consent/route.ts"), /eligibleNumber/);
     assert.match(read("src/app/api/mobile/sms-marketing-consent/route.ts"), /clients\.cell_phone/);
-    assert.match(read("src/lib/highlevel.ts"), /smsMarketingDrainDecision/);
+    assert.match(read("src/lib/highlevel.ts"), /gateAutomatedSmsDelivery/);
     assert.match(read("src/lib/highlevel.ts"), /status: "suppressed", error: decision\.error/);
+    assert.match(read("src/lib/smsDeliveryGate.ts"), /smsMarketingDrainDecision/);
     assert.doesNotMatch(read("src/lib/highlevel.ts"), /marketingLatest\.size/);
     assert.doesNotMatch(read("src/lib/highlevel.ts"), /historyReadOk\s*\n\s*\?/);
     assert.match(read("src/lib/smsMarketingConsent.ts"), /if \(input\.history == null\) return false/);
